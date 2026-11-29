@@ -49,6 +49,30 @@ public enum OnboardingFlow {
         part(of: step) == .features ? .done : step
     }
 
+    // MARK: Quick Start
+
+    /// The first page's two ways through: Quick Start (recommended models and settings, three short
+    /// pages) or Custom Setup (the full tour, `Step`).
+    public enum Path: Sendable { case quick, custom }
+
+    /// Quick Start's pages, after the downloads start: the intro video (time for them to run), the
+    /// permissions with Open at Login, then the three feature switches.
+    public enum QuickStep: Int, CaseIterable, Sendable {
+        case intro, permissions, features
+    }
+
+    /// The Quick Start page after `step`; nil when Finish ends the tour. Permissions hold it like
+    /// the full tour's.
+    public static func quickNext(from step: QuickStep, requiredGranted: Bool) -> QuickStep? {
+        if step == .permissions, !requiredGranted { return .permissions }
+        return QuickStep(rawValue: step.rawValue + 1)
+    }
+
+    /// The Quick Start page before `step`; nil goes back to the first page's choice.
+    public static func quickPrevious(from step: QuickStep) -> QuickStep? {
+        QuickStep(rawValue: step.rawValue - 1)
+    }
+
     /// True when the tour was never finished, or finished in an older version of it.
     public static func needsTour(completedVersion: Int?) -> Bool {
         guard let completedVersion else { return true }

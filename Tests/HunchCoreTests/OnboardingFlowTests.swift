@@ -61,3 +61,21 @@ import Testing
         #expect(!OnboardingFlow.needsTour(completedVersion: OnboardingFlow.currentVersion + 1))
     }
 }
+
+@Suite struct QuickStartFlowTests {
+    @Test func pagesInOrderThenFinish() {
+        #expect(OnboardingFlow.quickNext(from: .intro, requiredGranted: false) == .permissions)
+        #expect(OnboardingFlow.quickNext(from: .permissions, requiredGranted: true) == .features)
+        #expect(OnboardingFlow.quickNext(from: .features, requiredGranted: true) == nil)
+    }
+
+    @Test func permissionsHoldUntilGranted() {
+        #expect(OnboardingFlow.quickNext(from: .permissions, requiredGranted: false) == .permissions)
+    }
+
+    @Test func backFromFirstPageReturnsToChoice() {
+        #expect(OnboardingFlow.quickPrevious(from: .intro) == nil)
+        #expect(OnboardingFlow.quickPrevious(from: .permissions) == .intro)
+        #expect(OnboardingFlow.quickPrevious(from: .features) == .permissions)
+    }
+}

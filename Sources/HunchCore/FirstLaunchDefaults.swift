@@ -52,9 +52,12 @@ extension HunchSettings {
         // Write for me: a shape for image-generator prompts (Draw Things uses it).
         s.writeShapes.custom = [.aiImagePrompts]
 
-        // Dynamic Power Mode: off, since a new install usually has one model. When switched on it
-        // steps down under GPU load or memory pressure only.
-        s.dynamicPower.enabled = false
+        // Dynamic length: the model's confidence sets each suggestion's length (the user, 2026-11-29).
+        s.dynamicLength = true
+
+        // Dynamic Power Mode: on (the user, 2026-11-29); steps down to the smallest model under GPU load
+        // or memory pressure only. With one model there is nothing to step down to, so it changes nothing.
+        s.dynamicPower.enabled = true
         s.dynamicPower.useBattery = false
         s.dynamicPower.useHeat = false
         s.dynamicPower.useLowPowerMode = false

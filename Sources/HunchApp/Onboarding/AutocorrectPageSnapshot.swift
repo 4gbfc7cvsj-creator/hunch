@@ -12,6 +12,13 @@ enum AutocorrectPageSnapshot {
     static func writeIfRequested() {
         guard let folder = ProcessInfo.processInfo.environment["GT_SNAPSHOT_AUTOCORRECT_PAGE"] else { return }
         let dir = URL(fileURLWithPath: folder)
+        // Run outside the app bundle the app has a generic icon; use the bundle's (Resources/AppIcon.icns).
+        let icon = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("Resources/AppIcon.icns")
+        if Bundle.main.url(forResource: "AppIcon", withExtension: "icns") == nil, let image = NSImage(contentsOf: icon) {
+            NSApplication.shared.applicationIconImage = image
+        }
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         let states: [(String, @Sendable (inout HunchSettings) -> Void, Int, Int)] = [
             ("all-on", { _ in }, 1, 8),
@@ -42,6 +49,7 @@ enum AutocorrectPageSnapshot {
         }
         writeQuickRepliesPage(to: dir)
         writeOtherPages(to: dir)
+        writeQuickStartPages(to: dir)
         exit(0)
     }
 
@@ -102,6 +110,41 @@ enum AutocorrectPageSnapshot {
             render(AppearancePage(settings: settings), to: dir.appendingPathComponent("appearance-\(tag).png"), dark: dark)
             render(IntroVideoPage(), to: dir.appendingPathComponent("intro-\(tag).png"), dark: dark)
         }
+    }
+
+    /// The first page's choice and Quick Start's three pages, as whole windows, with a sample catalog
+    /// (the language model downloading, one failed, for the footer).
+    private static func writeQuickStartPages(to dir: URL) {
+        let file = dir.appendingPathComponent("settings-quickstart.json")
+        try? FileManager.default.removeItem(at: file)
+        let settings = SettingsModel(store: JSONSettingsStore(fileURL: file))
+        let models = ModelsPaneModel()
+        let gib: Int64 = 1 << 30
+        func row(_ id: String, _ name: String, _ bytes: Int64, recommended: Bool = false) -> CatalogRow {
+            CatalogRow(id: id, name: name, detail: "", size: ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file),
+                       reason: "", warnings: [], state: .available, byteSize: bytes, isRecommended: recommended)
+        }
+        models.catalog = [
+            .autocomplete: [row("gemma-4-E4B-it.i1-Q5_K_M.gguf", "Gemma 4 E4B Instruct", 5 * gib + gib / 2, recommended: true),
+                            row(OnboardingModel.efficiencyFile ?? "qwen", "Qwen3 1.7B Instruct", gib + gib / 10)],
+            .speechToText: [row("ggml-large-v3-turbo-q5_0.bin", "Whisper Large v3 Turbo", gib / 2, recommended: true)],
+        ]
+        let onboarding = OnboardingModel(permissions: PermissionsModel(), models: models, settings: settings)
+        func shot(_ name: String) {
+            for dark in [false, true] {
+                render(OnboardingView(model: onboarding), to: dir.appendingPathComponent(
+                    "quickstart-\(name)-\(dark ? "dark" : "light").png"), dark: dark, whole: true)
+            }
+        }
+        shot("choice")
+        onboarding.path = .quick
+        models.catalog[.autocomplete]?[0].state = .downloading(fraction: 0.42, text: "")
+        for step in OnboardingFlow.QuickStep.allCases {
+            onboarding.quickStep = step
+            shot("\(step)")
+        }
+        models.catalog[.autocomplete]?[0].state = .failed("network")
+        shot("failed")
     }
 
     /// `whole`: `view` is the whole tour window, drawn as is; else a page, padded like the tour pads it.

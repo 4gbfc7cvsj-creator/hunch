@@ -1,5 +1,6 @@
 import AppKit
 import HunchCore
+import HunchModels
 import Observation
 import SwiftUI
 
@@ -18,7 +19,12 @@ final class OnboardingModel {
     /// The language model row for a model already in use that isn't in the catalog.
     static let currentModelPick = "current"
 
+    /// Nil on the first page, until Quick Start or Custom Setup is chosen.
+    var path: OnboardingFlow.Path?
+    /// Custom Setup's page.
     var step: Step = .welcome
+    /// Quick Start's page.
+    var quickStep: OnboardingFlow.QuickStep = .intro
     let permissions: PermissionsModel
     let models: ModelsPaneModel
     let settings: SettingsModel
@@ -47,21 +53,68 @@ final class OnboardingModel {
         permissions.isGranted(.accessibility) && permissions.isGranted(.inputMonitoring)
     }
 
-    var canContinue: Bool { step != .permissions || requiredGranted }
-
-    func advance() {
-        if step == .welcome { applyModelPicks() }
-        guard step != .done else { finish(); return }
-        step = OnboardingFlow.next(from: step, requiredGranted: requiredGranted)
+    /// Whether the page on show is the permissions one (either path).
+    var onPermissions: Bool {
+        switch path {
+        case .quick: quickStep == .permissions
+        case .custom: step == .permissions
+        case nil: false
+        }
     }
 
-    func goBack() { step = OnboardingFlow.previous(from: step) }
+    var canContinue: Bool { path != nil && (!onPermissions || requiredGranted) }
+
+    /// Custom Setup: today's tour, from its model page.
+    func chooseCustom() {
+        path = .custom
+        step = .welcome
+    }
+
+    /// Quick Start: the recommended models (or the one already in use) start downloading at once, with
+    /// the Efficiency mode model, and the three short pages follow. Back to the choice keeps them going.
+    func chooseQuick() {
+        path = .quick
+        quickStep = .intro
+        languagePick = nil
+        speechPick = nil
+        preparePicks()
+        applyModelPicks()
+        downloadEfficiencyModel()
+    }
+
+    func advance() {
+        switch path {
+        case nil:
+            return
+        case .quick:
+            if let next = OnboardingFlow.quickNext(from: quickStep, requiredGranted: requiredGranted) {
+                quickStep = next
+            } else {
+                finish()
+            }
+        case .custom:
+            if step == .welcome { applyModelPicks() }
+            guard step != .done else { finish(); return }
+            step = OnboardingFlow.next(from: step, requiredGranted: requiredGranted)
+        }
+    }
+
+    func goBack() {
+        switch path {
+        case nil:
+            return
+        case .quick:
+            if let previous = OnboardingFlow.quickPrevious(from: quickStep) { quickStep = previous } else { path = nil }
+        case .custom:
+            if step == .welcome { path = nil } else { step = OnboardingFlow.previous(from: step) }
+        }
+    }
 
     func skipFeatures() { step = OnboardingFlow.skipFeatures(from: step) }
 
     /// The permission poll saw the required grants appear: leave the permissions step by itself.
     func requiredGrantsChanged(to granted: Bool) {
-        if granted, step == .permissions { advance() }
+        if granted, onPermissions { advance() }
     }
 
     // MARK: Models
@@ -114,6 +167,48 @@ final class OnboardingModel {
         toDownload.forEach { models.download($0) }
     }
 
+    /// Qwen3 1.7B Instruct: Dynamic Power Mode's Efficiency model (the smallest one downloaded) on
+    /// Macs whose recommended model is bigger.
+    static let efficiencyFile = ModelCatalog.entries.first { $0.displayName == "Qwen3 1.7B Instruct" }?.fileName
+
+    /// Quick Start's downloads besides the picks: the Efficiency model, unless it is here or on its way.
+    /// Not selected: Dynamic Power Mode switches to it by itself.
+    private func downloadEfficiencyModel() {
+        guard let file = Self.efficiencyFile, file != languagePick, let row = languageRows.first(where: { $0.id == file }) else { return }
+        if case .available = row.state { models.download(file) }
+    }
+
+    /// What Quick Start would download, for its line on the first page: the recommended models (or
+    /// what's in use) and the Efficiency model, leaving out what's already here.
+    var quickStartDownloads: [CatalogRow] {
+        var files: [String] = []
+        if currentOwnModel == nil {
+            if let selected = models.selected,
+               let row = languageRows.first(where: { $0.id.lowercased() == Self.file(selected) }) {
+                files.append(row.id)
+            } else if let row = languageRows.first(where: \.isRecommended) ?? languageRows.first {
+                files.append(row.id)
+            }
+        }
+        if let file = Self.efficiencyFile { files.append(file) }
+        if let speech = models.effectiveSpeechModel ?? (speechRows.first(where: \.isRecommended) ?? speechRows.first)?.id {
+            files.append(speech)
+        }
+        let rows = languageRows + speechRows
+        var seen = Set<String>()
+        return files.compactMap { file in
+            guard seen.insert(file).inserted, let row = rows.first(where: { $0.id == file }),
+                  row.state != .downloaded else { return nil }
+            return row
+        }
+    }
+
+    /// Retry the first failed download (Quick Start's footer; Custom Setup retries on its model page).
+    func retryFailedDownload() {
+        let failed = (languageRows + speechRows).first { if case .failed = $0.state { true } else { false } }
+        if let failed { models.download(failed.id) }
+    }
+
     /// Called when the models' state changes: selects picked models that just arrived.
     func modelsChanged() {
         if let file = wantedLanguage, languageRows.first(where: { $0.id == file })?.state == .downloaded,
@@ -151,7 +246,9 @@ final class OnboardingModel {
             return ("Downloading \(first.0)\(more)\u{2026} \(Int((first.1 * 100).rounded()))%", first.1, false)
         }
         if let failed = rows.first(where: { if case .failed = $0.state { true } else { false } }) {
-            return ("\(failed.name) didn\u{2019}t download. Retry on the first page.", nil, true)
+            let text = path == .quick ? "\(failed.name) didn\u{2019}t download."
+                : "\(failed.name) didn\u{2019}t download. Retry on the first page."
+            return (text, nil, true)
         }
         return nil
     }
@@ -173,14 +270,14 @@ struct OnboardingView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            ProgressHeader(current: model.step)
+            header
                 .padding(.top, 18)
             page
                 .padding(.horizontal, 48)
-                .padding(.top, model.step == .welcome ? 18 : 0)
-                .padding(.bottom, model.step == .welcome ? 0 : 30)
-                // The first page fills the window from the top; the others sit centered.
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: model.step == .welcome ? .top : .center)
+                .padding(.top, fillsFromTop ? 18 : 0)
+                .padding(.bottom, fillsFromTop ? 0 : 30)
+                // The model page fills the window from the top; the others sit centered.
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: fillsFromTop ? .top : .center)
             Divider()
             bottomBar
                 .padding(.horizontal, 20)
@@ -193,7 +290,33 @@ struct OnboardingView: View {
         .onChange(of: model.models.rows) { model.modelsChanged() }
     }
 
+    private var fillsFromTop: Bool { model.path == .custom && model.step == .welcome }
+
+    @ViewBuilder private var header: some View {
+        switch model.path {
+        case nil: ProgressDots.placeholder
+        case .quick: QuickProgressHeader(current: model.quickStep)
+        case .custom: ProgressHeader(current: model.step)
+        }
+    }
+
     @ViewBuilder private var page: some View {
+        switch model.path {
+        case nil: ChoicePage(model: model)
+        case .quick: quickPage
+        case .custom: customPage
+        }
+    }
+
+    @ViewBuilder private var quickPage: some View {
+        switch model.quickStep {
+        case .intro: IntroVideoPage()
+        case .permissions: QuickPermissionsPage(permissions: model.permissions)
+        case .features: QuickFeaturesPage(settings: model.settings)
+        }
+    }
+
+    @ViewBuilder private var customPage: some View {
         switch model.step {
         case .welcome: WelcomePage(model: model)
         case .intro: IntroVideoPage()
@@ -212,30 +335,30 @@ struct OnboardingView: View {
 
     private var bottomBar: some View {
         HStack(spacing: 10) {
-            switch OnboardingFlow.part(of: model.step) {
-            case .setup:
+            if model.path != .custom || OnboardingFlow.part(of: model.step) == .setup {
                 Button("Set up later") { model.skip() }.buttonStyle(.link)
-            case .features where model.step != .done:
+            } else if model.step != .done {
                 Button("Skip the tour") { model.skipFeatures() }.buttonStyle(.link)
-            case .features:
-                EmptyView()
             }
-            if model.step != .welcome, let download = model.downloadSummary {
-                DownloadStatus(text: download.text, fraction: download.fraction, failed: download.failed)
+            // The custom model page shows each download in its own row.
+            if model.path != nil, !fillsFromTop, let download = model.downloadSummary {
+                DownloadStatus(text: download.text, fraction: download.fraction, failed: download.failed,
+                               retry: model.path == .quick ? { model.retryFailedDownload() } : nil)
             }
             Spacer()
-            if model.step != .welcome {
+            if model.path != nil {
                 Button("Back") { model.goBack() }
+                Button(continueTitle) { model.advance() }
+                    .keyboardShortcut(.defaultAction)
+                    .disabled(!model.canContinue)
             }
-            Button(continueTitle) { model.advance() }
-                .keyboardShortcut(.defaultAction)
-                .disabled(!model.canContinue)
         }
         .controlSize(.large)
     }
 
     private var continueTitle: String {
-        switch model.step {
+        if model.path == .quick { return model.quickStep == .features ? "Finish" : "Continue" }
+        return switch model.step {
         case .welcome: "Get Started"
         case .loginItem: "See What It Can Do"
         case .done: "Finish"
@@ -273,10 +396,37 @@ private struct ProgressHeader: View {
     }
 }
 
+/// Quick Start's dots: one group of three.
+private struct QuickProgressHeader: View {
+    let current: OnboardingFlow.QuickStep
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Text("Quick Start").font(.caption.weight(.semibold))
+            ForEach(OnboardingFlow.QuickStep.allCases, id: \.self) { step in
+                Capsule()
+                    .fill(step.rawValue <= current.rawValue ? Color.accentColor : Color.secondary.opacity(0.25))
+                    .frame(width: step == current ? 18 : 7, height: 7)
+            }
+        }
+        .animation(.easeInOut(duration: 0.2), value: current)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Quick Start, step \(current.rawValue + 1) of \(OnboardingFlow.QuickStep.allCases.count)")
+    }
+}
+
+/// The first page has no dots; this keeps its height so the page doesn't jump on the choice.
+private enum ProgressDots {
+    static var placeholder: some View {
+        Text(" ").font(.caption).hidden().accessibilityHidden(true)
+    }
+}
+
 private struct DownloadStatus: View {
     let text: String
     let fraction: Double?
     let failed: Bool
+    var retry: (() -> Void)?
 
     var body: some View {
         HStack(spacing: 6) {
@@ -286,6 +436,9 @@ private struct DownloadStatus: View {
                 ProgressView(value: fraction).frame(width: 60)
             }
             Text(text).font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
+            if failed, let retry {
+                Button("Retry", action: retry).controlSize(.small)
+            }
         }
         .padding(.leading, 8)
     }

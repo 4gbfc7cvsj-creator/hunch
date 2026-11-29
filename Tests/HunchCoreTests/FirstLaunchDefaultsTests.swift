@@ -18,8 +18,12 @@ struct FirstLaunchDefaultsTests {
         #expect(s.autocorrectFixAutomatically && s.autocorrectStrength == .balanced && s.autocorrectRewritePause == 0.5)
         #expect(s.midLineByDefault && s.suggestionPauseMs == 50 && s.runtime.contextTokens == 2048)
         #expect(s.learning.enabled && s.learning.styleExamplesEnabled)
-        // A new install usually has one model, so there's nothing to step down to.
-        #expect(!s.dynamicPower.enabled)
+        // On, stepping down under GPU load or memory pressure only (the user, 2026-11-29).
+        #expect(s.dynamicPower.enabled && s.dynamicPower.useGPU && s.dynamicPower.useMemory)
+        #expect(!s.dynamicPower.useBattery && !s.dynamicPower.useHeat && !s.dynamicPower.useLowPowerMode)
+        #expect(s.dynamicLength)
+        // Plain defaults (files missing a key, tests, evals) stay off.
+        #expect(!HunchSettings().dynamicLength && !HunchSettings().dynamicPower.enabled)
         #expect(s.suggestedRepliesEnabled && s.suggestedRepliesLayout == .inlineAtCaret)
     }
 

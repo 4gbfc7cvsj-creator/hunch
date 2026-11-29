@@ -39,7 +39,7 @@ struct WelcomePage: View {
                     }
                 }
             }
-            folderLine
+            ModelsFolderLine(model: model)
         }
         .onAppear { model.preparePicks() }
     }
@@ -64,10 +64,17 @@ struct WelcomePage: View {
         }
     }
 
-    private var folderLine: some View {
+    static func abbreviated(_ path: String) -> String { (path as NSString).abbreviatingWithTildeInPath }
+}
+
+/// Where the models go, with Change…, and where they come from (both first pages).
+struct ModelsFolderLine: View {
+    let model: OnboardingModel
+
+    var body: some View {
         HStack(spacing: 4) {
             Image(systemName: "folder").foregroundStyle(.secondary)
-            Text("Saved in \(Self.abbreviated(model.models.folderPath ?? AppDelegate.defaultModelsFolder.path))")
+            Text("Saved in \(WelcomePage.abbreviated(model.models.folderPath ?? AppDelegate.defaultModelsFolder.path))")
                 .foregroundStyle(.secondary)
                 .lineLimit(1).truncationMode(.middle)
             Button("Change\u{2026}") { model.chooseFolder() }.buttonStyle(.link)
@@ -77,8 +84,6 @@ struct WelcomePage: View {
         .font(.caption)
         .padding(.horizontal, 4)
     }
-
-    static func abbreviated(_ path: String) -> String { (path as NSString).abbreviatingWithTildeInPath }
 }
 
 /// A titled card of model rows.
@@ -167,14 +172,34 @@ struct PermissionsPage: View {
                 art: .symbol("hand.raised"), title: "Allow Hunch to help",
                 message: "Hunch needs to read the text around your cursor and see the keys you use to accept "
                     + "suggestions. Everything stays on this Mac.")
-            TourCard {
-                ForEach(Array(PermissionsModel.Kind.tourKinds.enumerated()), id: \.element) { index, kind in
-                    if index > 0 { Divider().padding(.leading, 44) }
-                    row(kind)
-                }
+            PermissionsList(permissions: permissions)
+            Text(Self.unlockNote).font(.caption).foregroundStyle(.secondary).multilineTextAlignment(.center)
+        }
+    }
+
+    static let unlockNote = "Continue unlocks once Accessibility and Input Monitoring are on. macOS may ask you to reopen Hunch."
+
+    /// Captions without the "Optional:" prefix (the badge says it).
+    static func caption(_ kind: PermissionsModel.Kind) -> String {
+        switch kind {
+        case .accessibility: "Read the text you\u{2019}re typing and where the cursor is."
+        case .inputMonitoring: "See Tab and the other shortcuts that accept suggestions."
+        case .screenRecording: "Read text near the cursor for better suggestions (Screen Awareness)."
+        case .microphone: "Hear you while you dictate."
+        }
+    }
+}
+
+/// The tour's permission rows in a card: state, Required/Optional, caption, Allow….
+struct PermissionsList: View {
+    let permissions: PermissionsModel
+
+    var body: some View {
+        TourCard {
+            ForEach(Array(PermissionsModel.Kind.tourKinds.enumerated()), id: \.element) { index, kind in
+                if index > 0 { Divider().padding(.leading, 44) }
+                row(kind)
             }
-            Text("Continue unlocks once Accessibility and Input Monitoring are on. macOS may ask you to reopen Hunch.")
-                .font(.caption).foregroundStyle(.secondary).multilineTextAlignment(.center)
         }
     }
 
@@ -196,7 +221,7 @@ struct PermissionsPage: View {
                         .background(Capsule().fill(Color.secondary.opacity(0.15)))
                         .foregroundStyle(.secondary)
                 }
-                Text(Self.caption(kind)).font(.caption).foregroundStyle(.secondary)
+                Text(PermissionsPage.caption(kind)).font(.caption).foregroundStyle(.secondary)
             }
             Spacer()
             if !granted {
@@ -209,30 +234,31 @@ struct PermissionsPage: View {
         .padding(.horizontal, 14)
         .padding(.vertical, 9)
     }
-
-    /// Captions without the "Optional:" prefix (the badge says it).
-    static func caption(_ kind: PermissionsModel.Kind) -> String {
-        switch kind {
-        case .accessibility: "Read the text you\u{2019}re typing and where the cursor is."
-        case .inputMonitoring: "See Tab and the other shortcuts that accept suggestions."
-        case .screenRecording: "Read text near the cursor for better suggestions (Screen Awareness)."
-        case .microphone: "Hear you while you dictate."
-        }
-    }
 }
 
 // MARK: Open at login
 
 /// The Startup section's toggle without its header.
 struct LoginItemPage: View {
-    @State private var model = LoginItemModel()
-
     var body: some View {
         VStack(spacing: 22) {
             PageHeader(
                 art: .symbol("menubar.arrow.up.rectangle"), title: "Always ready",
                 message: "Hunch lives in the menu bar. Open it at login so it\u{2019}s there whenever you type. "
                     + "Next, a quick look at what it can do.")
+            LoginItemToggle()
+        }
+    }
+}
+
+/// The Open at Login switch, with the approval and error lines under it when they apply.
+struct LoginItemToggle: View {
+    /// The card's width; nil fills the page (Quick Start, above the permissions card).
+    var maxWidth: CGFloat? = 440
+    @State private var model = LoginItemModel()
+
+    var body: some View {
+        VStack(spacing: 10) {
             TourCard {
                 Toggle(isOn: Binding(get: { model.isOn }, set: { model.setEnabled($0) })) {
                     VStack(alignment: .leading, spacing: 2) {
@@ -242,8 +268,10 @@ struct LoginItemPage: View {
                 }
                 .toggleStyle(.switch)
                 .padding(.horizontal, 14).padding(.vertical, 10)
+                // Full width: the card spans the page (the label stays left, the switch right).
+                .frame(maxWidth: maxWidth == nil ? .infinity : nil, alignment: .leading)
             }
-            .frame(maxWidth: 440)
+            .frame(maxWidth: maxWidth ?? .infinity)
             if model.needsApproval {
                 VStack(spacing: 6) {
                     Text("Approve Hunch in System Settings \u{2192} General \u{2192} Login Items.")
