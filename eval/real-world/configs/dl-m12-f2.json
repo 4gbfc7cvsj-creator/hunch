@@ -1,0 +1,1 @@
+{ "name": "dl-m12-f2", "model": "$M/gemma-4-E4B-it.i1-Q5_K_M.gguf", "args": ["--dynamic", "mean:-1.2:60::field2"], "seeds": "1,2", "replies": false, "evalBinary": "/Volumes/T7/GhostType/.claude/worktrees/crunch-dynamic-length/.build-b/debug/hunch-eval" }

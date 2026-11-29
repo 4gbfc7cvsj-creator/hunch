@@ -375,6 +375,18 @@ public struct MirrorContent: Sendable, Equatable {
 public protocol GhostPresenting {
     func present(_ presentation: GhostPresentation)
     func hide()
+    /// The last inline or card draw: the text asked for and the part that fit before the field's right
+    /// edge (the rest shows once the line wraps). For the diagnostic console.
+    var lastFit: (text: String, drawn: String)? { get }
+    /// Average width of one character of ordinary text in the font `presentation` would be drawn in
+    /// (the same font choice as drawing: the field's font, calibration, stand-ins, size tweaks), for
+    /// dynamic length's room. nil = can't tell.
+    func averageCharacterWidth(_ presentation: GhostPresentation) -> CGFloat?
+}
+
+public extension GhostPresenting {
+    var lastFit: (text: String, drawn: String)? { nil }
+    func averageCharacterWidth(_ presentation: GhostPresentation) -> CGFloat? { nil }
 }
 
 public protocol GhostModeChoosing: Sendable {
@@ -516,6 +528,10 @@ public struct HunchSettings: Codable, Sendable, Equatable {
     /// Model files added by hand or from Hugging Face search, with their category.
     public var addedModels: [AddedModel]
     public var length: LengthPreset
+    /// Settings → General → "Dynamic length": the model's confidence sets each suggestion's length
+    /// (`DynamicLength.app`) instead of `length`, up to the room on the caret line. Off by default
+    /// (the user, 2026-11-28; crunch job 18).
+    public var dynamicLength: Bool = false
     public var bindings: AcceptBindings
     public var wordUnits: WordUnitOptions
     /// Decision 7 (revised 2026-10-11): ONE user-editable "Custom instructions" box, like competitors':
@@ -536,6 +552,10 @@ public struct HunchSettings: Codable, Sendable, Equatable {
     /// Most prompt tokens screen text may take (Settings slider, `screenContextTokenRange`).
     public var screenContextTokenLimit: Int
     public static let screenContextTokenRange: ClosedRange<Int> = 300...3500
+    /// New installs: 500 tokens (2026-11-29). Speeds up the slow first suggestion after a screen change
+    /// (E4B: p50 ~130 ms off 9 in 10 of those) with no quality loss shown in evals. A saved settings file
+    /// keeps its own value.
+    public static let defaultScreenContextTokenLimit = 500
     /// Global default for completing inside existing text (mid-line); per-app patches override it.
     /// Off by default (design §13).
     public var midLineByDefault: Bool
@@ -650,7 +670,7 @@ public struct HunchSettings: Codable, Sendable, Equatable {
                 wordUnits: WordUnitOptions = WordUnitOptions(), customInstructions: String = "",
                 framerOverrides: [String: String] = [:], runtime: RuntimeOptions = RuntimeOptions(),
                 decode: DecodeConfig = DecodeConfig(), endpoint: EndpointConfig? = nil, debugLogging: Bool = false,
-                screenContextEnabled: Bool = false, screenContextTokenLimit: Int = 3500, midLineByDefault: Bool = false,
+                screenContextEnabled: Bool = false, screenContextTokenLimit: Int = HunchSettings.defaultScreenContextTokenLimit, midLineByDefault: Bool = false,
                 minWordsBeforeSuggesting: Int = 2, suggestionPauseMs: Int = 0,
                 learning: LearningSettings = LearningSettings(),
                 clipboardContextEnabled: Bool = false, emoji: EmojiSettings = EmojiSettings(),

@@ -1,0 +1,1 @@
+{ "name": "dl-mean08", "model": "$M/gemma-4-E4B-it.i1-Q5_K_M.gguf", "args": ["--dynamic", "mean:-0.8:15"], "seeds": "1,2", "replies": false }

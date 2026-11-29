@@ -71,15 +71,16 @@ final class LlamaRuntime {
         cparams.n_batch = UInt32(clamping: options.batchTokens)
         cparams.n_ubatch = UInt32(clamping: options.batchTokens)
         let maxSeq = max(1, min(options.maxSequences, Int(llama_max_parallel_sequences())))
-        // One sequence more than the search can use: the parked prompt (`LlamaSession.swapParkedPrompt`).
-        let parking = maxSeq > 1 && maxSeq < Int(llama_max_parallel_sequences())
-        cparams.n_seq_max = UInt32(parking ? maxSeq + 1 : maxSeq)
+        // Sequences past the search's: the parked prompts (`LlamaSession.swapParkedPrompt`), one per slot.
+        let slots = PromptCacheSwitches.parkSlots
+        let parking = maxSeq > 1 && maxSeq + slots <= Int(llama_max_parallel_sequences())
+        cparams.n_seq_max = UInt32(parking ? maxSeq + slots : maxSeq)
         cparams.swa_full = options.fullSlidingWindowCache
         cparams.kv_unified = true // one shared buffer: seq_cp is a metadata copy
         cparams.no_perf = true
         cparams.embeddings = false
 
-        guard let ctx = llama_init_from_model(model, cparams) else {
+        guard var ctx = llama_init_from_model(model, cparams) else {
             llama_model_free(model)
             throw LlamaError.contextCreationFailed
         }
@@ -92,8 +93,35 @@ final class LlamaRuntime {
             throw LlamaError.loadFailed("model has no vocabulary")
         }
         let table = LlamaVocabularyTable.build(from: vocab)
-        let session = LlamaSession(ctx: ctx, vocab: vocab, table: table, executor: executor, parking: parking)
+        var session = LlamaSession(ctx: ctx, vocab: vocab, table: table, executor: executor, parking: parking,
+                                   parkSlots: slots)
         session.reuseCapability = session.probeReuseCapability()
+        // Kept field prompts (off by default): measure this model's cache per token, then make the
+        // context again with room for as many recent fields' prompts as the memory budget allows.
+        if PromptCacheSwitches.fieldCache, options.keepsFieldPrompts, parking,
+           session.reuseCapability == .trimSuffix || session.reuseCapability == .trimAndShift,
+           let perToken = session.measureCacheBytesPerToken() {
+            let sizing = PromptCacheSwitches.fieldCacheSizing(bytesPerToken: perToken)
+            var bigger = cparams
+            bigger.n_ctx = cparams.n_ctx + UInt32(sizing.extraTokens)
+            bigger.n_seq_max = cparams.n_seq_max + UInt32(sizing.slots)
+            if sizing.slots > 0, Int(bigger.n_seq_max) <= Int(llama_max_parallel_sequences()) {
+                session.close()
+                llama_free(ctx)
+                guard let remade = llama_init_from_model(model, bigger) else {
+                    llama_model_free(model)
+                    throw LlamaError.contextCreationFailed
+                }
+                ctx = remade
+                llama_set_abort_callback(ctx, executorAbortCallback,
+                                         Unmanaged.passUnretained(executor.cancelState).toOpaque())
+                session = LlamaSession(ctx: ctx, vocab: vocab, table: table, executor: executor, parking: parking,
+                                       parkSlots: slots, keptSlots: sizing.slots)
+                session.reuseCapability = session.probeReuseCapability()
+            }
+            PromptDebugLog.note("field prompt cache: \(session.keptPromptSlots) slots, \(sizing.extraTokens) extra tokens, "
+                                + "\(perToken / 1024) KiB per token (\((perToken * sizing.extraTokens) >> 20) MB)", file: "perf.log")
+        }
         let reader = ProfileReader(model: model, vocab: vocab, entry: entry)
         var profile = reader.profile()
         if let detector = profileDetector, let summary = entry.summary {

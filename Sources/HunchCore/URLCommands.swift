@@ -473,7 +473,7 @@ public enum HunchURLCommand {
     /// Fields of `AppPolicyPatch` a link may never set, named so the alert can say where to go instead.
     private static let settingsOnly: Set<String> = [
         "customInstructions", "appCategory", "maxWordsOverride", "injectionChunkSize",
-        "minWordsBeforeSuggesting", "fontSizeAdjustmentFactor", "verticalAlignmentOffset",
+        "minWordsBeforeSuggesting", "dynamicLength", "fontSizeAdjustmentFactor", "verticalAlignmentOffset",
         "writeCustomShapeID", "appearance",
     ]
 

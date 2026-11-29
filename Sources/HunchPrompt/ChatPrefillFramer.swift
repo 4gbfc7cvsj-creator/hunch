@@ -243,6 +243,16 @@ public struct ChatPrefillFramer: PromptFramer {
         }()
 
         public static let vocabularyNotes: [Wording] = [i1n1, i1n2, i1g1]
+
+        /// Dynamic length (crunch job 18): i1g1 without "few", so the prompt sets no length at all and the
+        /// decoder's confidence rule alone decides when to stop.
+        public static let i1g1nf: Wording = {
+            var w = i1g1
+            w.id = "chat-prefill-i1g1nf"
+            w.instruction = w.instruction.replacingOccurrences(of: "writing the next few words as me", with: "writing what comes next as me")
+            return w
+        }()
+        public static let dynamicLength: [Wording] = [i1g1nf]
     }
 
     /// v1 instruction paragraph (kept for tests and comparison).
@@ -318,7 +328,9 @@ public struct ChatPrefillFramer: PromptFramer {
                                        content: screen, suffix: "", priority: .screen,
                                        stability: .perField,
                                        // Reading order puts the lines just above the field last: keep them.
-                                       keep: .end, maxContentTokens: input.screenTokenLimit)))
+                                       keep: input.screenLineWindow ? .endLines : .end,
+                                       maxContentTokens: input.screenTokenLimit,
+                                       lineAnchor: input.screenStartHint)))
         }
         if let clip = clipboardBackground(input) {
             layout.append(.block(Block(prefix: w.clipboard, content: clip, suffix: "", priority: .clipboard,
@@ -380,7 +392,8 @@ public struct DefaultFramerRegistry: FramerRegistry {
         ChatPrefillFramer(.v2),
     ] + (ChatPrefillFramer.Wording.v6Screening.filter { $0.id != ChatPrefillFramer.Wording.v6b3.id }
         + ChatPrefillFramer.Wording.v7Combinations + ChatPrefillFramer.Wording.instructionFraming.filter { $0.id != ChatPrefillFramer.Wording.i1.id }
-        + ChatPrefillFramer.Wording.vocabularyNotes.filter { $0.id != ChatPrefillFramer.Wording.i1g1.id }).map { ChatPrefillFramer($0) }
+        + ChatPrefillFramer.Wording.vocabularyNotes.filter { $0.id != ChatPrefillFramer.Wording.i1g1.id }
+        + ChatPrefillFramer.Wording.dynamicLength).map { ChatPrefillFramer($0) }
         + (DocumentFramer.Wording.v3Screening + DocumentFramer.Wording.v4Combinations).map { DocumentFramer($0) }
 
     public init(framers: [any PromptFramer] = DefaultFramerRegistry.standardFramers) {

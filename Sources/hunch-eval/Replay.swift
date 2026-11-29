@@ -49,6 +49,28 @@ struct ReplayProfile: Codable, Sendable {
     /// A made-up writer's personal context (`eval/replay/persona.json`): instructions, learned words
     /// and phrases, per-app writing samples and a clipboard mix. Replaces `styleExamples`.
     var persona: String?
+    /// A persona file whose clipboard mix (only) this profile uses: the app's 5-minute clipboard, usually
+    /// empty, sometimes an unrelated copy, now and then a related one. For real cases with no clipboard logged.
+    var clipboardFrom: String?
+    /// Learned words, phrases and vocabulary notes from the real history as of each case's time
+    /// (`LearnedAsOf`), as the app sends them with learning on. Read only; needs the local history.
+    var learnedAsOf: Bool?
+    /// Personalize slider (0–3) for `learnedAsOf`; default 1.5, as Settings.
+    var learnedStrength: Float?
+}
+
+/// Adds the learned context a profile asks for (`learnedAsOf`) to a request.
+func applyLearned(_ request: inout CompletionRequest, profile: ReplayProfile, case c: ReplayCase, before: String) async {
+    guard profile.learnedAsOf == true, let asOf = LearnedAsOf.current else { return }
+    // Writing samples as of the case too (from the sentence library, the app's rules), when the profile sends samples.
+    await asOf.personalize(&request, case: c, before: before, samples: profile.styleExamples > 0)
+}
+
+/// Builds the learned-as-of stores before a replay whose profiles ask for them.
+func prepareLearned(_ profiles: [ReplayProfile], cases: [ReplayCase]) async throws {
+    guard let p = profiles.first(where: { $0.learnedAsOf == true }) else { return }
+    let asOf = try LearnedAsOf.load(strength: p.learnedStrength ?? 1.5)
+    try await asOf.prepare(cases)
 }
 
 // MARK: - The typist (pure)
@@ -98,10 +120,11 @@ struct Typist {
         return index
     }
 
-    /// Accepts words from the suggestion while each is exactly the next text. Returns how many.
-    mutating func acceptMatching() -> Int {
+    /// Accepts words from the suggestion while each is exactly the next text, at most `limit`.
+    /// Returns how many.
+    mutating func acceptMatching(limit: Int = .max) -> Int {
         var count = 0
-        while let current = ghost, let event = ghostEvent {
+        while count < limit, let current = ghost, let event = ghostEvent {
             let unit = WordUnits.next(in: current, options: options)
             guard !unit.isEmpty, unit.contains(where: { !$0.isWhitespace }), remaining.hasPrefix(unit) else { break }
             typed += unit
@@ -234,6 +257,9 @@ func momentsFromPage(_ path: String, cases: [ReplayCase]) throws
 /// above the field (newest last), run through the app's screen pipeline with the app's cap.
 /// Lines may start with a layout marker (`ScreenMarker`), so two-sided chats get their sides.
 nonisolated(unsafe) var evalAppScreen = false
+/// `--app-screen-tag t`: only cases with tag `t` (screens written by hand, e.g. `src:repo`) go through the
+/// app's screen pipeline; the rest (screens captured from the app, already as it sent them) don't.
+nonisolated(unsafe) var evalAppScreenTag: String?
 /// `--no-sides`: the pipeline labels no speakers (the before side of a speaker-label comparison).
 nonisolated(unsafe) var evalScreenSides = true
 
@@ -356,6 +382,11 @@ struct ReplayCaseResult: Sendable {
     var aiShown: Int
     /// Prompt tokens each request had to decode (the rest came from the KV cache), after the field's first.
     var decodedPrompt: [Int] = []
+    /// Realistic typist only: results that came after keys they didn't fit (dropped), requests cancelled
+    /// by a key within the pause (never reached the model), and the typist's seed.
+    var late = 0
+    var cancelled = 0
+    var seed: UInt64 = 0
 }
 
 struct ReplayProbe: Sendable {
@@ -394,6 +425,15 @@ struct ReplayOptions {
     var length: LengthPreset = .medium
     /// Learned phrases from the local history (`--phrases history`); nil = off, as the app's default.
     var phrases: PhraseSource?
+    /// `--typist real[=fit.json]`: the typist fitted to real use (`RealTypist.swift`), run once per seed.
+    var realTypist: TypistFit?
+    var typistSeeds: [UInt64] = [1]
+    /// The typing pause before a request reaches the model (the app's Settings value; realistic typist only).
+    var pauseMs = 0
+    /// `--settings <settings.json>`: decode, length, pause and min words as the app's settings have them.
+    var settings: HunchSettings?
+    /// `--points`: probe only these points (`[{"caseID", "cut"}]`) under the last profile, without typing.
+    var pointsPath: String?
 
     static let lengthUsage = "[--length short|medium|long|veryLong|ultra] "
     /// Reads `--length`; nil (with a message) when the value isn't a preset.
@@ -409,18 +449,22 @@ struct ReplayOptions {
 
 func runReplayCommand(_ args: [String]) async -> Int32 {
     let parsed = ParsedArgs(args, valueOptions: Set(["--models", "--cases", "--profiles", "--out", "--limit", "--probes", "--seed",
-                                                     "--framer", "--length", "--phrases", "--phrase-strength", "--phrase-curve"])
-        .union(ConfidenceOverrides.options))
+                                                     "--framer", "--points", "--app-screen-tag", "--length", "--phrases", "--phrase-strength", "--phrase-curve"])
+        .union(ConfidenceOverrides.options).union(RealTypistArgs.options))
     var options = ReplayOptions()
     do {
         options.confidence = try ConfidenceOverrides(parsed)
         options.phrases = try PhraseSource.make(parsed)
+        try RealTypistArgs.apply(parsed, to: &options)
     } catch {
         printErr("replay: \(error)")
         return ExitCode.usage
     }
-    guard let length = ReplayOptions.length(parsed, command: "replay") else { return ExitCode.usage }
+    guard let length = parsed.value("--length") == nil && options.settings != nil
+            ? options.settings?.length : ReplayOptions.length(parsed, command: "replay") else { return ExitCode.usage }
     options.length = length
+    evalRequestSettings = options.settings ?? HunchSettings()
+    evalRequestSettings.length = length
     options.framer = parsed.value("--framer")
     options.models = parsed.values("--models")
     if let cases = parsed.value("--cases") { options.casesPath = cases }
@@ -430,12 +474,15 @@ func runReplayCommand(_ args: [String]) async -> Int32 {
     if let probes = parsed.value("--probes").flatMap(Int.init) { options.probes = probes }
     if let seed = parsed.value("--seed").flatMap(UInt64.init) { options.seed = seed }
     options.dropInterface = parsed.flags.contains("--drop-interface")
-    evalAppScreen = parsed.flags.contains("--app-screen")
+    evalAppScreen = parsed.flags.contains("--app-screen") || parsed.value("--app-screen-tag") != nil
+    evalAppScreenTag = parsed.value("--app-screen-tag")
     evalScreenSides = !parsed.flags.contains("--no-sides")
+    options.pointsPath = parsed.value("--points")
     guard !options.models.isEmpty, parsed.positionals.isEmpty else {
         printErr("usage: hunch-eval replay --models <file.gguf>... [--cases eval/replay/cases.jsonl] "
-            + "[--profiles p.json...] [--limit N] [--probes 40] [--seed 2] [--framer id] [--out dir] [--drop-interface] [--app-screen] [--no-sides] "
-            + ReplayOptions.lengthUsage + PhraseSource.usage + ConfidenceOverrides.usage)
+            + "[--profiles p.json...] [--limit N] [--probes 40] [--seed 2] [--framer id] [--out dir] [--drop-interface] [--app-screen] [--app-screen-tag src:repo] [--no-sides] "
+            + "[--points points.json (probe only these {caseID, cut} points; no typing)] "
+            + ReplayOptions.lengthUsage + PhraseSource.usage + ConfidenceOverrides.usage + " " + RealTypistArgs.usage)
         return ExitCode.usage
     }
     do {
@@ -489,7 +536,13 @@ private func replay(_ options: ReplayOptions) async throws {
         : options.outDir
     try FileManager.default.createDirectory(atPath: outDir, withIntermediateDirectories: true)
 
-    let points = ratingPoints(cases, count: options.probes, seed: options.seed)
+    var points = ratingPoints(cases, count: options.probes, seed: options.seed)
+    if let path = options.pointsPath {
+        struct Point: Decodable { var caseID: String; var cut: Int }
+        guard let data = FileManager.default.contents(atPath: path) else { throw EvalError("cannot read points \(path)") }
+        let index = Dictionary(cases.enumerated().map { ($1.id, $0) }, uniquingKeysWith: { a, _ in a })
+        points = try JSONDecoder().decode([Point].self, from: data).compactMap { p in index[p.caseID].map { ($0, p.cut) } }
+    }
     var runs: [ReplayModelRun] = []
     for path in options.models {
         let entry = makeEntry(path: path)
@@ -497,12 +550,20 @@ private func replay(_ options: ReplayOptions) async throws {
             printErr("skipping \(path): not a usable model")
             continue
         }
-        runs.append(try await replayModel(entry: entry, cases: cases, profiles: profiles, probeProfile: profiles.last,
-                                          points: points, options: options))
+        runs.append(try await replayModel(entry: entry, cases: cases, profiles: options.pointsPath == nil ? profiles : [],
+                                          probeProfile: profiles.last, points: points, options: options))
     }
     guard !runs.isEmpty else { throw EvalError("no usable model") }
+    if options.pointsPath != nil {
+        // Probes only (steering moments): the suggestions, nothing typed.
+        try confidenceJSONL(runs, probeProfile: profiles.last?.name ?? "")
+            .write(toFile: outDir + "/confidence.jsonl", atomically: true, encoding: .utf8)
+        printErr("probed \(points.count) points: \(outDir)/confidence.jsonl")
+        return
+    }
 
     try replayCSV(runs).write(toFile: outDir + "/replay-results.csv", atomically: true, encoding: .utf8)
+    try replayCaseJSONL(runs, cases: cases).write(toFile: outDir + "/case-results.jsonl", atomically: true, encoding: .utf8)
     try replayEventsCSV(runs).write(toFile: outDir + "/replay-suggestions.csv", atomically: true, encoding: .utf8)
     try confidenceJSONL(runs, probeProfile: profiles.last?.name ?? "")
         .write(toFile: outDir + "/confidence.jsonl", atomically: true, encoding: .utf8)
@@ -523,6 +584,7 @@ private func replayModel(entry: ModelEntry, cases: [ReplayCase], profiles: [Repl
                          points: [(caseIndex: Int, cut: Int)], options: ReplayOptions) async throws -> ReplayModelRun {
     let name = entry.url.lastPathComponent
     for path in Set((profiles + [probeProfile].compactMap { $0 }).compactMap(\.persona)) { _ = try await Persona.load(path) }
+    try await prepareLearned(profiles + [probeProfile].compactMap { $0 }, cases: cases)
     let host = LlamaModelHost(profileDetector: DefaultModelProfileDetector())
     await host.load(entry, options: evalRuntimeOptions)
     guard case .ready = await host.state() else { throw EvalError("load failed for \(name): \(await host.state())") }
@@ -533,34 +595,37 @@ private func replayModel(entry: ModelEntry, cases: [ReplayCase], profiles: [Repl
                                        framerOverride: options.framer,
                                        promptTokenBudget: RuntimeOptions.defaultContextTokens - RuntimeOptions.decodeHeadroom,
                                        resultCacheCapacity: 32)
-    var decode = DecodeConfig()
-    // As the app: the length setting's word range.
-    decode.maxWords = options.length.maxWords
-    decode.minWords = min(options.length.minWords, decode.maxWords)
-    decode.maxTokens = max(decode.maxTokens, options.length.maxTokens)
-    decode.holdEndBelowMinWords = options.length.holdsEnd
-    decode.allowNewline = false
-    options.confidence.apply(to: &decode)
+    // As the app (the shared builder): the length setting's word range and the confidence settings.
+    let decode = replayDecode(options.confidence)
     let counter = RequestCounter()
     let classifier = DefaultAIVoiceClassifier()
 
     var results: [ReplayCaseResult] = []
     var events: [ReplayEvent] = []
     for profile in profiles {
+      for seed in options.realTypist == nil ? [0] : options.typistSeeds {
         let start = ContinuousClock.now
         for (index, replayCase) in cases.enumerated() {
             let pool = stylePool(cases, excluding: index)
-            let (result, caseEvents) = await replayOne(replayCase, profile: profile, model: name, engine: engine,
-                                                       recorder: recorder, counter: counter, decode: decode, pool: pool,
-                                                       classifier: classifier, minWords: options.minWords,
-                                                       phrases: options.phrases)
+            let (result, caseEvents) = if let fit = options.realTypist {
+                await realReplayOne(replayCase, profile: profile, model: name, engine: engine, recorder: recorder,
+                                    counter: counter, decode: decode, pool: pool, classifier: classifier,
+                                    minWords: options.minWords, phrases: options.phrases, fit: fit,
+                                    pauseMs: options.pauseMs, seed: seed)
+            } else {
+                await replayOne(replayCase, profile: profile, model: name, engine: engine,
+                                recorder: recorder, counter: counter, decode: decode, pool: pool,
+                                classifier: classifier, minWords: options.minWords,
+                                phrases: options.phrases)
+            }
             results.append(result)
             events += caseEvents
         }
-        let mine = results.filter { $0.profile == profile.name }
+        let mine = results.filter { $0.profile == profile.name && $0.seed == seed }
         let saved = keystrokesSaved(characters: mine.reduce(0) { $0 + $1.characters }, keys: mine.reduce(0) { $0 + $1.keys })
-        printErr(String(format: "%@ x %@: keystrokes saved %.1f %% (%.0f s)", name, profile.name, saved * 100,
+        printErr(String(format: "%@ x %@ (seed %llu): keystrokes saved %.1f %% (%.0f s)", name, profile.name, seed, saved * 100,
                         milliseconds(ContinuousClock.now - start) / 1000))
+      }
     }
 
     // Blind-rating probes (full context): the same points for every model.
@@ -577,6 +642,7 @@ private func replayModel(entry: ModelEntry, cases: [ReplayCase], profiles: [Repl
             if let path = profile.persona, let persona = Persona.cached(path) {
                 await persona.personalize(&request, case: replayCase, before: before)
             }
+            await applyLearned(&request, profile: profile, case: replayCase, before: before)
             var text: String?
             _ = recorder.take()
             if let result = try? await engine.complete(request, partial: { _ in }), case .show(let shown) = result.outcome,
@@ -597,14 +663,14 @@ private func replayModel(entry: ModelEntry, cases: [ReplayCase], profiles: [Repl
 
 /// Writing samples come from the other messages typed in the same kind of place, like the app's
 /// per-category sentence library.
-private func stylePool(_ cases: [ReplayCase], excluding index: Int) -> [StyleSnippet] {
+func stylePool(_ cases: [ReplayCase], excluding index: Int) -> [StyleSnippet] {
     let surface = cases[index].surface
     return cases.enumerated().compactMap { offset, other in
         offset != index && other.surface == surface ? StyleSnippet(id: other.id, text: other.text) : nil
     }
 }
 
-private func styleFor(profile: ReplayProfile, before: String, pool: [StyleSnippet]) -> [String] {
+func styleFor(profile: ReplayProfile, before: String, pool: [StyleSnippet]) -> [String] {
     guard profile.styleExamples > 0 else { return [] }
     return selectSnippets(StyleSetting(snippets: pool, k: profile.styleExamples, fill: false), before: before).map(\.text)
 }
@@ -612,7 +678,26 @@ private func styleFor(profile: ReplayProfile, before: String, pool: [StyleSnippe
 /// The case's clipboard: its own, else the profile persona's mix.
 func replayClipboard(_ replayCase: ReplayCase, profile: ReplayProfile) -> String? {
     if let path = profile.persona, let p = Persona.cached(path) { return p.clipboard(for: replayCase) }
-    return replayCase.clipboard
+    if let own = replayCase.clipboard { return own }
+    guard let path = profile.clipboardFrom, let mix = clipboardMix(path) else { return nil }
+    if let related = mix.related[replayCase.id] { return related }
+    var h: UInt64 = 0xcbf29ce484222325
+    for b in replayCase.id.utf8 { h = (h ^ UInt64(b)) &* 0x100000001b3 }
+    guard !mix.unrelated.isEmpty, Int(h % 100) < mix.unrelatedPercent else { return nil }
+    return mix.unrelated[Int((h / 100) % UInt64(mix.unrelated.count))]
+}
+
+nonisolated(unsafe) private var clipboardMixes: [String: PersonaFile.ClipboardMix] = [:]
+private let clipboardMixLock = NSLock()
+private func clipboardMix(_ path: String) -> PersonaFile.ClipboardMix? {
+    clipboardMixLock.withLock {
+        if let m = clipboardMixes[path] { return m }
+        struct OnlyClipboard: Decodable { var clipboard: PersonaFile.ClipboardMix? }
+        guard let data = FileManager.default.contents(atPath: path),
+              let m = (try? JSONDecoder().decode(OnlyClipboard.self, from: data))?.clipboard else { return nil }
+        clipboardMixes[path] = m
+        return m
+    }
 }
 
 /// The keyboard the simulated typist uses for a case, as the app reads it from the input source:
@@ -621,34 +706,64 @@ func replayKeyboardLanguage(_ replayCase: ReplayCase) -> String {
     replayCase.text.contains { TextMeasure.isCJK($0) } ? "zh-Hant" : "en"
 }
 
-func replayInput(_ replayCase: ReplayCase, profile: ReplayProfile, before: String, style: [String],
-                 maxWords: Int) -> PromptInput {
-    var input = PromptInput(
-        before: before, after: "", surface: replayCase.surface, aboutWriter: profile.about,
-        preferredLanguages: InputLanguage.promptLanguages(inputSource: replayKeyboardLanguage(replayCase),
-                                                          preferred: profile.languages),
-        maxWords: maxWords, allowNewlines: false,
-        screenContext: profile.screen ? (evalAppScreen ? replayCase.screen.flatMap { pipelineScreen($0, before: before, surface: replayCase.surface, domain: replayCase.domain, app: replayCase.app) } : replayCase.screen.map(appScreenLines)) : nil,
-        clipboard: profile.clipboard ? replayClipboard(replayCase, profile: profile) : nil,
-        appName: replayCase.app, domain: replayCase.domain,
-        windowTitle: profile.windowTitle ? replayCase.windowTitle : nil,
-        styleExamples: style,
-        preferredHanScript: profile.preferredHan.flatMap(HanVariant.init(rawValue:)),
-        fieldLabel: replayCase.surface == .code ? nil : replayCase.fieldLabel,
-        quoteStyle: .straight)
-    input.screenTokenLimit = profile.screenTokenLimit ?? 3500
-    return input
+/// The settings the eval's requests are built with: the run's saved settings (`--settings`), else the
+/// defaults, with the run's length. Set once by `replay` / `rate` before any request.
+nonisolated(unsafe) var evalRequestSettings = HunchSettings()
+
+/// The case's screen text as the app would have it for this request (nil when the profile sends none).
+func replayScreen(_ replayCase: ReplayCase, profile: ReplayProfile, before: String) -> String? {
+    guard profile.screen else { return nil }
+    if evalAppScreen && (evalAppScreenTag.map { (replayCase.tags ?? []).contains($0) } ?? true) {
+        return replayCase.screen.flatMap { pipelineScreen($0, before: before, surface: replayCase.surface,
+                                                         domain: replayCase.domain, app: replayCase.app) }
+    }
+    return replayCase.screen.map(appScreenLines)
 }
 
-private func replayRequest(_ replayCase: ReplayCase, profile: ReplayProfile, before: String, style: [String],
-                           decode: DecodeConfig, id: RequestID) -> CompletionRequest {
-    let context = TextContext(app: AppIdentity(bundleID: "eval.replay", pid: 1, localizedName: replayCase.app),
+/// The decode settings every request of a run uses: the app's (`SuggestionRequestBuilder`, default
+/// policy) plus the run's confidence options.
+func replayDecode(_ confidence: ConfidenceOverrides) -> DecodeConfig {
+    let context = TextContext(app: AppIdentity(bundleID: "eval.replay", pid: 1, localizedName: "eval"),
+                              field: FieldID(pid: 1, elementHash: 0, generation: 1), before: "", after: "", contentSignature: 0)
+    var decode = SuggestionRequestBuilder.make(id: RequestID(0), context: context, policy: AppPolicy(),
+                                               settings: evalRequestSettings, environment: RequestEnvironment()).decode
+    confidence.apply(to: &decode)
+    return decode
+}
+
+/// The request for a case at `before`, built by the app's own code (`SuggestionRequestBuilder`): the case
+/// stands in for the field and the profile for what the app would read off the Mac. Writing samples (from
+/// the writer's history in the app) are the profile's stand-ins, added afterwards as the app adds its own.
+func replayRequest(_ replayCase: ReplayCase, profile: ReplayProfile, before: String, style: [String],
+                   decode: DecodeConfig, id: RequestID) -> CompletionRequest {
+    let context = TextContext(app: AppIdentity(bundleID: "eval.replay", pid: 1, localizedName: replayCase.app ?? ""),
                               field: FieldID(pid: 1, elementHash: replayCase.id.hashValue, generation: 1),
-                              before: before, after: "", contentSignature: 0)
-    return CompletionRequest(id: id, context: context,
-                             input: replayInput(replayCase, profile: profile, before: before, style: style,
-                                                maxWords: decode.maxWords),
-                             decode: decode)
+                              urlHost: replayCase.domain, before: before, after: "",
+                              metadata: FieldMetadata(label: replayCase.fieldLabel, surface: replayCase.surface),
+                              contentSignature: 0, windowTitle: replayCase.windowTitle)
+    var settings = evalRequestSettings
+    // The profile says what reaches the prompt: About me as the app sends it (already with the name).
+    settings.usePersonalInfo = profile.about != nil
+    settings.aboutMe = profile.about ?? ""
+    settings.windowTitleContextEnabled = profile.windowTitle
+    if let limit = profile.screenTokenLimit { settings.screenContextTokenLimit = limit }
+    let environment = RequestEnvironment(
+        screenContext: replayScreen(replayCase, profile: profile, before: before),
+        clipboard: profile.clipboard ? replayClipboard(replayCase, profile: profile) : nil,
+        preferredLanguages: InputLanguage.promptLanguages(inputSource: replayKeyboardLanguage(replayCase),
+                                                          preferred: profile.languages),
+        preferredHanScript: profile.preferredHan.flatMap(HanVariant.init(rawValue:)))
+    var request = SuggestionRequestBuilder.make(id: id, context: context, policy: AppPolicy(), settings: settings,
+                                                environment: environment)
+    request.input.styleExamples = style
+    // The run's decode (the same builder's, plus its confidence options).
+    request.decode = decode
+    if let room = decode.dynamicLength?.ceilingChars, room == fieldRoomSentinel || room == fieldRoomTwoLinesSentinel {
+        request.decode.dynamicLength?.ceilingChars = fieldRoom(caseID: replayCase.id, before: before,
+                                                               nextLine: room == fieldRoomTwoLinesSentinel)
+    }
+    request.input.maxWords = decode.maxWords
+    return request
 }
 
 private func replayOne(_ replayCase: ReplayCase, profile: ReplayProfile, model: String, engine: LocalCompletionEngine,
@@ -680,6 +795,7 @@ private func replayOne(_ replayCase: ReplayCase, profile: ReplayProfile, model: 
             if let path = profile.persona, let persona = Persona.cached(path) {
                 await persona.personalize(&request, case: replayCase, before: typist.before)
             }
+            await applyLearned(&request, profile: profile, case: replayCase, before: typist.before)
             _ = recorder.take()
             let start = ContinuousClock.now
             let outcome = try? await engine.complete(request, partial: { _ in })
@@ -733,6 +849,8 @@ func runRateCommand(_ args: [String]) async -> Int32 {
     }
     guard let length = ReplayOptions.length(parsed, command: "rate") else { return ExitCode.usage }
     options.length = length
+    evalRequestSettings = options.settings ?? HunchSettings()
+    evalRequestSettings.length = length
     options.framer = parsed.value("--framer")
     options.models = parsed.values("--models")
     if let cases = parsed.value("--cases") { options.casesPath = cases }
@@ -787,4 +905,40 @@ func runRateCommand(_ args: [String]) async -> Int32 {
         printErr("rate: \(error)")
         return ExitCode.failure
     }
+}
+
+
+/// `--dynamic …:field`: the room is the case's own field, like the app reads it per request.
+let fieldRoomSentinel = -1
+/// `--dynamic …:field2`: the caret line's room plus one more line (for a ghost that wraps).
+let fieldRoomTwoLinesSentinel = -2
+/// Field widths in characters, deciles of the distinct fields in the live perf.log (2026-11-25→28, 280 fields;
+/// width / (caret height / 1.2 × 0.5)). The narrowest decile (6) is left out: no suggestion fits there.
+let liveFieldWidths = [29, 34, 43, 57, 73, 78, 83, 83, 88]
+/// Characters from the caret to the field's right edge: a width picked per case (stable hash), minus the
+/// current line's characters wrapped at that width.
+func fieldRoom(caseID: String, before: String, nextLine: Bool = false) -> Int {
+    if !nextLine {
+        // The caret line's room, drawn per request from the live distribution (the width-minus-line model
+        // gave about half the live room: 22 vs 40 characters at the median).
+        var h: UInt64 = 1469598103934665603
+        for b in "\(caseID):\(before.count)".utf8 { h = (h ^ UInt64(b)) &* 1099511628211 }
+        return liveCaretRooms[Int(h % UInt64(liveCaretRooms.count))]
+    }
+    var h: UInt64 = 1469598103934665603
+    for b in caseID.utf8 { h = (h ^ UInt64(b)) &* 1099511628211 }
+    let width = liveFieldWidths[Int(h % UInt64(liveFieldWidths.count))]
+    let line = before.split(separator: "\n", omittingEmptySubsequences: false).last.map(\.count) ?? 0
+    return max(width - line % width, 1) + width
+}
+
+/// Characters from the caret to the field's right edge, 5 % steps of 1,661 live caret positions
+/// (perf.log 2026-11-25→28; width / (0.37 × caret height), the system font's average character width per line height).
+let liveCaretRooms = [2, 7, 13, 18, 23, 26, 31, 35, 39, 44, 48, 54, 60, 64, 69, 75, 81, 85, 90, 101]
+
+/// The field width `fieldRoom` picks for a case (the offline length simulation uses it).
+func fieldWidth(caseID: String) -> Int {
+    var h: UInt64 = 1469598103934665603
+    for b in caseID.utf8 { h = (h ^ UInt64(b)) &* 1099511628211 }
+    return liveFieldWidths[Int(h % UInt64(liveFieldWidths.count))]
 }

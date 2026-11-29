@@ -1,6 +1,7 @@
 // Write for me on a local model: one long generation on the host's executor, streamed.
 import Foundation
 import HunchCore
+import HunchDecode
 import HunchPrompt
 import HunchLlama
 import HunchText
@@ -73,8 +74,18 @@ public final class LocalWriter: WriteGenerating {
         let isReplies = request.replies != nil
         let clean: @Sendable (String) -> String = { isReplies ? $0 : DraftCleanup.clean($0, mode: mode, shape: shape) }
         let raw = try await host.withSession(id) { session -> String in
+            // Switched on (`PromptCacheSwitches.writerOwnCache`): the writer keeps its prompt in its own
+            // parked slot (1) and reuses it, instead of re-reading from scratch on sequence 0 and
+            // evicting the suggestion prompt there.
+            let parking = PromptCacheSwitches.writerOwnCache
+                ? (session as? any PromptParkingSession).flatMap { $0.parkSlots > 1 ? $0 : nil } : nil
+            try parking?.swapParkedPrompt(slot: 1)
+            defer { try? parking?.swapParkedPrompt(slot: 1) }
             let tokens = try session.tokenize(framed.segments, addBOS: profile.addsBOS)
-            _ = try session.syncPrompt(tokens, plan: ReusePlan(action: .coldPrefill, tokensToDecode: tokens.count))
+            let plan = parking != nil
+                ? Self.planner.plan(cached: session.retainedPromptTokens, next: tokens, capability: session.reuseCapability)
+                : ReusePlan(action: .coldPrefill, tokensToDecode: tokens.count)
+            _ = try session.syncPrompt(tokens, plan: plan)
             capture?.promptTokens = tokens.count
             capture?.prefilled = clock.now - started
             // Replies repeat their openers on purpose ("Skip testing…" after "Done testing…"): no penalty,
@@ -229,6 +240,7 @@ public final class LocalWriter: WriteGenerating {
     /// Penalty on the log-prob of tokens used in the last `penaltyWindow` tokens: enough to stop
     /// greedy loops, small enough to leave names and numbers alone.
     static let penalty: Float = 0.6
+    static let planner = DefaultReusePlanner()
     static let penaltyWindow = 48
 
     /// Bytes up to the last complete UTF-8 character (a token can end mid-character).

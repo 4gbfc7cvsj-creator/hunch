@@ -92,13 +92,31 @@ struct EvalCaptureRecorderTests {
         let other = TextContext(app: browser, field: field, urlHost: "example.com", before: "", after: "",
                                 metadata: FieldMetadata(surface: .unknown), contentSignature: 0)
         #expect(EvalCaptureRecorder.captureSurface(other) == nil)
+        let discord = TextContext(app: browser, field: field, urlHost: "discord.com", before: "", after: "",
+                                  metadata: FieldMetadata(surface: .unknown), contentSignature: 0)
+        #expect(EvalCaptureRecorder.captureSurface(discord) == .chat)
     }
 
-    @Test func otherSurfacesAreIgnoredAndFieldChangeFinishes() {
+    @Test func chatMessagesAreCapturedWithTheirScreen() {
         let (r, url) = recorder()
         r.noteContext(context("", surface: .chat))
         r.noteContext(context(message, surface: .chat))
         r.noteRequest(context(message, surface: .chat), screen: "thread")
+        r.focusEnded()
+        #expect(lines(url).count == 1)
+        // Screen context off here: no request carried a screen, so nothing is saved.
+        let (off, offURL) = recorder()
+        off.noteContext(context("", surface: .chat))
+        off.noteContext(context(message, surface: .chat))
+        off.focusEnded()
+        #expect(lines(offURL).isEmpty)
+    }
+
+    @Test func otherSurfacesAreIgnoredAndFieldChangeFinishes() {
+        let (r, url) = recorder()
+        r.noteContext(context("", surface: .document))
+        r.noteContext(context(message, surface: .document))
+        r.noteRequest(context(message, surface: .document), screen: "page")
         r.focusEnded()
         #expect(lines(url).isEmpty)
 

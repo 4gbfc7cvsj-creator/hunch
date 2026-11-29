@@ -127,7 +127,7 @@ public struct ConfidenceTrimFacts: Sendable, Equatable {
 
 /// A step of the post-processor that shortened the text.
 public enum PostCutStep: Sendable, Equatable {
-    case lineBreak, listMarker, scriptGuard, urlGuard, copiesStyleExample, copiesScreen, taskTalk
+    case lineBreak, listMarker, scriptGuard, urlGuard, copiesStyleExample, copiesScreen, taskTalk, speakerLabel
     case wordLimit(Int)
     case codeLimit(Int)
 }
@@ -135,6 +135,30 @@ public enum PostCutStep: Sendable, Equatable {
 public enum CutReason: Sendable, Equatable {
     case confidenceTrim(ConfidenceTrimFacts)
     case postProcessing(PostCutStep)
+    /// Dynamic length's cut back: `from` words averaged `mean`, below `threshold`, so words came off the
+    /// end until the `to` left averaged `keptMean` (or one word was left).
+    case dynamicCutBack(from: Int, to: Int, mean: Float, keptMean: Float, threshold: Float)
+
+    /// A word or two for the ✂ marker between the words (the full reason is `text`).
+    public var title: String {
+        switch self {
+        case .confidenceTrim: return "confidence trim"
+        case .dynamicCutBack: return "cut back"
+        case .postProcessing(let step):
+            switch step {
+            case .lineBreak: return "line break"
+            case .listMarker: return "list item"
+            case .scriptGuard: return "ScriptGuard"
+            case .urlGuard: return "URLGuard"
+            case .copiesStyleExample: return "repeats a sentence"
+            case .copiesScreen: return "repeats the screen"
+            case .taskTalk: return "task talk"
+            case .speakerLabel: return "speaker label"
+            case .wordLimit: return "word limit"
+            case .codeLimit: return "length limit"
+            }
+        }
+    }
 
     /// Plain words for the ✂ marker.
     public var text: String {
@@ -149,6 +173,12 @@ public enum CutReason: Sendable, Equatable {
                 ? "Cut at the last clause end before it."
                 : "Cut at the last whole word before it (no clause end left enough words)."
             return "Confidence trim: \(what), \(limit). \(where_)"
+        case .dynamicCutBack(let from, let to, let mean, let kept, let threshold):
+            let held = kept >= threshold ? "reach the threshold" : "stop at one word"
+            return "Dynamic length cut back from \(from) to \(to) word\(to == 1 ? "" : "s"): the \(from) words averaged "
+                + "\(Self.percent(mean)) (log \(Self.log(mean))), below the threshold of \(Self.percent(threshold)) "
+                + "(log \(Self.log(threshold))). Words came off the end to \(held); what's left averages "
+                + "\(Self.percent(kept)) (log \(Self.log(kept)))."
         case .postProcessing(let step):
             switch step {
             case .lineBreak: return "Cut at a line break: this field takes a single line."
@@ -158,6 +188,7 @@ public enum CutReason: Sendable, Equatable {
             case .copiesStyleExample: return "Cut just short of repeating one of your earlier sentences word for word."
             case .copiesScreen: return "Cut just short of repeating the on-screen text word for word."
             case .taskTalk: return "Cut just before it started talking about the task (AI-voice check)."
+            case .speakerLabel: return "Cut before a speaker label (\"Me:\", \"Them:\"): the model went on to the next chat line."
             case .wordLimit(let n): return "Word limit: suggestions are held to \(n) word\(n == 1 ? "" : "s")."
             case .codeLimit(let n): return "Length limit: code suggestions are held to \(n) characters."
             }
@@ -335,6 +366,9 @@ extension StopReason {
         case .lowConfidence: "its confidence was too low overall"
         case .cancelled: "it was cancelled"
         case .confidenceTrim: "the confidence trim cut it back"
+        case .room: "the next word wouldn't fit before the text field's right edge"
+        case .confidenceStop: "its confidence fell below the dynamic length threshold"
+        case .timeBudget: "it ran out of time"
         }
     }
 }

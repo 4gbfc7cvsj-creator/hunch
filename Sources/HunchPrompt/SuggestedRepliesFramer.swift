@@ -7,7 +7,7 @@ import HunchCore
 /// reply. Base models get no replies (the app never asks one); a base profile still gets this
 /// prompt as plain text so the call cannot fail.
 extension WriteForMeFramer {
-    public static let repliesFrameID = "suggested-replies-v6"
+    public static let repliesFrameID = "suggested-replies-v7"
 
     /// The task: the replies I would most likely send to the newest message, best first, as many as
     /// really fit (one to three). The model decides what kinds of answers fit; options the message
@@ -40,7 +40,8 @@ extension WriteForMeFramer {
             The reference material was read off my screen by text recognition: it mixes the conversation \
             with the app's own labels and may have misread words (for example "suagested" for "suggested"). \
             Write every word correctly spelled: never copy a misread word.
-            Output only the replies, one per line, best first: no numbers, quotation marks, labels or notes. \
+            Output only the replies, one per line, best first: no numbers, quotation marks, speaker labels \
+            (never "Me:") or notes. \
             If nothing in the reference material is waiting for my reply, output only \(ReplyRequest.noneMarker).
             """
     }
@@ -63,10 +64,15 @@ extension WriteForMeFramer {
     static func repliesSidesLine(screen: String?) -> String? {
         guard let screen else { return nil }
         var mine: String?, theirs: String?, lastIsMine = false
+        // Only real speaker labels: the side labels, or a name on two lines or more. A document line
+        // such as "One gap left: …" in an AI chat is not a message (2026-11-27: that line made the
+        // model answer as "Me: …").
+        let labels = SpeakerLabel.labels(inScreen: screen)
         for line in screen.split(separator: "\n") {
             guard let colon = line.firstIndex(of: ":") else { continue }
             let label = line[..<colon], text = line[line.index(after: colon)...].trimmingCharacters(in: .whitespaces)
-            guard !label.isEmpty, label.count <= 30, !label.contains(where: \.isNumber), !text.isEmpty else { continue }
+            guard !label.isEmpty, label.count <= 30, !label.contains(where: \.isNumber), !text.isEmpty,
+                  labels.contains(String(label)) else { continue }
             // "Me" is `ChatSides.meLabel` (HunchScreen).
             if label == "Me" {
                 mine = text
@@ -81,8 +87,8 @@ extension WriteForMeFramer {
                 + "waiting for my reply, so output only \(ReplyRequest.noneMarker)."
         }
         guard let theirs else { return nil }
-        return "\n\nIn this chat their newest message is \"\(String(theirs.prefix(160)))\". Reply to it as me (the "
-            + "\"Me:\" side), not as them."
+        return "\n\nIn this chat their newest message is \"\(String(theirs.prefix(160)))\". Reply to it as me, not as "
+            + "them, without a speaker label."
     }
 
     /// A list item or a status row rather than a message (`ReplyQuestion.isListOrStatus`).
@@ -97,9 +103,40 @@ extension WriteForMeFramer {
 
     /// A line naming the replies' language when the message is in Chinese: the writer's language list
     /// ("I write in: en") otherwise pulls the replies into English.
-    static func repliesLanguageLine(screen: String?) -> String? {
-        guard let screen, let share = hanShare(latestScreenPart(screen)), share >= 0.3 else { return nil }
-        return HanScript.usesTraditional(latestScreenPart(screen)) ? repliesTraditional : repliesChinese
+    ///
+    /// The newest message also decides: app text around it ("Tuesday 8:52 PM", a place card, "8 years
+    /// ago · See more dates") can outweigh a short Chinese message in the screen's newest part
+    /// (2026-11-27, vision moment vm-04: English replies to "没想到之前货车被拍到过").
+    /// `preferred`: the Han script the writer types (their input source). A Traditional writer answers
+    /// in Traditional even when the message is Simplified (vm-04, vm-01).
+    static func repliesLanguageLine(screen: String?, preferred: HanVariant? = nil) -> String? {
+        guard let screen else { return nil }
+        func line(_ text: String) -> String {
+            switch preferred {
+            case .traditional: return repliesTraditional
+            case .simplified: return repliesChinese
+            case nil: return HanScript.usesTraditional(text) ? repliesTraditional : repliesChinese
+            }
+        }
+        if let share = hanShare(latestScreenPart(screen)), share >= 0.3 { return line(latestScreenPart(screen)) }
+        guard let newest = newestMessageLine(screen), let share = hanShare(newest), share >= 0.5 else { return nil }
+        return line(newest)
+    }
+
+    /// The newest line that reads as their message: not mine ("Me: …"), not a list item or status row,
+    /// with at least four letters. Looks at the last three such candidates' newest only.
+    static func newestMessageLine(_ screen: String) -> String? {
+        for raw in screen.split(separator: "\n").reversed() {
+            var line = raw.trimmingCharacters(in: .whitespaces)
+            if line.hasPrefix("Me:") || line.hasPrefix("»") { return nil }   // I spoke last: nothing to go on
+            if let colon = line.firstIndex(of: ":"), line.distance(from: line.startIndex, to: colon) <= 30,
+               line[..<colon].first?.isUppercase == true, !line[..<colon].contains(where: \.isNumber) {
+                line = line[line.index(after: colon)...].trimmingCharacters(in: .whitespaces)
+            }
+            guard line.filter(\.isLetter).count >= 4, !isListOrStatus(line) else { continue }
+            return line
+        }
+        return nil
     }
 
     func frameReplies(_ request: WriteRequest, replies: ReplyRequest, profile: ModelProfile, budget: Int,
@@ -121,7 +158,7 @@ extension WriteForMeFramer {
             layout.append(.fixed(PromptSegment(text: learned, kind: .control, stability: .perKeystroke,
                                                label: "learned replies")))
         }
-        if let language = Self.repliesLanguageLine(screen: input.screenContext) {
+        if let language = Self.repliesLanguageLine(screen: input.screenContext, preferred: input.preferredHanScript) {
             layout.append(.fixed(PromptSegment(text: language, kind: .control, stability: .perKeystroke)))
         }
         if let markers {

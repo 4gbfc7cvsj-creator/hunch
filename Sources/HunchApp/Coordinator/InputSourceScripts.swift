@@ -49,4 +49,19 @@ final class InputSourceScripts {
         allowed = scripts
         preferredHan = HanPreference.variant(forLanguages: languages)
     }
+
+    /// The Han script quick replies are written in: the writer's own input method, not the thread's
+    /// (the user's rule, 2026-11-27). The enabled Chinese sources decide; when both scripts are enabled,
+    /// the selected source; when that says nothing either (or no Chinese source is enabled),
+    /// Traditional.
+    func replyHan() -> HanVariant {
+        if let preferredHan { return preferredHan }
+        if let current = TISCopyCurrentKeyboardInputSource()?.takeRetainedValue(),
+           let raw = TISGetInputSourceProperty(current, kTISPropertyInputSourceLanguages),
+           let languages = Unmanaged<CFArray>.fromOpaque(raw).takeUnretainedValue() as? [String],
+           let variant = HanPreference.variant(forLanguages: languages) {
+            return variant
+        }
+        return .traditional
+    }
 }

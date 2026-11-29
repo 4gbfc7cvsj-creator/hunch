@@ -9,14 +9,14 @@ struct DiagnosticConsoleView: View {
     var body: some View {
         Group {
             if model.entries.isEmpty {
-                ConsoleEmptyState()
+                ConsoleEmptyState(model: model)
             } else {
                 HSplitView {
                     EntryList(model: model)
                         .frame(minWidth: 240, idealWidth: 290, maxWidth: 420)
                     Group {
                         if let entry = model.selected {
-                            EntryDetail(entry: entry)
+                            EntryDetail(entry: entry, model: model)
                         }
                     }
                     .frame(minWidth: 420, maxWidth: .infinity)
@@ -28,6 +28,8 @@ struct DiagnosticConsoleView: View {
 }
 
 private struct ConsoleEmptyState: View {
+    let model: DiagnosticConsoleModel
+
     var body: some View {
         VStack(spacing: 8) {
             Image(systemName: "text.magnifyingglass")
@@ -37,11 +39,13 @@ private struct ConsoleEmptyState: View {
                 .font(.headline)
             Text("Type in another app, dictate, or use Write for me: each model request appears here as it finishes. "
                  + "If the model was released while idle, the first request wakes it, so the first entry can take a moment. "
-                 + "Entries are kept in memory only, and are thrown away when you close this window.")
+                 + "Entries are kept in memory only, and are thrown away when you close this window, "
+                 + "unless you save them or record to disk.")
                 .font(.callout)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
                 .frame(maxWidth: 460)
+            RecordControl(model: model).padding(.top, 8)
         }
         .padding(24)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -69,6 +73,47 @@ private struct EntryList: View {
                 .foregroundStyle(.secondary)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(8)
+            Divider()
+            RecordControl(model: model)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(8)
+        }
+    }
+}
+
+/// Record to disk / Stop recording, with where it goes while on.
+private struct RecordControl: View {
+    let model: DiagnosticConsoleModel
+    @State private var failed = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            if let recording = model.recording {
+                Button {
+                    model.stopRecording()
+                } label: {
+                    Label("Stop Recording", systemImage: "stop.circle.fill")
+                }
+                .tint(.red)
+                .help("Writes what\u{2019}s left and closes the file")
+                Text("Recording to \(recording.url.lastPathComponent) in ~/Library/Logs/Hunch (\(model.recordedCount) written)")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(2)
+            } else {
+                Button {
+                    failed = !model.startRecording()
+                } label: {
+                    Label("Record to Disk", systemImage: "record.circle")
+                }
+                .help("Writes every entry to one file in ~/Library/Logs/Hunch until you stop, close this window or quit Hunch. "
+                      + "It\u{2019}s listed under Privacy & Data \u{2192} Saved logs.")
+                if failed {
+                    Text("Couldn\u{2019}t create the file in ~/Library/Logs/Hunch.")
+                        .font(.caption)
+                        .foregroundStyle(.red)
+                }
+            }
         }
     }
 }
@@ -105,12 +150,14 @@ private struct EntryRow: View {
 
 private struct EntryDetail: View {
     let entry: DiagnosticRecord
+    let model: DiagnosticConsoleModel
     private enum Tab: String, CaseIterable, Identifiable {
         case details = "Overview", prompt = "Full prompt"
         var id: String { rawValue }
     }
     @State private var tab = Tab.details
     @State private var copied = false
+    @State private var saved: String?
 
     var body: some View {
         VStack(spacing: 0) {
@@ -156,6 +203,16 @@ private struct EntryDetail: View {
                 }
             }
             .help("Puts this entry on the clipboard as plain text")
+            Button(saved ?? "Save") {
+                let url = model.save(entry)
+                saved = url == nil ? "Not saved" : "Saved"
+                Task {
+                    try? await Task.sleep(for: .seconds(1.5))
+                    saved = nil
+                }
+            }
+            .help("Saves this entry to its own file in ~/Library/Logs/Hunch, the same text Copy gives. "
+                  + "It\u{2019}s listed under Privacy & Data \u{2192} Saved logs.")
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 10)
@@ -303,6 +360,9 @@ private struct OutputView: View {
                         }
                     }
                     .padding(.bottom, 6)
+                    ForEach(Array(output.cuts.enumerated()), id: \.offset) { _, cut in
+                        CutReasonRow(reason: cut.reason)
+                    }
                 } else {
                     Text(output.text)
                         .font(.system(.body, design: .default))
@@ -412,23 +472,40 @@ private struct WordCell: View {
     }
 }
 
+/// The ✂ between the words: a short name only, so the row of words stays a row; the full reason is
+/// listed under the words (`CutReasonRow`) and in the tooltip.
 private struct CutCell: View {
     let reason: CutReason
 
     var body: some View {
-        HStack(alignment: .top, spacing: 4) {
-            Text("✂")
-                .font(.title3)
-                .foregroundStyle(.orange)
-            Text(reason.text)
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-                .frame(maxWidth: 300, alignment: .leading)
+        HStack(spacing: 3) {
+            Text("✂").foregroundStyle(.orange)
+            Text(reason.title).foregroundStyle(.secondary)
         }
+        .font(.caption)
         .padding(.horizontal, 6)
         .padding(.vertical, 3)
         .background(Color.orange.opacity(0.12), in: RoundedRectangle(cornerRadius: 6))
+        .help(reason.text)
+    }
+}
+
+/// One cut's full reason, under the words.
+private struct CutReasonRow: View {
+    let reason: CutReason
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 6) {
+            Text("✂ \(reason.title)")
+                .fontWeight(.semibold)
+                .foregroundStyle(.orange)
+                .fixedSize()
+            Text(reason.text)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .font(.callout)
         .textSelection(.enabled)
     }
 }
@@ -463,7 +540,8 @@ private struct FlowLayout: Layout {
         var result = Arrangement()
         var x: CGFloat = 0, y: CGFloat = 0, rowHeight: CGFloat = 0
         for index in subviews.indices {
-            let size = subviews[index].sizeThatFits(.unspecified)
+            // Measured at the row's width, so a cell that wraps reports its wrapped height.
+            let size = subviews[index].sizeThatFits(ProposedViewSize(width: width.isFinite ? width : nil, height: nil))
             if x > 0, x + size.width > width {
                 x = 0
                 y += rowHeight + lineSpacing

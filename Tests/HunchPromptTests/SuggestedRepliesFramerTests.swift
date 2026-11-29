@@ -131,4 +131,36 @@ import Testing
         let line = WriteForMeFramer.repliesSidesLine(screen: "Them: Hi!\nThem: Are you coming tonight?")
         #expect(line?.contains("\"Are you coming tonight?\"") == true)
     }
+
+    /// 2026-11-27, Claude desktop: an assistant's answer with "Judges: …" and "One gap left: …" lines and no
+    /// chat labels made the sides line name "the \"Me:\" side", and the replies came back as "Me: …".
+    @Test func documentLinesWithAColonAreNotSpeakers() {
+        let screen = """
+            Judges: partial accepts and steering
+            The suite now uses the bake-off's three-step prompt.
+            One gap left: your learned words and phrases aren't sent.
+            How is Claude doing this session?
+            """
+        #expect(WriteForMeFramer.repliesSidesLine(screen: screen) == nil)
+        // A labeled chat still gets it, without naming the label.
+        let line = WriteForMeFramer.repliesSidesLine(screen: "Me: ready?\nRiley: almost there, wait up")
+        #expect(line?.contains("\"almost there, wait up\"") == true)
+        #expect(line?.contains("Me:") == false)
+        // A name on two lines is a chat even without my own messages.
+        #expect(WriteForMeFramer.repliesSidesLine(screen: "Riley: hey\nRiley: you around?")?
+            .contains("\"you around?\"") == true)
+    }
+
+    /// vm-04: a photo card's English labels around a short Chinese message.
+    @Test func newestChineseMessageDecidesTheLanguage() {
+        let screen = "= Tuesday 8:52 PM\nJuly 2018\n8:51\nAerial\nMain Street Bakery\nSpringfield, Oregon\n8 years ago · See more dates\n没想到之前货车被拍到过"
+        #expect(WriteForMeFramer.repliesLanguageLine(screen: screen) == WriteForMeFramer.repliesChinese)
+        // An English newest message in a mostly English screen: no line.
+        #expect(WriteForMeFramer.repliesLanguageLine(screen: "早安\nSee you at 5?") == nil)
+        // My own message newest: nothing from it.
+        #expect(WriteForMeFramer.repliesLanguageLine(screen: "Photos from Tuesday trip album\nMe: 好的") == nil)
+        #expect(WriteForMeFramer.repliesLanguageLine(screen: "Shared album card text here\nThem: 你們到了嗎") == WriteForMeFramer.repliesTraditional)
+        // A Traditional writer answers a Simplified message in Traditional.
+        #expect(WriteForMeFramer.repliesLanguageLine(screen: screen, preferred: .traditional) == WriteForMeFramer.repliesTraditional)
+    }
 }

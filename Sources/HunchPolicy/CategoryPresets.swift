@@ -1,7 +1,7 @@
 import Foundation
 import HunchCore
 
-/// The settings the built-in categories (AI, Work, Chats, Private) start with. The user can edit
+/// The settings the built-in categories (AI, Work, Chats, Terminals, Private) start with. The user can edit
 /// them; an edited category is saved as its own patch (`PolicyKey.category`), which then replaces
 /// the preset completely. Removing that patch restores the preset.
 public enum CategoryPresets {
@@ -38,6 +38,20 @@ public enum CategoryPresets {
         // Casual chat isn't checked for their/there, your/you're (a formal-apps fix).
         chats.fixConfusedWordsAllowed = false
 
+        // Terminals: no shell command suggestions and no autocorrect (the user's rule, 2026-11-28). What's
+        // left to write in a terminal is mostly agent prompts (Claude Code, Codex), so they get the AI
+        // prompt settings Terminal had on a new install before this category existed.
+        var terminals = AppPolicyPatch()
+        terminals.shellCommandMode = .never
+        terminals.autocorrectEnabled = false
+        terminals.customInstructions = ai.customInstructions
+        terminals.instructionsReplaceGlobal = true
+        terminals.writeShape = .aiPrompt
+        terminals.emojiSearchEnabled = false
+        terminals.emoticonEmojiEnabled = false
+        terminals.personalInfoAllowed = false
+        terminals.length = .long
+
         var personal = AppPolicyPatch()
         personal.learningAllowed = false
         personal.screenContextAllowed = false
@@ -48,7 +62,7 @@ public enum CategoryPresets {
         personal.fixAutomaticallyAllowed = false
 
         return [CategoryNames.ai: ai, CategoryNames.work: work, CategoryNames.chats: chats,
-                CategoryNames.private: personal]
+                CategoryNames.terminals: terminals, CategoryNames.private: personal]
     }()
 
     /// The preset settings for a name (case-insensitive), nil for a user-made category.

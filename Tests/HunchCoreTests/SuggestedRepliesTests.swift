@@ -219,3 +219,59 @@ import Testing
     p.step(forward: false)
     #expect(p.chosen == "b")
 }
+
+@Suite struct SpeakerLabelReplyTests {
+    // MARK: Speaker labels (2026-11-27: "Me: The app sends learned…" in Claude desktop)
+
+    @Test func speakerLabelsAreTakenOffReplies() {
+        #expect(SuggestedReplies.parse("Me: The app sends learned words.\nMe: The model gets them.\n- Me: Sure.")
+                == ["The app sends learned words.", "The model gets them.", "Sure."])
+        #expect(SuggestedReplies.parse("\"Me: Sounds good\"\nThem: ok") == ["Sounds good", "ok"])
+        // The next turn written after mine is dropped.
+        #expect(SuggestedReplies.parse("Sure, 7 works. Them: Great!") == ["Sure, 7 works."])
+        // A sender name from the screen counts; ordinary words before a colon don't.
+        #expect(SuggestedReplies.parse("Riley: on my way", labels: SpeakerLabel.labels(inScreen: "Me: hi\nRiley: where?"))
+                == ["on my way"])
+        #expect(SuggestedReplies.parse("Note: I'll be late") == ["Note: I'll be late"])
+        #expect(SuggestedReplies.parse("Meet at 5: works?") == ["Meet at 5: works?"])
+    }
+
+    @Test func screenLabelsNeedAChatOrARepeat() {
+        #expect(SpeakerLabel.labels(inScreen: "One gap left: the learned words\nJudges: steering") == ["Me", "Them"])
+        #expect(SpeakerLabel.labels(inScreen: "Riley: hey\nRiley: you up?").contains("Riley"))
+        #expect(SpeakerLabel.labels(inScreen: "Me: hey\nJordan Lee: yes").contains("Jordan Lee"))
+        // Times and bullets are never labels.
+        #expect(SpeakerLabel.labels(inScreen: "Me: hi\n5:05 PM\n• Profile: built") == ["Me", "Them"])
+        #expect(SpeakerLabel.nextTurnStart(in: "Theme: dark") == nil)
+        #expect(SpeakerLabel.stripLeading("Me:") == "Me:")
+    }
+}
+
+@Test func keepFirstDropsRepliesThatDidNotFit() {
+    var p = ReplyPicker(replies: ["a", "b", "c"])
+    p.next(); p.next(); p.next()
+    p.keepFirst(2)
+    #expect(p.replies == ["a", "b"] && p.highlighted == 1)
+    p.next()
+    #expect(p.highlighted == 0)
+}
+
+@Test func guardDropsTaskTalkAndParrots() {
+    let screen = "~ Riley 11/5/26, 4:29 PM\nDistinguished gentleman cat"
+    #expect(ReplyGuard.filter(["Distinguished gentleman cat", "Hello there"], screen: screen).kept == ["Hello there"])
+    let talk = ["Okay, I'll check the reference material for the last message", "好的，我理解了。请提供参考材料", "Sounds good"]
+    #expect(ReplyGuard.filter(talk, screen: "Them: dinner?").kept == ["Sounds good"])
+    // Repeating an offered choice is an answer.
+    #expect(ReplyGuard.filter(["The light purple one"], screen: "Them: the siamese or the light purple one?").kept.count == 1)
+    // Agreeing in other words is kept; short lines are never parrots.
+    #expect(ReplyGuard.filter(["Siamese is so cute", "Yes!"], screen: "Them: Siamese\nThem: looks like my cat").kept.count == 2)
+    // My own line isn't theirs.
+    #expect(ReplyGuard.filter(["see you at five then"], screen: "Me: see you at five then").kept.count == 1)
+}
+
+@Test func replyGuardComparesOnlyWithTheNewestSpeaker() {
+    let screen = "Nora: Sunday works for me\nSam: what about you, Alex?"
+    #expect(ReplyGuard.filter(["Sunday works for me"], screen: screen).kept == ["Sunday works for me"])
+    #expect(ReplyGuard.filter(["What about you, Alex?"], screen: screen).kept.isEmpty)
+    #expect(ReplyGuard.newestLines("Nora: hi\nSam: one\nSam: two") == ["two", "one"])
+}

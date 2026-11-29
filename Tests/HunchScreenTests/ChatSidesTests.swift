@@ -53,9 +53,9 @@ private struct ChatScreen {
 
     var field: CGRect { CGRect(x: columnMin, y: y + 10, width: columnMax - columnMin, height: 36) }
 
-    func text(sides: Bool = true) -> String? {
+    func text(sides: Bool = true, runs: Bool = false) -> String? {
         ScreenTextPipeline.process(lines: lines, caret: CGPoint(x: columnMin + 10, y: field.midY), field: field,
-                                   maxCharacters: 4000, chatSides: sides)?.text
+                                   maxCharacters: 4000, chatSides: sides, speakerRuns: runs)?.text
     }
 }
 
@@ -234,7 +234,7 @@ private func real(_ rows: [(String, CGFloat, CGFloat, CGFloat, CGFloat)], field:
                   bubbleApp: Bool = false) -> String? {
     let lines = rows.map { OCRLine(text: $0.0, confidence: 0.9, rect: CGRect(x: $0.1, y: $0.3, width: $0.2 - $0.1, height: $0.4)) }
     return ScreenTextPipeline.process(lines: lines, caret: CGPoint(x: field.minX + 10, y: field.midY), field: field,
-                                      maxCharacters: 4000, chatSides: true, bubbleApp: bubbleApp)?.text
+                                      maxCharacters: 4000, chatSides: true, bubbleApp: bubbleApp, speakerRuns: false)?.text
 }
 
 @Test func realMessagesNarrowWindow() {
@@ -580,7 +580,7 @@ private func messagesGroup(_ rows: [(x: CGFloat, y: CGFloat, w: CGFloat, h: CGFl
     let lines = rows.map { OCRLine(text: $0.text, confidence: 1, rect: CGRect(x: $0.x, y: $0.y, width: $0.w, height: $0.h)) }
     let field = CGRect(x: 408, y: 970, width: 881, height: 31)
     return ScreenTextPipeline.process(lines: lines, caret: CGPoint(x: 413, y: 985), field: field, maxCharacters: 4000,
-                                      chatSides: true, bubbleApp: true, senderNames: senderNames)?.text
+                                      chatSides: true, bubbleApp: true, senderNames: senderNames, speakerRuns: false)?.text
 }
 
 @Test func nameReadAsTallAsItsBubbleStillNamesIt() {
@@ -658,4 +658,42 @@ private func messagesGroup(_ rows: [(x: CGFloat, y: CGFloat, w: CGFloat, h: CGFl
     #expect(ChatSides.hasSenderNames(surface: .chat, bundleID: "com.apple.MobileSMS"))
     #expect(!ChatSides.hasSenderNames(surface: .chat, bundleID: "com.anthropic.claudefordesktop"))
     #expect(!ChatSides.hasSenderNames(surface: .chat, bundleID: "com.google.Chrome", urlHost: "chatgpt.com"))
+}
+
+// MARK: - Speaker runs (crunch job 27)
+
+@Test func speakerRunsSayTheLabelOncePerRun() {
+    var s = ChatScreen(columnMin: 100, columnMax: 1400)
+    s.bubble(.left, ["The flakiness comes from the test sharing a mock clock with the one before it, so the",
+                     "next test inherits fake timers."], maxWidth: 1300)
+    s.bubble(.left, ["Option 1 is the safer default since it protects every test in the suite."], maxWidth: 1300)
+    let top = s.y
+    s.lines.append(OCRLine(text: "Option 1 makes sense, but we also have tests that keep fake timers across a describe",
+                           confidence: 0.9, rect: CGRect(x: 330, y: top, width: 1040, height: 16)))
+    s.lines.append(OCRLine(text: "block, will that break them", confidence: 0.9,
+                           rect: CGRect(x: 330, y: top + 20, width: 330, height: 16)))
+    s.y = top + 50
+    s.bubble(.left, ["It would, but only for those blocks."], maxWidth: 1300)
+    s.bubble(.left, ["Want me to add a reset in beforeEach?"], maxWidth: 1300)
+    #expect(s.text(runs: true) == """
+        Them: The flakiness comes from the test sharing a mock clock with the one before it, so the next test inherits fake timers.
+        Option 1 is the safer default since it protects every test in the suite.
+        Me: Option 1 makes sense, but we also have tests that keep fake timers across a describe block, will that break them
+        Them: It would, but only for those blocks.
+        Want me to add a reset in beforeEach?
+        """)
+    // Off (the default): every group keeps its label.
+    #expect(s.text()?.components(separatedBy: "Them: ").count == 5)
+}
+
+@Test func speakerRunsSurviveATimestampBetweenGroups() {
+    var s = ChatScreen()
+    s.bubble(.left, ["leaving now, traffic is bad"])
+    s.bubble(.center, ["Today 6:20 PM"], height: 12)
+    s.bubble(.left, ["ok moving again"])
+    s.bubble(.right, ["no rush"])
+    let text = s.text(runs: true) ?? ""
+    #expect(text.components(separatedBy: "Them: ").count == 2, "\(text)")
+    #expect(text.contains("\nok moving again"), "\(text)")
+    #expect(text.contains("Me: no rush"), "\(text)")
 }

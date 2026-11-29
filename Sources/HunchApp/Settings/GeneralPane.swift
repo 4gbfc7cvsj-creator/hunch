@@ -41,14 +41,21 @@ struct GeneralPane: View {
                         SettingLabel("Mid-sentence suggestion", info: "Suggest inside existing text, not just at the end.")
                     }
                     .searchAnchor("general.midSentence")
-                    StopSlider(title: "Suggestion length",
-                               detail: "\(model.settings.length.minWords)–\(model.settings.length.maxWords) words per suggestion.",
-                               count: LengthPreset.allCases.count,
-                               index: Binding(
-                                   get: { LengthPreset.allCases.firstIndex(of: model.settings.length) ?? 0 },
-                                   set: { model.set(\.length, to: LengthPreset.allCases[$0]) }),
-                               value: Self.lengthName(model.settings.length))
-                    .searchAnchor("general.length")
+                    Toggle(isOn: model.bind(\.dynamicLength)) {
+                        SettingLabel("Dynamic length", info: Self.dynamicLengthInfo)
+                    }
+                    .searchAnchor("general.dynamicLength")
+                    // Dynamic length replaces the fixed length, so the slider goes while it's on.
+                    if !model.settings.dynamicLength {
+                        StopSlider(title: "Suggestion length",
+                                   detail: "\(model.settings.length.minWords)–\(model.settings.length.maxWords) words per suggestion.",
+                                   count: LengthPreset.allCases.count,
+                                   index: Binding(
+                                       get: { LengthPreset.allCases.firstIndex(of: model.settings.length) ?? 0 },
+                                       set: { model.set(\.length, to: LengthPreset.allCases[$0]) }),
+                                   value: Self.lengthName(model.settings.length))
+                        .searchAnchor("general.length")
+                    }
                     StopSlider(title: "Start suggesting after",
                                detail: "Words typed on the line before suggestions appear.",
                                count: Self.minWordsRange.count,
@@ -180,6 +187,10 @@ struct GeneralPane: View {
         let list = ListFormatter.localizedString(byJoining: names)
         return "Names work in \(list), from your macOS languages. A full-width colon (：) works too, so you can search without switching input methods."
     }
+
+    /// The ⓘ for "Dynamic length" (General and per app).
+    static let dynamicLengthInfo = "Hunch picks each suggestion\u{2019}s length from how sure it is: one word when unsure, "
+        + "up to 15 words when sure, never past the end of the line you\u{2019}re typing on."
 
     static func lengthName(_ p: LengthPreset) -> String {
         switch p {

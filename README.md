@@ -118,17 +118,18 @@ Run the tests with `swift test`. `scripts/make-dmg.sh` packages the built app as
 
 ## Updates
 
-What's new in **1.0.1** ([download](../../releases/latest)):
+What's new in **1.0.2** ([download](../../releases/latest)):
 
-- Suggestions stop at the text field's right edge on a whole word; the rest shows once your typing wraps to the next line.
-- Autocorrect: undo an automatic fix with a quick double (or triple) Backspace.
-- Write for me: no made-up reference material when there's little or nothing on screen; the draft's effect plays one whole line at a time.
-- Quick replies follow the message box when it moves after the chips show.
-- Shortcut recorder: real F-key names, refuses keys that type text without a modifier, and warns when two shortcuts share keys.
-- Learned words can start after Chinese text, curly quotes or dashes.
-- Settings: explanations behind the ⓘ icons, tips in section footers, and links between panes.
-- Hunch's data files can only be read by your user account.
-- Smaller fixes in Settings and Quick replies.
+- Quick replies answer in the newest message's language, and Chinese replies follow your input method (Traditional when unsure).
+- Quick replies no longer repeat the message or talk about the task, and in group chats they answer the newest speaker.
+- Inline quick replies stay on one line; a long one is cut short with … or left out.
+- Suggestions and replies no longer start with a "Me:" or "Them:" label copied from the screen.
+- Faster suggestions in busy windows: screen text stays the same when nothing really changed, so less has to be read again.
+- In chats, each speaker is named once per turn, and lines an app keeps showing next to the text box (a model picker, "… has notifications silenced") are learned and left out. Review or delete them in Settings → Personalization → Learned data.
+- New option: Dynamic length (General) picks each suggestion's length from how sure Hunch is.
+- App categories: a built-in Terminals category, and apps Hunch lists by itself start with its features off.
+- New installs read up to 500 tokens of screen text, for quicker first suggestions.
+- Diagnostic console: save or record logs to disk.
 
 Earlier versions are on the wiki's [Updates](../../wiki/Updates) page.
 

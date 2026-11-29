@@ -50,11 +50,14 @@ public enum SuggestedReplies {
         return out
     }
 
-    public static func parse(_ raw: String, max: Int = ReplyRequest.maxReplies) -> [String] {
+    /// `labels`: speaker labels to take off the start of a reply ("Me: Sounds good" → "Sounds good"),
+    /// usually `SpeakerLabel.labels(inScreen:)` of the screen the replies answer.
+    public static func parse(_ raw: String, max: Int = ReplyRequest.maxReplies,
+                             labels: Set<String> = SpeakerLabel.sideLabels) -> [String] {
         var out: [String] = []
         var seen = Set<String>()
         for line in raw.replacingOccurrences(of: "\r\n", with: "\n").components(separatedBy: "\n") {
-            guard out.count < max, let reply = cleanLine(line) else { continue }
+            guard out.count < max, let reply = cleanLine(line, labels: labels) else { continue }
             let key = reply.lowercased()
             guard seen.insert(key).inserted else { continue }
             out.append(reply)
@@ -82,12 +85,19 @@ public enum SuggestedReplies {
     }
 
     /// One line as a reply, or nil for a blank line, a heading, a fence or the "none" marker.
-    static func cleanLine(_ line: String) -> String? {
+    static func cleanLine(_ line: String, labels: Set<String> = SpeakerLabel.sideLabels) -> String? {
         var text = line.trimmingCharacters(in: .whitespaces)
         if text.hasPrefix("```") { return nil }
         text = text.replacingOccurrences(of: "**", with: "")
         text = stripListMarker(text)
+        // "Me: Sounds good": the model copied the screen's speaker labels (2026-11-27, Claude desktop).
+        text = SpeakerLabel.stripLeading(text, labels: labels)
         text = stripQuotes(text.trimmingCharacters(in: .whitespaces))
+        text = SpeakerLabel.stripLeading(text, labels: labels)
+        // "Sure, see you then. Them: Great!": the model wrote the next turn too; keep my part.
+        if let turn = SpeakerLabel.nextTurnStart(in: text, labels: labels) {
+            text = String(text[..<turn])
+        }
         text = text.trimmingCharacters(in: .whitespaces)
         guard !text.isEmpty else { return nil }
         let bare = text.trimmingCharacters(in: CharacterSet(charactersIn: ".:!。：").union(.whitespaces))
@@ -146,6 +156,14 @@ public struct ReplyPicker: Sendable, Equatable {
     public mutating func step(forward: Bool) {
         guard let h = highlighted, !replies.isEmpty else { return }
         highlighted = min(max(h + (forward ? 1 : -1), 0), replies.count - 1)
+    }
+
+    /// Only the first `count` replies stay (the rest didn't fit on screen); a highlight past them moves
+    /// to the last one kept.
+    public mutating func keepFirst(_ count: Int) {
+        guard count < replies.count else { return }
+        replies = Array(replies.prefix(max(0, count)))
+        if let h = highlighted { highlighted = replies.isEmpty ? nil : min(h, replies.count - 1) }
     }
 
     /// The reply Return inserts, nil while none is highlighted.
@@ -290,5 +308,68 @@ public enum ReplyScoring {
             sawReply = true
         }
         return out
+    }
+}
+
+/// Replies never worth showing, dropped after parsing (2026-11-27, quality-1): the model talking about
+/// its task ("Okay, I'll check the reference material…", "请提供参考材料") instead of replying, and a
+/// reply that just repeats one of their newest lines ("Distinguished gentleman cat" back to that
+/// photo caption). Dropping all of them shows no bubble, which beats a wrong one.
+public enum ReplyGuard {
+    /// Words only the task uses, never a reply to a friend.
+    static let taskTalk: [String] = [
+        #"\breference material\b"#, #"\bsuggest(ed|ion)?s?\s+repl"#, #"\bhere are\b.*\brepl"#,
+        #"\b(the )?(last|newest|latest) message (from|in|on)\b"#, #"\bin my voice\b"#, #"\bup to (three|3) repl"#,
+        #"参考材料|參考(資料|材料)|请提供|請提供|根据您的指示|根據您的指示|建议(的)?回[复覆]|建議(的)?回[復覆]"#,
+    ]
+
+    /// `replies` without task talk and without parrots of `screen`'s newest lines.
+    public static func filter(_ replies: [String], screen: String?) -> (kept: [String], dropped: [String]) {
+        let recent = newestLines(screen ?? "")
+        let choice = recent.contains { ($0.contains("?") || $0.contains("？"))
+            && ($0.lowercased().contains(" or ") || $0.contains("還是") || $0.contains("还是")) }
+        var kept: [String] = [], dropped: [String] = []
+        for r in replies {
+            let lower = r.lowercased()
+            let talk = taskTalk.contains { lower.range(of: $0, options: .regularExpression) != nil }
+            let parrot = !choice && bigrams(r).count >= 3 && recent.contains {
+                $0.split(whereSeparator: \.isWhitespace).count >= 3 && jaccard(r, $0) >= 0.6
+            }
+            if talk || parrot { dropped.append(r) } else { kept.append(r) }
+        }
+        return (kept, dropped)
+    }
+
+    /// The newest speaker's last three lines with text: not mine ("Me: …"), speaker label taken off.
+    /// In a group chat only the newest speaker counts: agreeing with what someone else said earlier
+    /// ("Sunday works for me" after Nora's "Sunday works for me") is a fine reply (sp-g16).
+    static func newestLines(_ screen: String) -> [String] {
+        var out: [String] = []
+        var speaker: String?
+        for raw in screen.split(separator: "\n").reversed() where out.count < 3 {
+            var line = raw.trimmingCharacters(in: .whitespaces)
+            if line.hasPrefix("Me:") || line.hasPrefix("»") { continue }
+            if let colon = line.firstIndex(of: ":"), line.distance(from: line.startIndex, to: colon) <= 30,
+               line[..<colon].first?.isUppercase == true, !line[..<colon].contains(where: \.isNumber) {
+                let name = String(line[..<colon])
+                if let speaker, speaker != name, !out.isEmpty { break }
+                speaker = speaker ?? name
+                line = line[line.index(after: colon)...].trimmingCharacters(in: .whitespaces)
+            }
+            if line.contains(where: \.isLetter) { out.append(line) }
+        }
+        return out
+    }
+
+    static func bigrams(_ s: String) -> Set<String> {
+        let c = Array(s.lowercased().filter { $0.isLetter || $0.isNumber })
+        guard c.count >= 2 else { return [] }
+        return Set((0..<(c.count - 1)).map { String(c[$0...($0 + 1)]) })
+    }
+
+    static func jaccard(_ a: String, _ b: String) -> Double {
+        let x = bigrams(a), y = bigrams(b)
+        let union = x.union(y).count
+        return union == 0 ? 0 : Double(x.intersection(y).count) / Double(union)
     }
 }

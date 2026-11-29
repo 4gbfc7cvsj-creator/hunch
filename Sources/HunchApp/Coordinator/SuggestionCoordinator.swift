@@ -1,3 +1,4 @@
+import AppKit
 import CoreText
 import Foundation
 import HunchCore
@@ -101,6 +102,11 @@ final class SuggestionCoordinator {
     /// Autocorrect catch-up and "Apply Corrections Automatically" (set by the app delegate).
     /// Suggested replies in empty fields (set by the app).
     var replies: SuggestedRepliesController?
+
+    /// What became of a quick-replies bubble, for the live log (local only, with "Save typing samples").
+    func noteRepliesOutcome(context: TextContext, replies: [String], result: String, tabs: Int, visible: Duration) {
+        outcomes.noteReplies(context: context, replies: replies, result: result, tabs: tabs, visible: visible)
+    }
     var autocorrect: AutocorrectFollowUp? {
         didSet {
             // After a fix behind the caret, the read it skipped is handled (a misspelled word right
@@ -201,6 +207,8 @@ final class SuggestionCoordinator {
     static let relocateInterval: Duration = .milliseconds(1500)
     /// The latest context's geometry as the reader gave it, before `placedGeometry`.
     private var latestRawGeometry: (field: FieldID, geometry: CaretGeometry)?
+    /// The same after `placedGeometry`: where the ghost goes (dynamic length's room is measured from it).
+    private var latestPlacedGeometry: (field: FieldID, geometry: CaretGeometry)?
     /// The focused field's last read, until focus leaves or is blocked (write for me starts from it).
     private(set) var latestContext: (context: TextContext, geometry: CaretGeometry)?
     /// The latest read, only while suggestions are on for its app: a field read just for autocorrect
@@ -281,7 +289,15 @@ final class SuggestionCoordinator {
             latestContext = (context, rawGeometry)
             latestBlock = nil
             let geometry = placedGeometry(rawGeometry, context: context)
+            latestPlacedGeometry = (context.field, geometry)
             let policy = policy(bundleID: context.app.bundleID, urlHost: context.urlHost)
+            // An app Hunch hasn't listed yet that starts off: the first typing lists it, nothing else.
+            if policy.listsOnTyping {
+                setEditableFocus(false)
+                if !context.before.isEmpty { notePlaceUsed(context) }
+                send(.blocked)
+                return
+            }
             // Autocorrect works with suggestions off (globally or for this app); everything else that
             // reads the field (screen context, learning, suggestion requests) waits for suggestions.
             let suggestionsOn = settings().enabled && policy.enabled
@@ -546,18 +562,11 @@ final class SuggestionCoordinator {
     /// Who the writer is: "Name: …" from the macOS account's full name (skipped when it is empty or
     /// just the short login name), then the "About me" text. Nil when both are empty.
     static func aboutWriter(aboutMe: String) -> String? {
-        let full = NSFullUserName().trimmingCharacters(in: .whitespacesAndNewlines)
-        let name = !full.isEmpty && full != NSUserName() ? "Name: \(full)." : nil
-        let about = aboutMe.trimmingCharacters(in: .whitespacesAndNewlines)
-        let parts = [name, about.isEmpty ? nil : about].compactMap { $0 }
-        return parts.isEmpty ? nil : parts.joined(separator: " ")
+        SuggestionRequestBuilder.aboutWriter(aboutMe: aboutMe, fullName: NSFullUserName(), loginName: NSUserName())
     }
 
     /// The app's or site's instructions replace "How I write": switched on and actually present.
-    static func replacesGlobal(_ policy: AppPolicy) -> Bool {
-        policy.instructionsReplaceGlobal
-            && !(policy.customInstructions ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-    }
+    static func replacesGlobal(_ policy: AppPolicy) -> Bool { SuggestionRequestBuilder.replacesGlobal(policy) }
 
     /// A completion suggestion (not an emoji or spelling fix) is showing.
     var showsSuggestion: Bool { emojiGhost == nil && session.visibleGhost != nil }
@@ -1571,7 +1580,8 @@ final class SuggestionCoordinator {
         }
         perf("result id=\(result.id.raw) fate=\(fate)\(late ? " late=1" : "") path=\(result.path.rawValue) firstMs=\(ms(result.timings.firstVisible)) "
              + "totalMs=\(ms(result.timings.total)) syncMs=\(ms(result.timings.promptSync)) "
-             + "decodedPrompt=\(result.timings.decodedPromptTokens)")
+             + "decodedPrompt=\(result.timings.decodedPromptTokens)"
+             + (result.dynamic.map { " " + $0.logFields } ?? ""))
     }
 
     private func startRequest(id: RequestID, context: TextContext) {
@@ -1647,6 +1657,16 @@ final class SuggestionCoordinator {
                 Self.perfResult(result, displayed: displayed, late: late)
                 DiagnosticNotes.judge(id, text: text, displayed: displayed, late: late,
                                       shown: self.session.visibleGhost?.remaining)
+                if displayed, let fit = self.presenter.lastFit,
+                   let remaining = self.session.visibleGhost?.remaining,
+                   fit.text == remaining.replacingOccurrences(of: "\n", with: " ") {
+                    DiagnosticNotes.cutAtEdge(id, drawn: fit.drawn, of: fit.text)
+                    if result.dynamic != nil {
+                        let words = { (s: String) in s.split(whereSeparator: \.isWhitespace).count }
+                        Self.perf("draw-fit id=\(id.raw) words=\(words(fit.text)) drawnWords=\(words(fit.drawn)) "
+                                  + "chars=\(fit.text.count) drawnChars=\(fit.drawn.count)")
+                    }
+                }
                 self.perfStream(id: id, final: text)
                 if let text, displayed {
                     learning?.noteShown(context: context, text: text, scores: result.wordScores)
@@ -1741,57 +1761,77 @@ final class SuggestionCoordinator {
 
     private func makeRequest(id: RequestID, context: TextContext, policy: AppPolicy) -> CompletionRequest {
         if context.metadata.surface == .shell { return makeShellRequest(id: id, context: context) }
-        // A suggestion style replaces the app's instructions and "How I write" and may set the length.
-        let style = style(for: context.field)
-        var policy = policy
-        if let style {
-            policy.customInstructions = nil
-            if let length = style.length { policy.length = length }
-        }
-        let settings = settings()
-        let preset = policy.length ?? settings.length
-        var decode = settings.decode
-        // The older word limit only applies where no length is chosen here.
-        decode.maxWords = policy.length == nil ? (policy.maxWordsOverride ?? preset.maxWords) : preset.maxWords
-        decode.minWords = min(preset.minWords, decode.maxWords)
-        decode.maxTokens = max(decode.maxTokens, preset.maxTokens)
-        decode.holdEndBelowMinWords = preset.holdsEnd
-        decode.allowNewline = false
-        decode.wordStartMinFirstLogProb = settings.suggestionConfidence.wordStartMinFirstLogProb
-        let instructions = settings.customInstructions.trimmingCharacters(in: .whitespacesAndNewlines)
-        var input = PromptInput(
-            before: context.before, after: context.after,
-            surface: policy.omitSurfaceContext ? .unknown : context.metadata.surface,
-            // "How I write" is left out where this app's or site's own instructions replace it.
-            globalInstructions: instructions.isEmpty || Self.replacesGlobal(policy) ? nil : instructions,
-            appInstructions: policy.customInstructions,
-            aboutWriter: settings.usePersonalInfo && policy.personalInfoAllowed
-                ? Self.aboutWriter(aboutMe: settings.aboutMe) : nil,
-            preferredLanguages: InputMethodState.shared.promptLanguages,
-            maxWords: decode.maxWords, allowNewlines: false,
+        // The rules live in HunchCore (`SuggestionRequestBuilder`), shared with the eval; this passes the
+        // live state they need.
+        let environment = RequestEnvironment(
             // Latest cached excerpt for this field only; a request never waits for OCR.
             screenContext: screen?.excerptText(for: context.field, policy: policy),
+            screenInterfaceDropped: screen?.excerptInterfaceDropped(for: context.field, policy: policy) ?? 0,
             clipboard: clipboard?.excerpt(for: context, policy: policy),
-            // Where the user is writing: app name and site always (metadata), the window title only
-            // when opted in (it can carry chat names or email subjects).
-            appName: context.app.localizedName,
-            domain: context.urlHost,
-            windowTitle: settings.windowTitleContextEnabled ? context.windowTitle : nil,
+            preferredLanguages: InputMethodState.shared.promptLanguages,
             allowedScripts: InputSourceScripts.shared.allowed,
             preferredHanScript: InputSourceScripts.shared.preferredHan,
-            // The field's label, else its placeholder: what belongs in this box. A code buffer's
-            // label is the editor's accessibility hint, not a description of the text.
-            fieldLabel: context.metadata.surface == .code ? nil : context.metadata.label ?? context.metadata.placeholder,
-            quoteStyle: policy.smartQuotesEnabled ? .matchField : .straight)
-        if let style {
-            input.globalInstructions = nil
-            input.styleInstructions = style.instructions
+            fullUserName: NSFullUserName(), loginName: NSUserName(),
+            style: style(for: context.field),
+            roomCharacters: SuggestionRequestBuilder.usesDynamicLength(policy: policy, settings: settings())
+                ? roomCharacters(for: context) : nil)
+        let request = SuggestionRequestBuilder.make(id: id, context: context, policy: policy, settings: settings(),
+                                                    environment: environment)
+        evalCapture.noteRequest(context, screen: request.input.screenContext)
+        // Screen timing (perf.log only): how old the screen this request carries is, "none" when it
+        // carries none though screen context is allowed here, "off" when it isn't.
+        let screenNote: String
+        if !policy.screenContextAllowed || screen == nil { screenNote = "off" }
+        else if request.input.screenContext == nil { screenNote = "none" }
+        else if let age = screen?.excerptAge(for: context.field, policy: policy) {
+            screenNote = String(Int(Double(age.components.seconds) * 1000 + Double(age.components.attoseconds) / 1e15))
+        } else { screenNote = "none" }
+        Self.perf("request-screen id=\(id.raw) app=\(context.urlHost ?? context.app.bundleID) "
+                  + "chars=\(context.before.count) screenAgeMs=\(screenNote)"
+                  // Field key (pid + element, no generation) so field returns can be counted offline.
+                  + " field=\(String(UInt32(truncatingIfNeeded: Int(context.field.pid) &* 1_000_003 &+ context.field.elementHash), radix: 16))"
+                  + " gen=\(context.field.generation)"
+                  + (request.decode.dynamicLength.map { " dynamicRoom=\($0.ceilingChars.map(String.init) ?? "none")"
+                     + " dynamicFrom=\(policy.dynamicLength != nil ? "app" : "general")" } ?? ""))
+        return request
+    }
+
+    /// Dynamic length's room for a request in `context`'s field: characters from the caret to the edge
+    /// the inline ghost stops at, from the field's latest placed geometry. nil (no room limit, the
+    /// 15-word ceiling still holds) when the caret's place is only estimated or belongs to another field.
+    private func roomCharacters(for context: TextContext) -> Int? {
+        guard let placed = latestPlacedGeometry, placed.field == context.field else {
+            Self.perf("dynamic-room app=\(context.urlHost ?? context.app.bundleID) room=none why=no-geometry")
+            return nil
         }
-        let screenRange = HunchSettings.screenContextTokenRange
-        input.screenTokenLimit = min(max(settings.screenContextTokenLimit, screenRange.lowerBound), screenRange.upperBound)
-        input.screenInterfaceDropped = screen?.excerptInterfaceDropped(for: context.field, policy: policy) ?? 0
-        evalCapture.noteRequest(context, screen: input.screenContext)
-        return CompletionRequest(id: id, context: context, input: input, decode: decode)
+        let geometry = placed.geometry
+        guard geometry.quality >= .derived else {
+            Self.perf("dynamic-room app=\(context.urlHost ?? context.app.bundleID) room=none why=quality-\(geometry.quality)")
+            return nil
+        }
+        let caret = geometry.caretRect
+        let screens = NSScreen.screens
+        guard let screen = OverlayLayout.screenIndex(for: caret, frames: screens.map(\.frame)).map({ screens[$0] })
+                ?? NSScreen.main else {
+            Self.perf("dynamic-room app=\(context.urlHost ?? context.app.bundleID) room=none why=no-screen")
+            return nil
+        }
+        // The font the ghost would be drawn in here, so the room matches where drawing stops.
+        let characterWidth = presenter.averageCharacterWidth(effectPresentation(" ", context: context, geometry: geometry))
+        let room = OverlayLayout.roomCharacters(caretRect: caret, fieldFrame: geometry.fieldFrame,
+                                                visibleFrame: screen.visibleFrame, characterWidth: characterWidth)
+        if PromptDebugLog.isEnabled {
+            let x = OverlayLayout.inlineX(caretRect: caret)
+            let width = OverlayLayout.availableWidth(fromX: x, visibleFrame: screen.visibleFrame,
+                                                     fieldFrame: geometry.fieldFrame, caretRect: caret)
+            let edge = geometry.fieldFrame.map { caret.maxX >= $0.minX && caret.maxX < $0.maxX ? "field" : "screen(caret outside field)" } ?? "screen(no field frame)"
+            Self.perf("dynamic-room app=\(context.urlHost ?? context.app.bundleID) room=\(room.map(String.init) ?? "none") "
+                      + "quality=\(geometry.quality) caretX=\(Int(caret.minX)) caretH=\(String(format: "%.1f", caret.height)) "
+                      + "fieldMaxX=\(geometry.fieldFrame.map { String(Int($0.maxX)) } ?? "-") width=\(Int(width)) edge=\(edge) "
+                      + "font=\(geometry.font?.pointSize.map { String(format: "%.1f", $0) } ?? "-") "
+                      + "charW=\(characterWidth.map { String(format: "%.2f", $0) } ?? "fallback-\(String(format: "%.2f", caret.height * OverlayLayout.averageCharacterWidthPerCaretHeight))")")
+        }
+        return room
     }
 
     // MARK: Write for me

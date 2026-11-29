@@ -180,3 +180,24 @@ final class GhostTweaksLayoutTests: XCTestCase {
         XCTAssertEqual(t, GhostTweaks(fontSizeFactor: 1.2, verticalOffset: -1.5, greyForced: true))
     }
 }
+
+final class DynamicRoomLayoutTests: XCTestCase {
+    let vis = CGRect(x: 0, y: 0, width: 1000, height: 800)
+
+    func testDynamicRoomCharacters() {
+        // Caret 20 pt tall at x 100 in a field ending at 400: (400 - 100.5) / (20 × 0.37) ≈ 40 characters.
+        let caret = CGRect(x: 98, y: 300, width: 2, height: 20)
+        let field = CGRect(x: 50, y: 290, width: 350, height: 40)
+        XCTAssertEqual(OverlayLayout.roomCharacters(caretRect: caret, fieldFrame: field, visibleFrame: vis), 40)
+        // No field frame: up to the screen's edge.
+        XCTAssertEqual(OverlayLayout.roomCharacters(caretRect: caret, fieldFrame: nil, visibleFrame: vis), 121)
+        // At the edge: still one character, so one word is written.
+        let atEdge = CGRect(x: 399, y: 300, width: 0.5, height: 20)
+        XCTAssertEqual(OverlayLayout.roomCharacters(caretRect: atEdge, fieldFrame: field, visibleFrame: vis), 1)
+        // The ghost font's measured width wins over the caret-height estimate: 299.5 / 10 ≈ 29.
+        XCTAssertEqual(OverlayLayout.roomCharacters(caretRect: caret, fieldFrame: field, visibleFrame: vis, characterWidth: 10), 29)
+        XCTAssertEqual(OverlayLayout.roomCharacters(caretRect: caret, fieldFrame: field, visibleFrame: vis, characterWidth: 0), 40)
+        // No caret height: unknown.
+        XCTAssertNil(OverlayLayout.roomCharacters(caretRect: CGRect(x: 10, y: 10, width: 1, height: 0), fieldFrame: field, visibleFrame: vis))
+    }
+}

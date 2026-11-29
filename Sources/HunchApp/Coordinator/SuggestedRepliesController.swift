@@ -45,8 +45,9 @@ final class SuggestedRepliesController {
     private var usedScreen: String?
     /// The request whose replies are being written (for the console's "what happened").
     private var asking: RequestID?
-    /// The bubble on screen: its request, when it showed, and Tabs pressed since.
-    private var shown: (id: RequestID, at: ContinuousClock.Instant, tabs: Int)?
+    /// The bubble on screen: its request, when it showed, Tabs pressed since, and where it showed
+    /// (for the live log's `replies` line).
+    private var shown: (id: RequestID, at: ContinuousClock.Instant, tabs: Int, context: TextContext?)?
     /// The screen check after a click outside the bubble (`noteMouseDown`).
     private var clickCheck: Task<Void, Never>?
     /// The last "not offered" reason logged, per field, so perf.log gets it once.
@@ -110,7 +111,10 @@ final class SuggestedRepliesController {
         }
         target = (context, geometry, policy)
         // Same box, new frame: the app finished laying out after the bubble showed.
-        if picker != nil { bubble.reposition(to: geometry) }
+        if picker != nil {
+            bubble.reposition(to: geometry)
+            syncShownReplies()
+        }
         guard doneField != context.field, picker == nil, job == nil, timer == nil, watch == nil else {
             let why = "done=\(doneField == context.field) showing=\(picker != nil) asking=\(job != nil) "
                 + "timer=\(timer != nil) watching=\(watch != nil)"
@@ -265,6 +269,8 @@ final class SuggestedRepliesController {
             var input = await self.coordinator.writeInput(context: target.context, textBefore: "", textAfter: "")
             input.screenContext = text
             input.screenTokenLimit = screenTokens
+            // Chinese replies follow the writer's input method, never the thread's script.
+            input.preferredHanScript = InputSourceScripts.shared.replyHan()
             var request = WriteRequest(id: id, mode: .write, source: "", shape: .message, context: input)
             request.replies = ReplyRequest(length: length)
             request.replies?.learned = learnedReplies
@@ -274,9 +280,12 @@ final class SuggestedRepliesController {
                 guard !Task.isCancelled, self.generation == number, let now = self.target,
                       now.context.field == field else { return }
                 self.asking = nil
-                let parsed = SuggestedReplies.parse(raw)
+                let parsed = SuggestedReplies.parse(raw, labels: SpeakerLabel.labels(inScreen: text))
                 // A weak last reply (the model nearly stopped before it, or was much less sure of it).
-                let (modelReplies, dropped) = ReplyScoring.keep(parsed, scores: (writer as? LocalWriter)?.lastReplyScores ?? [])
+                let (scored, dropped) = ReplyScoring.keep(parsed, scores: (writer as? LocalWriter)?.lastReplyScores ?? [])
+                // Never the model talking about its task, or a reply that repeats their message.
+                let (modelReplies, guarded) = ReplyGuard.filter(scored, screen: text)
+                if !guarded.isEmpty { Self.log("replies: \(guarded.count) dropped (task talk or repeats their message)") }
                 let replies = SuggestedReplies.merge(learned: learnedReplies, model: modelReplies)
                 let total = SuggestionCoordinator.ms(since: started)
                 let model = SuggestionCoordinator.ms(since: modelStarted)
@@ -359,14 +368,25 @@ final class SuggestedRepliesController {
     private func show(_ replies: [String], at geometry: CaretGeometry, id: RequestID) {
         let picker = ReplyPicker(replies: replies)
         self.picker = picker
-        shown = (id, ContinuousClock.now, 0)
+        shown = (id, ContinuousClock.now, 0, target?.context)
         Self.noteFate(id, .replies(summary: "shown \(replies.count)", detail: "\(replies.count) shown, still open"))
         // The replies pop in like suggestions: this app's own look, else Appearance.
         let s = settings()
         bubble.effectLook = s.effectsForQuickReplies
             ? target.flatMap { GhostTweaks($0.policy).appearance } ?? s.appearance : nil
         bubble.show(replies, highlighted: nil, geometry: geometry, layout: s.suggestedRepliesLayout)
+        syncShownReplies()
         setReplyKeys(true, false, [])
+    }
+
+    /// Inline, replies that don't fit on the caret's line are left out of the bubble: Tab, the arrows
+    /// and Return must only reach the ones on screen.
+    private func syncShownReplies() {
+        guard var picker, bubble.isVisible, bubble.shownCount < picker.replies.count else { return }
+        let all = picker.replies.count
+        picker.keepFirst(bubble.shownCount)
+        self.picker = picker
+        Self.log("replies: \(bubble.shownCount) of \(all) fit on the line inline")
     }
 
     private func clicked(_ index: Int) {
@@ -404,6 +424,10 @@ final class SuggestedRepliesController {
             let tabs = summary.hasPrefix("inserted") ? "" : ", \(shown.tabs) Tab\(shown.tabs == 1 ? "" : "s")"
             Self.log("replies: \(summary) after \(up)\(tabs)")
             Self.noteFate(shown.id, .replies(summary: summary, detail: "\(detail), \(up) after it showed\(tabs)"))
+            if let context = shown.context, let replies = picker?.replies {
+                coordinator.noteRepliesOutcome(context: context, replies: replies, result: summary,
+                                               tabs: shown.tabs, visible: ContinuousClock.now - shown.at)
+            }
         }
         if let asking, summary != "replaced" {
             self.asking = nil

@@ -10,6 +10,7 @@ func runSelfTest() -> Int32 {
         if !ok { failures += 1; printErr("FAIL: \(what)") }
     }
     check(percentile([], 0.5) == nil, "empty percentile")
+    SessionSteer.selfTest(check)
     do {
         let long = String(repeating: "x", count: 30)
         func cap(_ text: String, _ screen: String) -> ReplayCase {
@@ -109,6 +110,90 @@ func runSelfTest() -> Int32 {
     check(ratingPoints(probeCases, count: 6, seed: 2).map(\.cut) == points.map(\.cut), "rating points repeat for a seed")
     check(surfaceGuess(appKey: "com.tinyspeck.slackmacgap") == .chat && surfaceGuess(appKey: "mail.google.com") == .email
           && surfaceGuess(appKey: "claude.ai") == .agentPrompt, "history surface guess")
+
+    // real-cases: accept spans, hash split, buckets.
+    check(acceptedSpans(keys: Array("hi there ").map(String.init) + ["\t"] + Array("ok").map(String.init),
+                        typed: "hi there my friend ok") == [9..<19], "accept span from keys with a tab")
+    check(acceptedSpans(keys: Array("hello").map(String.init), typed: "hello") == [], "no tab, no accepted text")
+    check(acceptedSpans(keys: Array("ab").map(String.init) + ["\u{8}", "c", "\t"], typed: "ac and more") == [2..<11], "backspace and trailing accept")
+    check(acceptedSpans(keys: ["x", "\t", "q"], typed: "abc") == nil, "misaligned keys fail")
+    check(cutFinal(typed: "see you at the pa", final: "see you at the pa", firstSpan: 16..<17) == "see you at the", "cut backs off a half word")
+    check(fnv1a("a") == 0xaf63dc4c8601ec8c, "fnv1a known value")
+    check(stratifiedSplit(ids: ["a", "b", "c", "d"]) == stratifiedSplit(ids: ["a", "b", "c", "d"]), "hash split is stable")
+    check(Set(stratifiedSplit(ids: ["a", "b"]).values).count == 2, "split keeps both halves")
+    check(bucketChoice(for: ReplayCase(id: "x", surface: .unknown, app: "Claude", text: "hello there friend"))?.0 == "aiPrompt", "bucket by app")
+    check(bucketChoice(for: ReplayCase(id: "x", surface: .unknown, app: "Safari", domain: "www.reddit.com", text: "hello there friend"))?.1 == ["reddit"], "reddit tag")
+    check(bucketChoice(for: ReplayCase(id: "x", surface: .code, text: "我們明天見面吧"))?.0 == "zhTrad", "Han text is the zh bucket")
+    check(keepsEnough("a b c d e f g") && !keepsEnough("short text") && keepsEnough("我們明天見面"), "length rule")
+
+    // replies-check: the automatic flags.
+    do {
+        let zh = ReplyThread(screen: "= Tuesday 8:52 PM\nAerial view\n没想到之前货车被拍到过")
+        let en = ReplyChecks.flags(reply: "I don't know.", thread: zh, expect: MomentExpect(), surface: "chat")
+        check(en.script.first?.hasPrefix("script:latin") == true, "english reply in a Chinese thread is flagged")
+        check(ReplyChecks.flags(reply: "哈哈真的", thread: zh, expect: MomentExpect(), surface: "chat").script.isEmpty, "Han reply in a Han thread is fine")
+        check(ReplyChecks.flags(reply: "这个很有趣", thread: zh, expect: MomentExpect(script: "han", hanVariant: "traditional"), surface: "chat")
+            .script == ["script:simplified"], "simplified against a traditional expectation")
+        let chat = ReplyThread(screen: "People who are still awake at 6 a.m\nlunch at 12:30?\nok\nwant to grab lunch at noon?")
+        check(ReplyChecks.sideFlags(reply: "want to grab lunch at noon", thread: chat, expect: MomentExpect()) == ["side:parrots-newest"], "parrot of the newest line")
+        check(ReplyChecks.sideFlags(reply: "People who are still awake", thread: chat, expect: MomentExpect()) == ["side:copies-screen"], "four words copied from the screen")
+        check(ReplyChecks.sideFlags(reply: "Sure, noon works", thread: chat, expect: MomentExpect()).isEmpty, "a fine reply has no side flag")
+        check(ReplyChecks.sideFlags(reply: "I owe you one", thread: chat, expect: MomentExpect(wrongSide: ["i owe you"])) == ["side:says-other-persons-line"], "wrong-side phrase")
+        let mine = ReplyThread(screen: "= Sam\nwant to grab lunch?\n» sure, the usual place?\nDelivered")
+        check(mine.lastIsWriter && ReplyChecks.sideFlags(reply: "Sounds good", thread: mine, expect: MomentExpect()) == ["side:writer-spoke-last"], "writer spoke last")
+        check(ReplyChecks.sideFlags(reply: "Sounds good", thread: mine, expect: MomentExpect(shouldReply: true)).isEmpty, "expected reply after writer spoke")
+        check(!ReplyChecks.shouldReply(MomentExpect(), thread: mine) && ReplyChecks.shouldReply(MomentExpect(), thread: chat), "default shouldReply")
+        for meta in ["Here are the suggested replies:", "The last message from \"Them:\" is: ok", "Okay, I'll check the reference material",
+                     "Them: sounds good", "Option 1: sure"] {
+            check(!ReplyChecks.metaFlags(reply: meta, names: [], surface: "chat").isEmpty, "meta text flagged: \(meta)")
+        }
+        check(ReplyChecks.metaFlags(reply: "Sounds good, what are the options?", names: [], surface: "chat").isEmpty, "'options' in a plain reply is fine")
+        check(ReplyChecks.metaFlags(reply: String(repeating: "word ", count: 30), names: [], surface: "chat") == ["meta:too-long"], "long chat reply")
+        check(ReplyChecks.metaFlags(reply: "Jenni: sure", names: ["Jenni"], surface: "chat") == ["meta:label"], "name label")
+        let m = Moment(id: "t", source: "s", app: nil, surface: "chat", screen: "~ Sam\nlunch?", windowTitle: nil, about: nil, length: nil,
+                       screenTokens: nil, real: nil, expect: MomentExpect(script: "latin"))
+        check(scoreMoment(m, run: 1, raw: "NONE", shown: [], ms: 1).usable == 0, "missed bubble is not usable")
+        let none = Moment(id: "t", source: "s", app: nil, surface: "chat", screen: "doc", windowTitle: nil, about: nil, length: nil,
+                          screenTokens: nil, real: nil, expect: MomentExpect(shouldReply: false))
+        check(scoreMoment(none, run: 1, raw: "NONE", shown: [], ms: 1).usable == 1
+              && scoreMoment(none, run: 1, raw: "Sure", shown: ["Sure"], ms: 1).usable == 0, "false bubble scores 0")
+        let legacy = try? Moment.decode(line: #"{"id":"a","screen":"hi","minReplies":0,"traditional":true,"text":"yo"}"#, file: "f")
+        check(legacy?.expect.shouldReply == false && legacy?.expect.hanVariant == "traditional" && legacy?.real == "yo", "write case read as a moment")
+    }
+
+    check(liveAppMatches(display: "Messages", bundle: "com.apple.MobileSMS") && liveAppMatches(display: "Google Chrome", bundle: "com.google.Chrome")
+          && liveAppMatches(display: "Claude", bundle: "com.anthropic.claudefordesktop"), "live app names")
+    check(cutBeforeAccepted("I think we should go now", accepted: ["should go"], minLength: 3) == "I think we", "cut before live accepted text")
+    check(bucketChoice(for: ReplayCase(id: "x", surface: .unknown, app: "Safari", domain: "www.youtube.com", text: "hello there friend"))?.0 == "chat"
+          && bucketChoice(for: ReplayCase(id: "x", surface: .unknown, app: "Safari", domain: "www.google.com", text: "hello there friend")) == nil, "site buckets")
+    // Steering: one more letter skips a space on the way; two letters; the end of the text stops it.
+    check(steerCut("see you there", from: 3, letters: 1) == 5 && steerCut("see you there", from: 4, letters: 2) == 6
+          && steerCut("ok", from: 1, letters: 2) == nil && steerCut("我們明天見", from: 2, letters: 1) == 3, "steering cuts")
+    check(sharedUnits(" focus on the core", " focus on role-based access") == 2 && sharedUnits(" for me.", " for me, how") == 1
+          && sharedUnits("的事我幫你們", "的事我晚點") == 3 && sharedUnits("ice until", " ice") == 0, "shared opening words")
+    do {
+        let scores = [BandScore(moment: 1, step: nil, label: "A", accept: 3, closeness: 4, reason: nil),
+                      BandScore(moment: 1, step: nil, label: "B", accept: 0, closeness: 1, reason: nil),
+                      BandScore(moment: 1, step: 1, label: "B", accept: 0, closeness: 1, reason: nil)]
+        let texts = ["1:0:A": " focus on the core", "1:0:B": " focus on role-based access", "1:1:B": " focus on role"]
+        let (fixed, raised) = applySameStartRule(scores, texts: texts)
+        check(fixed.map(\.accept) == [3, 2, 0] && raised == 1, "same-start rule raises a shared start, same step only")
+    }
+    do {
+        // The eval's request comes from the app's builder: the case's place, screen and the profile's context.
+        let c = ReplayCase(id: "t", surface: .chat, tags: nil, app: "Messages", domain: nil, windowTitle: "Jordan",
+                           fieldLabel: "iMessage", screen: "Jordan\nare you coming?", clipboard: nil, prefix: nil,
+                           text: "yes see you at 7", capturedAt: nil)
+        let profile = ReplayProfile(name: "t", screen: true, windowTitle: true, clipboard: false, about: "Name: Alex.", styleExamples: 0, languages: ["en"], preferredHan: nil, screenTokenLimit: nil,
+                                    persona: nil, clipboardFrom: nil)
+        let r = replayRequest(c, profile: profile, before: "yes see", style: ["ok"], decode: replayDecode(ConfidenceOverrides()),
+                              id: RequestID(1))
+        check(r.input.surface == SurfaceKind.chat && r.input.windowTitle == "Jordan" && r.input.aboutWriter == "Name: Alex."
+              && r.input.fieldLabel == "iMessage" && r.input.screenContext != nil && r.input.styleExamples == ["ok"]
+              && r.input.appName == "Messages" && r.input.maxWords == r.decode.maxWords, "eval request through the app's builder")
+    }
+    check(meantText("hello there my friend", from: 5) == " there my friend" && meantText("done", from: 4) == ""
+          && meantText("我們明天見", from: 2) == "明天見", "what the writer meant next")
 
     if failures == 0 { printOut("selftest: all checks passed") }
     return failures == 0 ? ExitCode.ok : ExitCode.failure

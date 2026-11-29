@@ -80,7 +80,7 @@ public enum DiagnosticWords {
     ///   - shown: the text that passed post-processing (nil when it was suppressed).
     public static func output(generated: String, tokens: [DiagnosticToken], trim: (kept: String, facts: ConfidenceTrimFacts)?,
                               postCuts: [PostCutStep], shown: String?, stopText: String?, meanLogProb: Float?,
-                              alternatives: [String] = []) -> DiagnosticOutput {
+                              alternatives: [String] = [], dynamic: DynamicLengthTrace? = nil) -> DiagnosticOutput {
         let words = tokens.isEmpty ? [] : group(text: generated, tokens: tokens)
         var cuts: [DiagnosticCutMark] = []
         var keptWords = words.count
@@ -95,6 +95,13 @@ public enum DiagnosticWords {
                 cuts.append(DiagnosticCutMark(afterWords: before, reason: .confidenceTrim(trim.facts)))
                 keptWords = before
             }
+        }
+        // Dynamic length's cut back runs after the confidence trim, on what it kept.
+        if let dynamic, let to = dynamic.cutBackTo, let keptMean = dynamic.keptMean, to < keptWords {
+            cuts.append(DiagnosticCutMark(afterWords: to, reason: .dynamicCutBack(
+                from: keptWords, to: to, mean: dynamic.trimmedMean ?? dynamic.generatedMean, keptMean: keptMean,
+                threshold: dynamic.threshold)))
+            keptWords = to
         }
         // The last step that shortened the text decides where the shown text ends; earlier ones cut
         // further on.

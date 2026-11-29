@@ -1,21 +1,25 @@
 import Foundation
 
 /// Opt-in eval capture (Settings → Privacy → Diagnostics, off by default). For each message typed
-/// in an AI chat box or an email, saves the screen text the model saw near the start of the message
-/// and what was typed, as one replay case per line in ~/Library/Logs/Hunch/eval-captures.jsonl.
+/// in an AI chat box, an email or a chat app, saves the screen text the model saw near the start of
+/// the message and what was typed, as one replay case per line in ~/Library/Logs/Hunch/eval-captures.jsonl.
 /// `hunch-eval capture-cases` turns that file into a local replay set. Plain text on this Mac
-/// only; nothing is sent anywhere.
+/// only; nothing is sent anywhere. A message is saved only when a request carried screen text, so
+/// places where screen context is off never get a capture.
 @MainActor
 public final class EvalCaptureRecorder {
-    public static let surfaces: Set<SurfaceKind> = [.agentPrompt, .email]
-    /// AI chat apps and sites, and webmail, that the app itself classes as `.unknown`: their
+    /// Chats were added 2026-11-28 (the eval's chat cases had no screens; screen-timing results).
+    public static let surfaces: Set<SurfaceKind> = [.agentPrompt, .email, .chat]
+    /// AI chat apps and sites, webmail and web chats, that the app itself classes as `.unknown`: their
     /// messages are captured under the surface they would have in the replay set.
     static let aiChatApps: Set<String> = ["com.anthropic.claudefordesktop", "com.openai.chat", "com.openai.codex",
                                            "ai.elementlabs.lmstudio"]
     static let aiChatHosts: Set<String> = ["claude.ai", "chatgpt.com", "gemini.google.com"]
     static let mailHosts: Set<String> = ["mail.google.com", "outlook.live.com", "outlook.office.com"]
+    static let chatHosts: Set<String> = ["discord.com", "app.slack.com", "web.whatsapp.com", "web.telegram.org",
+                                         "messages.google.com", "teams.microsoft.com", "www.messenger.com"]
 
-    /// The surface a message is captured under, or nil when it isn't an AI chat or email field.
+    /// The surface a message is captured under, or nil when it isn't an AI chat, email or chat field.
     static func captureSurface(_ context: TextContext) -> SurfaceKind? {
         let surface = context.metadata.surface
         if surfaces.contains(surface) { return surface }
@@ -24,6 +28,7 @@ public final class EvalCaptureRecorder {
         if let host = context.urlHost {
             if aiChatHosts.contains(host) { return .agentPrompt }
             if mailHosts.contains(host) { return .email }
+            if chatHosts.contains(host) { return .chat }
         }
         return nil
     }

@@ -60,16 +60,29 @@ public enum InterfaceLines {
 
     /// Indices of `lines` (nearest the field first) that belong to the interface run: the interface
     /// lines met before the first line that reads as writing.
-    static func run(_ lines: [String]) -> [Int] {
+    static func run(_ lines: [String]) -> [Int] { scan(lines, learned: []).dropped }
+
+    /// `run`, with lines matching a learned footer (`LearnedFooters`) counted as interface, plus the
+    /// zone: the indices of the first `LearnedFooters.zoneLines` lines scanned, up to and including the
+    /// first line of writing, that aren't interface already (the lines a footer can be learned from).
+    /// Chat headers are never in the zone.
+    static func scan(_ lines: [String], learned: [LearnedFooters.Unit]) -> (dropped: [Int], zone: [Int]) {
         var dropped: [Int] = []
+        var zone: [Int] = []
         for (index, line) in lines.enumerated() {
-            switch kind(line) {
+            let k = !learned.isEmpty && LearnedFooters.matchesAny(line, learned) ? .interface : kind(line)
+            // Interface lines (by shape or learned) have nothing more to learn; they don't take a zone slot.
+            if zone.count < LearnedFooters.zoneLines, k != .interface,
+               !ChatHeader.isHeader(line.trimmingCharacters(in: .whitespaces)) {
+                zone.append(index)
+            }
+            switch k {
             case .interface: dropped.append(index)
-            case .writing: return dropped
+            case .writing: return (dropped, zone)
             case .other: continue
             }
         }
-        return dropped
+        return (dropped, zone)
     }
 
     /// For text in reading order with the field below it (eval captures, which keep no positions):

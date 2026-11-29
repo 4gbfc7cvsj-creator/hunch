@@ -23,6 +23,49 @@ public enum PromptDebugLog {
                       framingMilliseconds) + parts
     }
 
+    /// How the screen block changed since the previous request's (counts only, never text):
+    /// `screen=same`, `screen=new`, or `screen=line K/N (was M) char C/L` with K the first changed
+    /// line (0-based), C the first changed character, and `scroll=D` when the new lines start with
+    /// the old ones minus their first D lines (a scroll), else `scroll=-`.
+    public static func screenChange(old: String?, new: String?) -> String {
+        guard let new else { return "screen=none" }
+        guard let old else { return "screen=new" }
+        if old == new { return "screen=same" }
+        let o = old.split(separator: "\n", omittingEmptySubsequences: false)
+        let n = new.split(separator: "\n", omittingEmptySubsequences: false)
+        var k = 0
+        while k < min(o.count, n.count), o[k] == n[k] { k += 1 }
+        let c = zip(old.unicodeScalars, new.unicodeScalars).prefix { $0 == $1 }.count
+        var scroll = "-"
+        if o.count > 2 {
+            for d in 1..<(o.count - 1) where n.count >= o.count - d && Array(n[0..<(o.count - d)]) == Array(o[d...]) {
+                scroll = String(d)
+                break
+            }
+        }
+        return "screen=line \(k)/\(n.count) (was \(o.count)) char \(c)/\(new.unicodeScalars.count) scroll=\(scroll)"
+    }
+
+    /// What the kept field prompts did before the sync: empty, ` kept=swap gain=N`, or ` kept=saved`.
+    public static func keptNote(_ change: KeptPromptChange) -> String {
+        switch change {
+        case .none: return ""
+        case .swapped(let gain): return " kept=swap gain=\(gain)"
+        case .saved: return " kept=saved"
+        }
+    }
+
+    /// The reuse plan in one token: `append`, `trim`, `cold`, or `shift(drop,matched,skip)`.
+    public static func planNote(_ plan: ReusePlan) -> String {
+        switch plan.action {
+        case .appendOnly(let k): return "plan=append keep=\(k)"
+        case .trimAndAppend(let k): return "plan=trim keep=\(k)"
+        case .coldPrefill: return "plan=cold"
+        case .removeAndShift(let k, let drop, let matched, let skip):
+            return "plan=shift keep=\(k) drop=\(drop) matched=\(matched) skip=\(skip)"
+        }
+    }
+
     /// Appends one line to `file` in the Hunch log folder while debug logging is on. Also used
     /// for `perf.log` (request fates, decode cost, GPU busy %, memory: counts only).
     public static func note(_ text: String, file: String = "prompt.log") {

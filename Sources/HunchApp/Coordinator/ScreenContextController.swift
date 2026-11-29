@@ -39,10 +39,13 @@ final class ScreenContextController {
 
     /// The writer's avatars in list chats (Discord), learned from their sent messages, saved.
     private let myAvatars: MyAvatarStore
+    /// Interface lines learned per app (crunch job 28, `PromptCacheSwitches.learnedFooters`), saved.
+    private let footers: LearnedFooterStore?
 
     init(provider: ScreenContextProvider, freshPass: @escaping @Sendable (FieldID) async -> SecureGatePass?,
-         settings: @escaping () -> HunchSettings, myAvatars: MyAvatarStore) {
+         settings: @escaping () -> HunchSettings, myAvatars: MyAvatarStore, footers: LearnedFooterStore? = nil) {
         self.myAvatars = myAvatars
+        self.footers = footers
         self.provider = provider
         self.freshPass = freshPass
         self.settings = settings
@@ -120,6 +123,14 @@ final class ScreenContextController {
     func excerptText(for field: FieldID, policy: AppPolicy) -> String? {
         ScreenContextDecision.usableExcerpt(cachedField: cache?.field, excerpt: cache?.excerpt, field: field,
                                             globallyEnabled: globallyEnabled, policy: policy)?.text
+    }
+
+    /// How old the usable excerpt for `field` is, or nil when there is none (diagnostics, perf.log).
+    func excerptAge(for field: FieldID, policy: AppPolicy) -> Duration? {
+        guard let excerpt = cache?.excerpt, ScreenContextDecision.usableExcerpt(
+            cachedField: cache?.field, excerpt: excerpt, field: field, globallyEnabled: globallyEnabled,
+            policy: policy) != nil else { return nil }
+        return ContinuousClock.now - excerpt.capturedAt
     }
 
     /// Suggested replies: the excerpt for `field` when it is at most `maxAge` old, else a fresh one
@@ -204,6 +215,9 @@ final class ScreenContextController {
         let listChat = ChatSides.isListChat(bundleID: context.app.bundleID, urlHost: context.urlHost)
         let avatarKey = Self.sentKey(context)
         let mine = listChat ? myAvatars.avatars(app: avatarKey) : []
+        let footerUnits = footers?.units(app: avatarKey) ?? []
+        let chat = LearnedFooters.chatKey(windowTitle: context.windowTitle,
+                                          appName: context.app.localizedName, day: Date())
         fetchGeneration &+= 1
         let generation = fetchGeneration
         fetchTask = Task { [weak self] in
@@ -224,8 +238,12 @@ final class ScreenContextController {
                 sentMessages: sentMessages,
                 senderNames: ChatSides.hasSenderNames(surface: context.metadata.surface, bundleID: context.app.bundleID,
                                                       urlHost: context.urlHost),
-                listChat: listChat, myAvatars: mine)
+                listChat: listChat, myAvatars: mine, learnedFooters: footerUnits)
             guard let self else { return }
+            // Footers are counted only with Learn from my writing on, like the rest of Learned data.
+            if let footers = self.footers, let zone = excerpt?.footerZone, self.settings().learning.enabled {
+                footers.observe(zoneLines: zone, app: avatarKey, chat: chat)
+            }
             // Like the rest of Learned data, new avatars are saved only with Learn from my writing on.
             if let learned = excerpt?.learnedAvatars, !learned.isEmpty, self.settings().learning.enabled {
                 self.myAvatars.learn(learned, app: avatarKey)

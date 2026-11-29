@@ -256,6 +256,12 @@ private struct LearnedSheet: View {
                         Text("Chat avatars").font(.headline)
                         ChatAvatarsEditor()
                     }
+                    if LearnedFootersPaneState.shared.store != nil {
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text("Learned interface text").font(.headline)
+                            LearnedFootersEditor()
+                        }
+                    }
                     VStack(alignment: .leading, spacing: 8) {
                         Text("Saved sentences").font(.headline)
                         SavedSentencesEditor(learning: learning)

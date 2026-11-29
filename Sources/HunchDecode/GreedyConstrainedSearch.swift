@@ -87,6 +87,8 @@ final class SearchRun {
     /// Learned phrases anchored at the start of the stream (required prefix included), nil when off.
     let phrases: CompiledBias?
     let phraseStrength: Float
+    /// When the search began (dynamic length's time budget).
+    let started = ContinuousClock.now
 
     init(session: any LanguageModelSession, config: DecodeConfig, required: ArraySlice<UInt8>,
          bias learned: LearnedBias = LearnedBias()) {
@@ -216,7 +218,9 @@ final class SearchRun {
             case .sum: rank = steered
             case .mean: rank = branch.tokens.isEmpty ? steered : steered / Float(branch.tokens.count)
             }
-            ranked.append((kept.scored(stop: stop, trimmed: trimmed), rank, branch.seq))
+            var scored = kept.scored(stop: stop, trimmed: trimmed)
+            if let dynamic = config.dynamicLength { scored.candidate.dynamic = trace(dynamic, kept, trimmed: trimmed) }
+            ranked.append((scored, rank, branch.seq))
         }
         // Stable: ties keep root order (the first root is what plain greedy would pick).
         ranked = ranked.enumerated().sorted { lhs, rhs in
@@ -249,12 +253,41 @@ final class SearchRun {
         return (trimmed != nil ? .confidenceTrim : branch.stop ?? .tokenCap, trimmed)
     }
 
+    /// How a dynamic-length branch got its length: what was written and why it stopped, and whether the
+    /// v2 cut back (not the ordinary confidence trim) shortened it.
+    private func trace(_ dynamic: DynamicLength, _ branch: Branch, trimmed: ConfidenceTrim.Result?) -> DynamicLengthTrace {
+        var t = DynamicLengthTrace(startWords: dynamic.startWords, threshold: dynamic.threshold, ceiling: dynamic.ceiling,
+                                   roomCharacters: dynamic.ceilingChars, generatedWords: TextRules.wordCount(branch.text),
+                                   generatedMean: branch.mean, stop: branch.stop ?? .tokenCap)
+        if let trimmed, dynamic.startWords != nil, branch.scoredCount > 0 {
+            let ordinary = config.trimEnabled
+                ? ConfidenceTrim.trim(text: branch.text, spans: branch.spans, dropLogProb: config.trimDropLogProb,
+                                      window: config.trimWindow, minWords: max(2, config.minWords)) : nil
+            if trimmed.text != (ordinary?.text ?? branch.text) {
+                t.cutBackTo = TextRules.wordCount(trimmed.text)
+                t.keptMean = trimmed.meanLogProb
+                t.trimmedMean = ordinary?.meanLogProb
+            }
+        }
+        return t
+    }
+
     /// The confidence trim of a finished branch (nil when off or nothing is cut). The 2-word
     /// minimum of the app holds even under the short preset.
     private func trim(_ branch: Branch) -> ConfidenceTrim.Result? {
-        guard config.trimEnabled, branch.scoredCount > 0 else { return nil }
-        return ConfidenceTrim.trim(text: branch.text, spans: branch.spans, dropLogProb: config.trimDropLogProb,
-                                   window: config.trimWindow, minWords: max(2, config.minWords))
+        guard branch.scoredCount > 0 else { return nil }
+        var result: ConfidenceTrim.Result? = nil
+        if config.trimEnabled {
+            result = ConfidenceTrim.trim(text: branch.text, spans: branch.spans, dropLogProb: config.trimDropLogProb,
+                                         window: config.trimWindow, minWords: max(2, config.minWords))
+        }
+        // Dynamic length v2: an unsure suggestion is cut back toward one word until it's confident.
+        if let dynamic = config.dynamicLength, dynamic.startWords != nil,
+           let cut = ConfidenceTrim.cutBack(text: result?.text ?? branch.text, spans: result?.spans ?? branch.spans,
+                                            threshold: dynamic.threshold) {
+            result = cut
+        }
+        return result
     }
 
     // MARK: - One step of one branch
@@ -477,15 +510,55 @@ final class SearchRun {
         return result
     }
 
+    /// `maxWords`, or `confidentMaxWords` while the branch's mean log-prob (with this token) stays at or
+    /// above `confidentMeanLogProb` (long when confident).
+    private func wordLimit(_ branch: Branch, adding score: Float, words: Int) -> (limit: Int, stop: StopReason) {
+        if let dynamic = config.dynamicLength { return dynamicLimit(dynamic, branch, adding: score, words: words) }
+        guard let extended = config.confidentMaxWords, extended > config.maxWords else { return (config.maxWords, .wordBudget) }
+        let mean = (branch.total + score) / Float(branch.scoredCount + 1)
+        return (mean >= config.confidentMeanLogProb ? extended : config.maxWords, .wordBudget)
+    }
+
+    /// Dynamic length: `words` (with this token) is allowed while it's the first word, or the new word
+    /// passes the confidence rule, the ceiling and the time budget; else the limit is the words so far.
+    private func dynamicLimit(_ dynamic: DynamicLength, _ branch: Branch, adding score: Float,
+                              words: Int) -> (limit: Int, stop: StopReason) {
+        let before = TextRules.wordCount(branch.text)
+        // Only the token that starts a new word is checked; the rest of a word always finishes.
+        if words <= 1 || words <= before { return (words, .wordBudget) }
+        if words > dynamic.ceiling { return (dynamic.ceiling, .wordBudget) }
+        if let room = dynamic.ceilingChars, branch.text.trimmingCharacters(in: .whitespaces).count >= room { return (before, .room) }
+        // v2: the start length comes whole; past it, words come only while the running mean holds
+        // (an unsure start is cut back after the search, see `trim`).
+        if let start = dynamic.startWords {
+            if words <= start { return (words, .wordBudget) }
+            return (branch.total + score) / Float(branch.scoredCount + 1) >= dynamic.threshold
+                ? (words, .wordBudget) : (before, .confidenceStop)
+        }
+        let value: Float
+        switch dynamic.rule {
+        case .mean: value = (branch.total + score) / Float(branch.scoredCount + 1)
+        case .word: value = score
+        }
+        if value < dynamic.threshold { return (before, .confidenceStop) }
+        if let budget = dynamic.budgetMs, before >= dynamic.freeWords,
+           started.duration(to: .now) > .milliseconds(budget) { return (before, .timeBudget) }
+        return (words, .wordBudget)
+    }
+
     /// Adds `token` (whose post-prefix bytes are `added`) and applies the stop rules.
     private func accept(_ branch: inout Branch, token: TokenID, tail added: ArraySlice<UInt8>, score: Float,
                         raw: Float, mayReject: Bool) -> TokenID? {
         var output = branch.output
         output.append(contentsOf: added)
         let text = output.text
-        if mayReject, branch.scoredCount > 0, TextRules.wordCount(text) > config.maxWords {
-            branch.stop = .wordBudget
-            return nil
+        let newCount = TextRules.wordCount(text)
+        if mayReject, branch.scoredCount > 0 {
+            let (limit, why) = wordLimit(branch, adding: score, words: newCount)
+            if newCount > limit {
+                branch.stop = why
+                return nil
+            }
         }
         let previousCount = branch.text.count
         branch.output = output

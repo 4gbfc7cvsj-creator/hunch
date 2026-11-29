@@ -130,6 +130,9 @@ public struct DefaultPostProcessor: SuggestionPostProcessing {
                 if trace != nil, text.count < uncut.count { trace?.cuts.append(.listMarker) }
             }
             text = ListMarker.separated(text, before: context.before)
+            let uncut = text
+            text = Self.cutSpeakerLabels(text, context: context)
+            if trace != nil, text != uncut { trace?.cuts.append(.speakerLabel) }
         }
         // Write in the user's script: a traditional-Chinese writer gets traditional suggestions
         // even when the model drifts into simplified. Not in code: a literal stays as written.
@@ -216,6 +219,29 @@ public struct DefaultPostProcessor: SuggestionPostProcessing {
         guard clamped.contains(where: { !$0.isWhitespace }) else { return .suppress(.empty) }
         // Curly or straight quotes, as the field already uses (always straight when smart quotes are off).
         return .show(QuoteStyle.match(clamped, before: context.before, preference: context.quoteStyle))
+    }
+
+    /// Speaker labels the screen text uses ("Me:", "Them:", a sender's name): a completion that goes on
+    /// to "one? Me: Yes, it's a new suite." is cut before the label, and one that starts with a label
+    /// at the start of a line loses it. Left alone when the writer is typing labeled lines themselves.
+    static func cutSpeakerLabels(_ text: String, context: PostContext) -> String {
+        let labels = SpeakerLabel.labels(inScreen: context.screenText)
+        let lastLine = context.before.split(separator: "\n", omittingEmptySubsequences: false).last ?? ""
+        let typedLabels = context.before.split(separator: "\n").contains {
+            SpeakerLabel.stripLeading(String($0), labels: labels) != String($0)
+        }
+        guard !typedLabels else { return text }
+        var text = text
+        if lastLine.allSatisfy(\.isWhitespace) {
+            let lead = text.prefix(while: \.isWhitespace)
+            let rest = String(text.dropFirst(lead.count))
+            let stripped = SpeakerLabel.stripLeading(rest, labels: labels)
+            if stripped != rest { text = String(lead) + stripped }
+        }
+        if let turn = SpeakerLabel.nextTurnStart(in: text, labels: labels) {
+            text = TextMeasure.trimTrailingWhitespace(String(text[..<turn]))
+        }
+        return text
     }
 
     /// Code profile tail: no typo rule (identifiers), no quote matching (literals), a character

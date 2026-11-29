@@ -44,21 +44,25 @@ public struct InheritedPolicy: Sendable, Equatable {
     public var appearance: AppearanceSettings?
     /// Suggestion length and start point from below, ending at the general settings.
     public var length: LengthPreset
+    public var dynamicLength: Bool
     public var minWordsBeforeSuggesting: Int
 
     /// `bundleID` nil: a category's own Default (the general settings only, no built-in rule).
     /// `category`: the settings of the category the app is in.
+    /// `startsOff`: an app Hunch added under No category (`UncategorizedApps.off` on top of the rule).
     public init(bundleID: String?, settings: HunchSettings, seeds: [PolicyKey: AppPolicyPatch] = Seeds.table,
-                category: AppPolicyPatch? = nil) {
+                category: AppPolicyPatch? = nil, startsOff: Bool = false) {
         var p = AppPolicy(enabled: settings.completionsEnabledByDefault, midLineEnabled: settings.midLineByDefault,
                           autocorrectEnabled: settings.autocorrectEnabled, autocorrectStrength: settings.autocorrectStrength,
                           emoticonEmojiEnabled: settings.emoji.enabled, emojiSearchEnabled: settings.emoji.enabled)
         if let bundleID, let seed = seeds[.app(bundleID: bundleID)] { p = p.applying(seed) }
         if let category { p = p.applying(category.behavior) }
+        if startsOff { p = p.applying(UncategorizedApps.off) }
         customInstructions = p.customInstructions
         instructionsReplaceGlobal = p.instructionsReplaceGlobal
         appearance = p.appearance
         length = p.length ?? settings.length
+        dynamicLength = p.dynamicLength ?? settings.dynamicLength
         minWordsBeforeSuggesting = p.minWordsBeforeSuggesting ?? settings.minWordsBeforeSuggesting
         // The general Suggestions switch is the hard gate: off there, no app gets suggestions.
         suggestions = settings.enabled && p.enabled

@@ -75,6 +75,12 @@ func entry() async -> Int32 {
     case "rewrite": return await runRewriteCommand(rest)
     case "styles": return await runStylesCommand(rest)
     case "live": return runLiveCommand(rest)
+    case "fit-typist": return runFitTypistCommand(rest)
+    case "sim-live": return await runSimLiveCommand(rest)
+    case "suite": return await runSuiteCommand(rest)
+    case "real-cases": return await runRealCasesCommand(rest)
+    case "replies-check": return await runRepliesCheckCommand(rest)
+    case "learned-check": return await runLearnedCheckCommand(rest)
     case "selftest": return runSelfTest()
     case "-h", "--help", "help":
         printOut(usageText)

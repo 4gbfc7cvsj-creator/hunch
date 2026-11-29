@@ -1,0 +1,1 @@
+{ "name": "q5-master-b", "model": "$M/gemma-4-E4B-it.i1-Q5_K_M.gguf", "seeds": "1,2", "replies": false, "evalBinary": "/Volumes/T7/GhostType/.claude/worktrees/crunch-dynamic-length/.build-b/debug/hunch-eval" }

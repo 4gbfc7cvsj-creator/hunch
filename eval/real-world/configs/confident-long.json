@@ -1,0 +1,1 @@
+{ "name": "confident-long", "model": "$M/gemma-4-E4B-it.i1-Q5_K_M.gguf", "args": ["--confident-words", "7", "--confident-mean", "-0.5"], "seeds": "1,2", "replies": false }

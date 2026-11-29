@@ -18,7 +18,8 @@ enum LayoutItem {
 }
 
 struct Block {
-    enum Keep { case start, end, whole }
+    /// `endLines`: the end, cut at a whole line and anchored at `lineAnchor` (`Budget.tailLines`).
+    enum Keep { case start, end, endLines, whole }
     var prefix: String
     var content: String
     var suffix: String
@@ -26,6 +27,8 @@ struct Block {
     var stability: SegmentStability
     var keep: Keep = .start
     var maxContentTokens: Int?
+    /// For `.endLines`: the line the block started at last time for this field.
+    var lineAnchor: String?
 
     /// Debug-log name: the priority, plus the block's own heading ("writer: About the writer").
     var label: String {
@@ -67,9 +70,12 @@ struct Block {
         var room = available - overhead
         if let cap = maxContentTokens { room = min(room, cap) }
         guard room >= 4 else { return nil }
-        let body = keep == .start
-            ? Budget.head(content, maxTokens: room, counter: counter)
-            : Budget.tail(content, maxTokens: room, counter: counter)
+        let body: String
+        switch keep {
+        case .start: body = Budget.head(content, maxTokens: room, counter: counter)
+        case .endLines: body = Budget.tailLines(content, maxTokens: room, anchor: lineAnchor, counter: counter).text
+        default: body = Budget.tail(content, maxTokens: room, counter: counter)
+        }
         guard !body.isEmpty else { return nil }
         let text = prefix + body + suffix
         let cost = counter.tokenCount(text)

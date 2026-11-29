@@ -30,3 +30,10 @@ struct FirstLaunchDefaultsTests {
         #expect(AppearanceSettings.firstLaunchDecode.animation == .decode)
     }
 }
+
+@Suite struct ScreenContextLimitDefaultTests {
+    @Test func newInstallsCapScreenTextAt500Tokens() {
+        #expect(HunchSettings().screenContextTokenLimit == 500)
+        #expect(HunchSettings.screenContextTokenRange.contains(HunchSettings.defaultScreenContextTokenLimit))
+    }
+}

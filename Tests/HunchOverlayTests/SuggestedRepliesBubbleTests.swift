@@ -81,14 +81,39 @@ import HunchCore
         #expect(f[0].minY == caret.maxY + SuggestedRepliesBubble.gap)
     }
 
-    @Test func inlineStartsAtTheCaretAndWrapsBelowIt() {
+    @Test func inlineStartsAtTheCaretAndNeverWraps() {
         let field = CGRect(x: 400, y: 100, width: 400, height: 60)
         let caret = CGRect(x: 410, y: 130, width: 1, height: 18)
         let f = SuggestedRepliesBubble.chipFrames(widths: [150, 150, 150], height: 22, caret: caret, field: field,
                                                   layout: .inlineAtCaret, visible: screen)
         #expect(f[0].minX == caret.maxX + 4)
         #expect(abs(f[0].midY - caret.midY) < 0.01)
-        #expect(f[2].minX == caret.minX && f[2].maxY < f[0].minY)
+        // 2026-11-27: the third reply went to a row under the others. It is cut to the room left instead.
+        #expect(f.count == 3 && f.allSatisfy { $0.minY == f[0].minY })
+        #expect(f[2].maxX <= field.maxX - 6 && f[2].width < 150)
+    }
+
+    @Test func inlineLeavesOutAReplyWithNoRoomLeft() {
+        // 588 pt box (Claude desktop): two long replies fill it, the third has under a chip's width left.
+        let p = SuggestedRepliesBubble.inlineLine(widths: [260, 260, 260], collapsed: [260, 260, 260], start: 1113,
+                                                  maxX: 1686, spacing: 6)
+        #expect(p.count == 2)
+        // With a little more room the third shows, cut to fit.
+        let q = SuggestedRepliesBubble.inlineLine(widths: [200, 200, 200], collapsed: [200, 200, 200], start: 1113,
+                                                  maxX: 1686, spacing: 6)
+        #expect(q.count == 3 && q[2].x + q[2].width == 1686)
+        // The first always shows, cut to the line.
+        let one = SuggestedRepliesBubble.inlineLine(widths: [500], collapsed: [500], start: 0, maxX: 300, spacing: 6)
+        #expect(one.count == 1 && one[0].width == 300)
+    }
+
+    @Test func inlineHighlightGrowsOnlyIntoTheRoomLeft() {
+        let collapsed: [CGFloat] = [100, 100]
+        let p = SuggestedRepliesBubble.inlineLine(widths: [100, 400], collapsed: collapsed, start: 0, maxX: 300, spacing: 6)
+        #expect(p.count == 2 && p[1].x == 106 && p[1].width == 194)
+        // A highlight never pushes a shown reply off the line.
+        let q = SuggestedRepliesBubble.inlineLine(widths: [400, 100], collapsed: collapsed, start: 0, maxX: 300, spacing: 6)
+        #expect(q.count == 2 && q[1].x + q[1].width <= 300)
     }
 
     @MainActor @Test func showsChipLayoutsAndHighlights() {

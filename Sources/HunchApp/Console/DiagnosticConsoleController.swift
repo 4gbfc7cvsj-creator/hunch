@@ -12,6 +12,11 @@ final class DiagnosticConsoleModel {
     private var pickedID: Int?
     private var following = true
     @ObservationIgnored private var token: UInt64?
+    /// Record to disk: on while set. Every entry is written to one file next to perf.log.
+    private(set) var recording: DiagnosticRecording?
+    /// Entries written by the current recording (shown on the button).
+    private(set) var recordedCount = 0
+    @ObservationIgnored private var settleTimer: Timer?
 
     var selected: DiagnosticRecord? {
         if !following, let pickedID, let entry = entries.first(where: { $0.id == pickedID }) { return entry }
@@ -40,8 +45,42 @@ final class DiagnosticConsoleModel {
         refresh()
     }
 
-    /// Stops listening and drops what was loaded (the window closed).
+    /// Starts Record to disk; false when the file couldn't be made.
+    @discardableResult
+    func startRecording() -> Bool {
+        guard recording == nil, let r = try? DiagnosticRecording() else { return recording != nil }
+        recording = r
+        recordedCount = 0
+        r.noteEntries(entries)
+        // Entries settle by age too, not only when newer ones arrive.
+        settleTimer = Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.noteRecording() }
+        }
+        return true
+    }
+
+    /// Stops Record to disk: writes what's left and closes the file.
+    func stopRecording() {
+        settleTimer?.invalidate()
+        settleTimer = nil
+        recording?.stop(remaining: DiagnosticRecorder.shared.isEnabled ? DiagnosticRecorder.shared.entries : entries)
+        recording = nil
+    }
+
+    /// Save to disk: one entry to its own file. Nil when it couldn't be written.
+    func save(_ entry: DiagnosticRecord) -> URL? {
+        try? DiagnosticLogFiles.save(entry)
+    }
+
+    private func noteRecording() {
+        guard let recording else { return }
+        recording.noteEntries(entries)
+        recordedCount = recording.count
+    }
+
+    /// Stops listening and drops what was loaded (the window closed). A recording is finished first.
     func stop() {
+        stopRecording()
         if let token { DiagnosticRecorder.shared.removeObserver(token) }
         token = nil
         entries = []
@@ -51,12 +90,14 @@ final class DiagnosticConsoleModel {
 
     private func refresh() {
         entries = DiagnosticRecorder.shared.entries
+        noteRecording()
     }
 }
 
 /// The diagnostic console window (Settings → Privacy & Data → Diagnostics → Diagnostic console…).
 /// Recording runs only while this window is open: opening it switches the recorder on, closing it
-/// switches it off and throws everything away. Nothing is saved.
+/// switches it off and throws everything away. Nothing is saved unless the user saves an entry or
+/// records to disk (files next to perf.log, listed under Saved logs).
 @MainActor
 final class DiagnosticConsoleController: NSObject, NSWindowDelegate {
     static let shared = DiagnosticConsoleController()
@@ -88,8 +129,14 @@ final class DiagnosticConsoleController: NSObject, NSWindowDelegate {
         window.orderFrontRegardless()
     }
 
+    /// The app is quitting: a recording is written out and closed.
+    func appWillTerminate() {
+        model.stopRecording()
+    }
+
     func windowWillClose(_ notification: Notification) {
-        DiagnosticRecorder.shared.disable()
+        // The recording is written out before the recorder throws its entries away.
         model.stop()
+        DiagnosticRecorder.shared.disable()
     }
 }

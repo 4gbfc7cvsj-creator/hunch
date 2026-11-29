@@ -174,8 +174,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // JSONPolicyStore guards its patches with an internal lock, so reading them from the AX
         // thread is safe even though the type isn't declared Sendable.
         nonisolated(unsafe) let lockedStore = policies
+        let places = self.places
         resolver = DefaultPolicyResolver(completionsEnabledByDefault: settings.completionsEnabledByDefault,
-                                         userPatches: { lockedStore.userPatches })
+                                         userPatches: { lockedStore.userPatches },
+                                         placeOrigin: { places.origin(of: $0) })
         resolver.setMidLineByDefault(settings.midLineByDefault)
         resolver.setAutocorrectByDefault(settings.autocorrectEnabled)
         resolver.setAutocorrectStrengthByDefault(settings.autocorrectStrength)
@@ -200,10 +202,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             .urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("Hunch/my-avatars.json"))
         ChatAvatarsPaneState.shared.attach(myAvatars)
+        // Learned footers (crunch job 28): only with the switch on (off by default).
+        let footers = PromptCacheSwitches.learnedFooters ? LearnedFooterStore(fileURL: FileManager.default
+            .urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("Hunch/learned-footers.json")) : nil
+        if let footers { LearnedFootersPaneState.shared.attach(footers) }
         screen = ScreenContextController(
             provider: screenProvider,
             freshPass: { field in await focus.currentPass(for: field) },
-            settings: { store.current() }, myAvatars: myAvatars)
+            settings: { store.current() }, myAvatars: myAvatars, footers: footers)
         screen?.isMisspelled = { [models] w in models.spellChecker.isMisspelled(w, languages: Locale.preferredLanguages) }
         let history = HistoryService(store: EncryptedHistoryStore())
         // Ordinary typing never teaches typos: a word the system dictionary rejects AND that has a
@@ -243,7 +250,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         learningPane.countProvider = { await learning.entryCount }
         learningPane.deleteAll = {
             try await learning.deleteAll()
-            await MainActor.run { ChatAvatarsPaneState.shared.store?.clear() }
+            await MainActor.run {
+                ChatAvatarsPaneState.shared.store?.clear()
+                LearnedFootersPaneState.shared.store?.clear()
+            }
         }
         learningPane.readOnlyProvider = { await learning.isReadOnly }
         learningPane.listProvider = { await learning.entries() }
@@ -468,6 +478,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        DiagnosticConsoleController.shared.appWillTerminate()
         keyboard.stop()
         inserter.restorePendingClipboard()
         focus?.stop()

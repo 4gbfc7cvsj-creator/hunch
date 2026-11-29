@@ -1,0 +1,1 @@
+{ "name": "v2n-s4-09", "model": "$M/gemma-4-E4B-it.i1-Q5_K_M.gguf", "args": ["--dynamic", "mean:-0.9:30", "--dynamic-start", "4"], "seeds": "1,2", "replies": false, "evalBinary": "/Volumes/T7/GhostType/.claude/worktrees/crunch-dynamic-length/.build-b/debug/hunch-eval" }

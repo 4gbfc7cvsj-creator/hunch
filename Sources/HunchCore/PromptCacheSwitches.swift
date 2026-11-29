@@ -1,0 +1,84 @@
+import Foundation
+
+/// Prompt-cache switches (crunch jobs 25–26), read once per process.
+public enum PromptCacheSwitches {
+    /// The writer (suggested replies, dictation clean-up and write-for-me on the suggestion model)
+    /// keeps its prompt in a parked slot of its own, so it no longer evicts the suggestion prompt.
+    /// On with `defaults write <bundle id> HunchWriterOwnCache -bool YES` or the environment variable
+    /// `HUNCH_WRITER_OWN_CACHE=1`. Read at model load (the context gets one more sequence).
+    public static let writerOwnCache: Bool = {
+        if let env = ProcessInfo.processInfo.environment["HUNCH_WRITER_OWN_CACHE"] { return env == "1" }
+        return UserDefaults.standard.bool(forKey: "HunchWriterOwnCache")
+    }()
+
+    /// Recent fields keep their prompts in the cache, so switching back to one reuses its prompt
+    /// instead of rebuilding it. On with `defaults write <bundle id> HunchFieldPromptCache -bool YES`
+    /// or `HUNCH_FIELD_PROMPT_CACHE=1`. Read at model load (the context grows by `fieldCacheBytes`).
+    public static let fieldCache: Bool = {
+        if let env = ProcessInfo.processInfo.environment["HUNCH_FIELD_PROMPT_CACHE"] { return env == "1" }
+        return UserDefaults.standard.bool(forKey: "HunchFieldPromptCache")
+    }()
+
+    /// Screen text cut at whole lines, its start kept per field while the text from there fits
+    /// (crunch job 26), so new lines at the end of the screen don't rebuild the prompt from the screen's
+    /// first line. On by default (the user, 2026-11-29); off with `defaults write <bundle id>
+    /// HunchScreenLineWindow -bool NO` or `HUNCH_SCREEN_LINE_WINDOW=0`.
+    public static let screenLineWindow: Bool = {
+        if let env = ProcessInfo.processInfo.environment["HUNCH_SCREEN_LINE_WINDOW"] { return env == "1" }
+        return UserDefaults.standard.object(forKey: "HunchScreenLineWindow") as? Bool ?? true
+    }()
+
+    /// Sticky screen lines (crunch job 26): an OCR re-read of a near-identical line keeps the field's
+    /// previous text for it (`ScreenStickyLines`). On by default (the user, 2026-11-29); off with
+    /// `defaults write <bundle id> HunchScreenStickyLines -bool NO` or `HUNCH_SCREEN_STICKY_LINES=0`.
+    public static let screenStickyLines: Bool = {
+        if let env = ProcessInfo.processInfo.environment["HUNCH_SCREEN_STICKY_LINES"] { return env == "1" }
+        return UserDefaults.standard.object(forKey: "HunchScreenStickyLines") as? Bool ?? true
+    }()
+
+    /// Speaker runs (crunch job 27): the screen block says a chat side's label once per run of that
+    /// speaker's lines ("Them:" again only after a "Me:" turn), not on every message group. A block that
+    /// starts mid-run still opens with its speaker's label. On by default (the user, 2026-11-29); off with
+    /// `defaults write <bundle id> HunchSpeakerRuns -bool NO` or `HUNCH_SPEAKER_RUNS=0`.
+    public static let speakerRuns: Bool = {
+        if let env = ProcessInfo.processInfo.environment["HUNCH_SPEAKER_RUNS"] { return env == "1" }
+        return UserDefaults.standard.object(forKey: "HunchSpeakerRuns") as? Bool ?? true
+    }()
+
+    /// Learned footers (crunch job 28): interface lines an app keeps showing next to the field across
+    /// chats are learned per app and dropped from the screen text; listed in Settings > Learned data.
+    /// On by default (the user, 2026-11-29); off with `defaults write <bundle id> HunchLearnedFooters
+    /// -bool NO` or `HUNCH_LEARNED_FOOTERS=0`.
+    public static let learnedFooters: Bool = {
+        if let env = ProcessInfo.processInfo.environment["HUNCH_LEARNED_FOOTERS"] { return env == "1" }
+        return UserDefaults.standard.object(forKey: "HunchLearnedFooters") as? Bool ?? true
+    }()
+
+    /// Cache memory the kept field prompts may reserve (E4B: 3 prompts, E2B ~9, Qwen3 1.7B ~1–2).
+    public static let fieldCacheBytes = 200 << 20
+    /// Prompt length a kept slot is sized for (live prompts: p50 ~800, p90 ~1,600 tokens).
+    public static let fieldCacheTokensPerPrompt = 1_100
+    /// Most kept slots, whatever the budget allows.
+    public static let fieldCacheMaxSlots = 8
+
+    /// Kept slots and extra context cells for a model whose cache takes `bytesPerToken` per token.
+    public static func fieldCacheSizing(bytesPerToken: Int) -> (slots: Int, extraTokens: Int) {
+        guard bytesPerToken > 0 else { return (0, 0) }
+        let tokens = fieldCacheBytes / bytesPerToken
+        let slots = min(fieldCacheMaxSlots, tokens / fieldCacheTokensPerPrompt)
+        guard slots > 0 else { return (0, 0) }
+        return (slots, min(tokens, slots * fieldCacheTokensPerPrompt * 3 / 2))
+    }
+
+    /// Parked-prompt slots a context gets: the rewrite pass's, plus the writer's when switched on.
+    public static var parkSlots: Int { writerOwnCache ? 2 : 1 }
+}
+
+/// What `selectKeptPrompt(for:key:)` did before a sync (perf/prompt logs).
+public enum KeptPromptChange: Sendable, Equatable {
+    case none
+    /// This field's kept prompt came back, sharing `gain` more tokens than sequence 0 did.
+    case swapped(gain: Int)
+    /// The outgoing field's prompt was kept before the sync overwrote it.
+    case saved
+}

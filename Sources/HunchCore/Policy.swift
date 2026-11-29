@@ -54,6 +54,8 @@ public struct AppPolicy: Codable, Sendable, Equatable {
     public var maxWordsOverride: Int?
     /// Suggestion length here instead of the general one; nil follows the general setting.
     public var length: LengthPreset?
+    /// Dynamic length here instead of the general switch; nil follows the general setting.
+    public var dynamicLength: Bool?
     /// Words typed on the line before suggestions appear here; nil follows the general setting.
     public var minWordsBeforeSuggesting: Int?
     public var engineOverride: EngineKind?
@@ -127,6 +129,9 @@ public struct AppPolicy: Codable, Sendable, Equatable {
     public var writeCustomShapeID: UUID?
     /// "Own look" here (effect, color, strength) instead of Settings → Appearance; nil follows it.
     public var appearance: AppearanceSettings?
+    /// An app Hunch hasn't listed yet that will start with everything off: its field is read only to
+    /// notice typing and list it in Settings → Apps; nothing else runs (`UncategorizedApps`).
+    public var listsOnTyping = false
 
     public init(enabled: Bool = true, secureExcluded: Bool = false, customInstructions: String? = nil,
                 insertion: InsertionMode = .unicodeEvents, acceptWordKey: AcceptKey = .shortcuts,
@@ -210,6 +215,9 @@ public struct AppPolicyPatch: Codable, Sendable, Equatable {
     public var maxWordsOverride: Int?
     /// "Suggestion length" here; nil = Default (the layer below, then General).
     public var length: LengthPreset?
+    /// "Dynamic length" here, set with `length` when the app's length is custom; nil = Default. A patch
+    /// with a `length` and no `dynamicLength` (files from before dynamic length) means dynamic off here.
+    public var dynamicLength: Bool?
     /// "Start suggesting after" here, in words; nil = Default.
     public var minWordsBeforeSuggesting: Int?
     public var engineOverride: EngineKind?

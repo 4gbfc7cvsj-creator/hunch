@@ -13,6 +13,10 @@ public struct ScreenPipelineResult: Sendable, Equatable {
     public var lineCount = 0
     /// Interface lines next to the field (status boxes, toolbars) dropped (`InterfaceLines`).
     public var interfaceDropped = 0
+    /// The field's zone lines (`InterfaceLines.scan`), for learning footers; kept in memory only.
+    public var footerZone: [String] = []
+    /// Of `interfaceDropped`, lines dropped because they match a learned footer.
+    public var learnedFootersDropped = 0
     /// Lines labeled with a speaker (`ChatSides`); 0 when the layout was not two-sided or labels were off.
     public var sideLabeled = 0
     /// Lines dropped for being outside the field's column (sidebars, conversation lists).
@@ -68,7 +72,9 @@ public enum ScreenTextPipeline {
                                chatSides: Bool = false, bubbleApp: Bool = false,
                                sentMessages: [String] = [], senderNames: Bool = true,
                                listChat: Bool = false, myAvatars: [MyAvatar] = [],
-                               avatarAt: ((CGRect, CGFloat, CGFloat) -> AvatarPrint?)? = nil) -> ScreenPipelineResult? {
+                               avatarAt: ((CGRect, CGFloat, CGFloat) -> AvatarPrint?)? = nil,
+                               learnedFooters: [LearnedFooters.Unit] = [],
+                               speakerRuns: Bool = PromptCacheSwitches.speakerRuns) -> ScreenPipelineResult? {
         guard maxCharacters > 0 else { return nil }
         let fieldNorm = normalize(fieldBefore + " " + fieldAfter)
 
@@ -117,12 +123,20 @@ public enum ScreenTextPipeline {
             field != nil ? item.distance >= belowFieldOffset : item.rect.midY > caret.y
         }
         var interfaceRun = Set<Int>()
+        var footerZone: [String] = []
+        var learnedDropped = 0
         for below in [false, true] {
             let side = items.indices.filter { isBelow(items[$0]) == below }.sorted { items[$0].distance < items[$1].distance }
             // In a list chat a header row ("Sam MOD 11:01 AM") is the start of a message, not chrome:
             // the run stops there.
             let stop = listChat ? side.firstIndex { ChatSides.listHeader(items[$0].text) != nil } ?? side.count : side.count
-            for i in InterfaceLines.run(side.prefix(stop).map { items[$0].text }) { interfaceRun.insert(side[i]) }
+            let texts = side.prefix(stop).map { items[$0].text }
+            let scan = InterfaceLines.scan(texts, learned: learnedFooters)
+            for i in scan.dropped { interfaceRun.insert(side[i]) }
+            footerZone += scan.zone.map { texts[$0] }
+            if !learnedFooters.isEmpty {
+                learnedDropped += scan.dropped.filter { LearnedFooters.matchesAny(texts[$0], learnedFooters) }.count
+            }
         }
         items = items.indices.filter { !interfaceRun.contains($0) }.map { items[$0] }
 
@@ -173,7 +187,11 @@ public enum ScreenTextPipeline {
         chosen.sort(by: readingOrder)
         // A labeled message's lines become one line after its speaker; name lines become the label.
         var out: [String] = []
+        // With `speakerRuns` the label is said once per run of one speaker's groups: a later group of
+        // the same speaker goes on its own line without it. Unlabeled lines between groups (a time,
+        // "Delivered") don't end the run.
         var lastBlock: Int?
+        var lastSpeaker: String?
         var labeled = 0
         for item in chosen {
             guard let side = item.side else { out.append(item.text); lastBlock = nil; continue }
@@ -183,8 +201,9 @@ public enum ScreenTextPipeline {
             if lastBlock == side.block, !out.isEmpty {
                 out[out.count - 1] += " " + item.text
             } else {
-                out.append(speaker + ": " + item.text)
+                out.append(speakerRuns && lastSpeaker == speaker ? item.text : speaker + ": " + item.text)
                 lastBlock = side.block
+                lastSpeaker = speaker
             }
         }
         guard !out.isEmpty else { return nil }
@@ -192,6 +211,8 @@ public enum ScreenTextPipeline {
         var result = ScreenPipelineResult(text: text, signature: signature(of: nearestFirst.map(\.text)))
         result.previewsDropped = previewsDropped
         result.interfaceDropped = interfaceRun.count
+        result.footerZone = footerZone
+        result.learnedFootersDropped = learnedDropped
         result.previewsKept = chosen.filter { !replyPreviewBodies($0.text).isEmpty }.count
         result.lineCount = out.count
         result.sideLabeled = labeled

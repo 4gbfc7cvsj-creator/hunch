@@ -10,7 +10,8 @@ import HunchCore
         let sugg = titles("sugg")
         #expect(sugg.prefix(5).allSatisfy { $0.hasPrefix("Sugg") })
         #expect(sugg.prefix(5).contains("Suggestions"))
-        #expect(titles("length").first == "Suggestion length")
+        // Both length rows lead (Dynamic length ties and is shorter).
+        #expect(Set(titles("length").prefix(2)) == ["Suggestion length", "Dynamic length"])
     }
 
     @Test func keywordsFindSettings() {

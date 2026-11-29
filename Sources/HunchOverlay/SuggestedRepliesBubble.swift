@@ -72,6 +72,10 @@ public final class SuggestedRepliesBubble {
 
     public var isVisible: Bool { panel.isVisible }
 
+    /// How many of the replies given to `show` are on screen: inline, the ones that don't fit on the
+    /// caret's line are left out, and the caller's Tab and clicks must skip them.
+    public var shownCount: Int { rows.isEmpty ? chips.count : rows.count }
+
     /// How the replies shown are arranged, for the arrow keys: some sit on lines above or below each
     /// other (`stacked`), some next to each other on one line (`sideBySide`).
     public var arrangement: (stacked: Bool, sideBySide: Bool) {
@@ -310,9 +314,12 @@ public final class SuggestedRepliesBubble {
         let widths = chips.map { chip in
             min(chip.naturalWidth, chip.highlighted ? Self.maxWidth : Self.chipCollapsedWidth)
         }
+        let collapsed = chips.map { min($0.naturalWidth, Self.chipCollapsedWidth) }
         let height = chips.first?.naturalHeight ?? 24
         let frames = Self.chipFrames(widths: widths, height: height, caret: caret, field: geometry.fieldFrame,
-                                     layout: layout, visible: visible)
+                                     layout: layout, visible: visible, collapsed: collapsed)
+        // Inline replies that don't fit on the line are left out (`inlineLine`).
+        while chips.count > frames.count { chips.removeLast().removeFromSuperview() }
         guard let union = frames.dropFirst().reduce(frames.first, { $0?.union($1) }) else { return }
         panel.setFrame(union, display: false)
         chipsView.frame = CGRect(origin: .zero, size: union.size)
@@ -327,9 +334,13 @@ public final class SuggestedRepliesBubble {
     /// Where each chip goes (screen coordinates) — the pure layout behind the two chip layouts.
     /// Row above the box: lines start at the box's left edge (the caret's when the box is unknown or
     /// a tall document), sit just above it, or just below when there's no room above. Inline: the
-    /// first line starts right of the caret, centered on it; further lines go below, at the caret's x.
+    /// chips start right of the caret, centered on it, all on that one line (`inlineLine`): a reply
+    /// that doesn't fit is cut with "…" or left out, so fewer frames than widths may come back.
+    /// `collapsed`: the widths with nothing highlighted (inline only; defaults to `widths`), which decide
+    /// which replies are shown, so a highlighted chip growing never pushes another one out.
     public nonisolated static func chipFrames(widths: [CGFloat], height: CGFloat, caret: CGRect, field: CGRect?,
-                                              layout: SuggestedRepliesLayout, visible: CGRect) -> [CGRect] {
+                                              layout: SuggestedRepliesLayout, visible: CGRect,
+                                              collapsed: [CGFloat]? = nil) -> [CGRect] {
         guard !widths.isEmpty else { return [] }
         let box = field.flatMap { f -> CGRect? in
             f.height <= messageBoxMaxHeight && f.minX <= caret.midX && caret.midX <= f.maxX ? f : nil
@@ -339,13 +350,11 @@ public final class SuggestedRepliesBubble {
         case .inlineAtCaret:
             let rightLimit = min(box.map { $0.maxX - 6 } ?? caret.minX + maxWidth + 100, visible.maxX - 4)
             let start = caret.maxX + 4
-            let lineStart = caret.minX
-            let maxX = max(rightLimit, lineStart + 120)
-            let placed = flow(widths: widths, firstStart: start, lineStart: lineStart, maxX: maxX, spacing: chipSpacing)
+            let maxX = max(rightLimit, caret.minX + 120)
+            let placed = inlineLine(widths: widths, collapsed: collapsed ?? widths, start: start, maxX: maxX,
+                                    spacing: chipSpacing)
             let top = caret.midY + height / 2
-            return placed.map { p in
-                CGRect(x: p.x, y: top - height - CGFloat(p.line) * step, width: p.width, height: height)
-            }
+            return placed.map { p in CGRect(x: p.x, y: top - height, width: p.width, height: height) }
         case .rowAboveField, .verticalStack:
             let anchor = box ?? caret
             let start = max(visible.minX + 4, box?.minX ?? caret.minX - 6)
@@ -360,6 +369,51 @@ public final class SuggestedRepliesBubble {
                 CGRect(x: p.x, y: bottom + CGFloat(lines - 1 - p.line) * step, width: p.width, height: height)
             }
         }
+    }
+
+    /// Narrowest a cut-off inline chip may get: room for a word or two and the "…". Less room than
+    /// this left on the line, and the reply is not shown.
+    nonisolated static let inlineMinChipWidth: CGFloat = 64
+
+    /// Inline chips on one line from `start` to `maxX`, never wrapping (the user, 2026-11-27: a third
+    /// reply stacked under the other two inside the box). Which chips show is decided on `collapsed`
+    /// (nothing highlighted): each in full while it fits, then one cut to the room left if that is at
+    /// least `inlineMinChipWidth`; the rest are left out. The first always shows, cut to the line.
+    /// With `widths` (a highlighted chip asks for more), the same chips show and the highlighted one
+    /// grows only into the room left at the line's end.
+    public nonisolated static func inlineLine(widths: [CGFloat], collapsed: [CGFloat], start: CGFloat, maxX: CGFloat,
+                                              spacing: CGFloat) -> [(x: CGFloat, width: CGFloat)] {
+        var shown: [CGFloat] = []
+        var x = start
+        for w in collapsed {
+            let room = maxX - x
+            if shown.isEmpty {
+                shown.append(max(40, min(w, room)))
+            } else if w <= room {
+                shown.append(w)
+            } else if room >= inlineMinChipWidth {
+                shown.append(room)
+                break
+            } else {
+                break
+            }
+            x += shown[shown.count - 1] + spacing
+            if x >= maxX { break }
+        }
+        // A highlighted chip wider than collapsed: grow it into the slack at the end of the line.
+        var slack = max(0, maxX - (start + shown.reduce(0, +) + spacing * CGFloat(max(0, shown.count - 1))))
+        for i in shown.indices where i < widths.count && widths[i] > shown[i] && shown[i] == collapsed[i] {
+            let grow = min(widths[i] - shown[i], slack)
+            shown[i] += grow
+            slack -= grow
+        }
+        var out: [(x: CGFloat, width: CGFloat)] = []
+        x = start
+        for w in shown {
+            out.append((x, w))
+            x += w + spacing
+        }
+        return out
     }
 
     /// Lays widths out left to right, wrapping to a new line at `lineStart` when one doesn't fit

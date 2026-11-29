@@ -115,11 +115,21 @@ struct ConfidenceOverrides {
     /// Outer nil = no override; inner nil = off.
     var firstFloor: Float??
     var midWordFloor: Float??
+    /// Long when confident: `--confident-words 7 [--confident-mean -0.5]`.
+    var confidentWords: Int?
+    var confidentMean: Float?
+    /// Dynamic length: `--dynamic mean|word:<threshold>[:<ceiling>[:<budget ms>]]`.
+    var dynamic: DynamicLength?
+    /// `--sentence-stop off`: sentence ends don't end a suggestion (dynamic length's fill-time upper bound).
+    var sentenceStop: Bool?
+    /// Dynamic length v2: `--dynamic-start 4|7` (start length; sentence ends then don't stop).
+    var dynamicStart: Int?
 
     static let options: Set<String> = ["--trim", "--trim-drop", "--trim-window", "--floor", "--hold-end", "--hold-tail",
-                                       "--fanout", "--scoring", "--first-floor", "--midword-floor"]
+                                       "--fanout", "--scoring", "--first-floor", "--midword-floor",
+                                       "--confident-words", "--confident-mean", "--dynamic", "--sentence-stop", "--dynamic-start"]
     static let usage = "[--trim on|off] [--trim-drop -3] [--trim-window 1] [--floor -2.5] [--hold-end on|off] [--hold-tail -1.4] "
-        + "[--fanout 1] [--scoring sum|mean] [--first-floor -1.0|off] [--midword-floor -8|off]"
+        + "[--fanout 1] [--scoring sum|mean] [--first-floor -1.0|off] [--midword-floor -8|off] [--confident-words 7] [--confident-mean -0.5] [--dynamic mean:-0.5[:15[:600[:40]]]] (rule:threshold:words:budget ms:room chars|field|field2) [--sentence-stop on|off] [--dynamic-start 4]"
 
     init(_ parsed: ParsedArgs) throws {
         if let value = parsed.value("--trim") {
@@ -147,6 +157,34 @@ struct ConfidenceOverrides {
         }
         firstFloor = try parsed.value("--first-floor").map { $0 == "off" ? nil : try Self.number($0, "--first-floor") }
         midWordFloor = try parsed.value("--midword-floor").map { $0 == "off" ? nil : try Self.number($0, "--midword-floor") }
+        confidentWords = try parsed.value("--confident-words").map { value in
+            guard let n = Int(value), n >= 1 else { throw EvalError("--confident-words takes a whole number ≥ 1") }
+            return n
+        }
+        confidentMean = try parsed.value("--confident-mean").map { try Self.number($0, "--confident-mean") }
+        dynamicStart = try parsed.value("--dynamic-start").map { value in
+            guard let n = Int(value), n >= 1 else { throw EvalError("--dynamic-start takes a whole number ≥ 1") }
+            return n
+        }
+        sentenceStop = try parsed.value("--sentence-stop").map { value in
+            guard value == "on" || value == "off" else { throw EvalError("--sentence-stop takes on|off") }
+            return value == "on"
+        }
+        dynamic = try parsed.value("--dynamic").map { value in
+            let parts = value.split(separator: ":", omittingEmptySubsequences: false).map(String.init)
+            guard parts.count >= 2, let rule = DynamicLength.Rule(rawValue: parts[0]), let threshold = Float(parts[1]) else {
+                throw EvalError("--dynamic takes mean|word:<threshold>[:<ceiling words>[:<budget ms>[:<room chars>]]]")
+            }
+            var d = DynamicLength(rule: rule, threshold: threshold)
+            if parts.count > 2 { guard let c = Int(parts[2]), c >= 1 else { throw EvalError("--dynamic ceiling") }; d.ceiling = c }
+            if parts.count > 3, !parts[3].isEmpty { guard let b = Int(parts[3]), b >= 0 else { throw EvalError("--dynamic budget") }; d.budgetMs = b }
+            if parts.count > 4 {
+                if parts[4] == "field" { d.ceilingChars = fieldRoomSentinel }
+                else if parts[4] == "field2" { d.ceilingChars = fieldRoomTwoLinesSentinel }
+                else { guard let r = Int(parts[4]), r >= 1 else { throw EvalError("--dynamic room") }; d.ceilingChars = r }
+            }
+            return d
+        }
     }
 
     init() {}
@@ -167,6 +205,25 @@ struct ConfidenceOverrides {
         if let scoring { decode.scoring = scoring }
         if let firstFloor { decode.wordStartMinFirstLogProb = firstFloor }
         if let midWordFloor { decode.midWordMinMeanLogProb = midWordFloor }
+        if let confidentWords {
+            decode.confidentMaxWords = confidentWords
+            // Room for the longer text, as a preset of that length gets.
+            let preset = LengthPreset.allCases.first { $0.maxWords >= confidentWords } ?? .ultra
+            decode.maxTokens = max(decode.maxTokens, preset.maxTokens)
+        }
+        if let confidentMean { decode.confidentMeanLogProb = confidentMean }
+        if let dynamic {
+            decode.dynamicLength = dynamic
+            if let dynamicStart {
+                decode.dynamicLength?.startWords = dynamicStart
+                decode.stopAtSentenceEnd = false
+            }
+            decode.minWords = 1
+            decode.holdEndBelowMinWords = false
+            // About 3 tokens per word for CJK-heavy text, as the presets allow.
+            decode.maxTokens = max(decode.maxTokens, dynamic.ceiling <= 15 ? LengthPreset.ultra.maxTokens : dynamic.ceiling * 3 + 3)
+        }
+        if let sentenceStop { decode.stopAtSentenceEnd = sentenceStop }
     }
 }
 

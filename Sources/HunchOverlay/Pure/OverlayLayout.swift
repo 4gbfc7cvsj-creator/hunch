@@ -99,6 +99,25 @@ public enum OverlayLayout {
         return min(screen, max(0, field.maxX - x))
     }
 
+    /// The system font's average character width per point of caret height (measured 2026-11-28 for
+    /// dynamic length's room; the eval's live caret rooms use the same figure). The fallback when the
+    /// ghost's own font can't be measured.
+    public static let averageCharacterWidthPerCaretHeight: CGFloat = 0.37
+
+    /// Dynamic length's room: how many characters fit on the caret line between an inline ghost's start
+    /// and the edge it stops at (the field's right edge, else the screen's), at least 1 so one word is
+    /// always written (it shows once the line wraps). `characterWidth`: the average character width of
+    /// the font the ghost is drawn in (`GhostPresenting.averageCharacterWidth`); nil = 0.37 × caret
+    /// height. nil when there's nothing to measure by.
+    public static func roomCharacters(caretRect: CGRect, fieldFrame: CGRect?, visibleFrame: CGRect,
+                                      characterWidth: CGFloat? = nil) -> Int? {
+        let perCharacter = characterWidth.flatMap { $0 > 0 ? $0 : nil } ?? caretRect.height * averageCharacterWidthPerCaretHeight
+        guard perCharacter > 0 else { return nil }
+        let width = availableWidth(fromX: inlineX(caretRect: caretRect), visibleFrame: visibleFrame,
+                                   fieldFrame: fieldFrame, caretRect: caretRect)
+        return max(1, Int(width / perCharacter))
+    }
+
     /// The part of `text` that fits `maxWidth`, ending at a word break when one fits: the words
     /// that don't fit are the ones the host would wrap onto the next line, where they show once the
     /// typing gets there. Text with no break in the part that fits (one long word, Chinese or

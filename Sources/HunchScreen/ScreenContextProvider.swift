@@ -39,7 +39,8 @@ public actor ScreenContextProvider: ScreenContextProviding {
                         maxCharacters: Int, fieldBefore: String, fieldAfter: String,
                         chatSides: Bool = false, bubbleApp: Bool = false,
                         sentMessages: [String] = [], senderNames: Bool = true,
-                        listChat: Bool = false, myAvatars: [MyAvatar] = []) async -> ScreenExcerpt? {
+                        listChat: Bool = false, myAvatars: [MyAvatar] = [],
+                        learnedFooters: [LearnedFooters.Unit] = []) async -> ScreenExcerpt? {
         let field = pass.field
         guard pass.isValid(for: field), field.pid == app.pid, maxCharacters > 0 else { return nil }
         guard CGPreflightScreenCaptureAccess(), !IsSecureEventInputEnabled() else { return nil }
@@ -84,12 +85,15 @@ public actor ScreenContextProvider: ScreenContextProviding {
                fieldBefore: fieldBefore, fieldAfter: fieldAfter, maxCharacters: maxCharacters,
                chatSides: chatSides, bubbleApp: bubbleApp, sentMessages: sentMessages, senderNames: senderNames,
                listChat: listChat, myAvatars: myAvatars,
-               avatarAt: avatars.map { source in { source.print(in: $0, minSide: $1, maxSide: $2) } }) {
+               avatarAt: avatars.map { source in { source.print(in: $0, minSide: $1, maxSide: $2) } },
+               learnedFooters: learnedFooters) {
             result = ScreenExcerpt(text: out.text, capturedAt: .now, signature: out.signature)
             result?.interfaceDropped = out.interfaceDropped
             result?.sentConfirmed = out.sentConfirmed
             result?.sentVetoed = out.sentVetoed
             result?.learnedAvatars = out.learnedAvatars
+            result?.footerZone = out.footerZone
+            result?.learnedFootersDropped = out.learnedFootersDropped
             if listChat, let avatarNotes, PromptDebugLog.isEnabled {
                 PromptDebugLog.note("list chat avatars known=\(myAvatars.count) learned=\(out.learnedAvatars.count)\n"
                                     + (avatarNotes.lines + out.avatarNotes).joined(separator: "\n"), file: "screen.log")
@@ -102,6 +106,7 @@ public actor ScreenContextProvider: ScreenContextProviding {
                                 + "previewsDropped=\(out.previewsDropped) previewsKept=\(out.previewsKept) "
                                 + "interfaceDropped=\(out.interfaceDropped) sideLabeled=\(out.sideLabeled) "
                                 + "sentConfirmed=\(out.sentConfirmed) sentVetoed=\(out.sentVetoed) belowField=\(out.belowField)"
+                                + (learnedFooters.isEmpty ? "" : " learnedFooters=\(learnedFooters.count) footersDropped=\(out.learnedFootersDropped)")
                                 + (listChat ? " avatarMe=\(out.avatarMe) avatarThem=\(out.avatarThem) "
                                    + "avatarsKnown=\(myAvatars.count) avatarsLearned=\(out.learnedAvatars.count)" : ""),
                                 file: "perf.log")

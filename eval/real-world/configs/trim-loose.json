@@ -1,0 +1,1 @@
+{ "name": "trim-loose", "model": "$M/gemma-4-E4B-it.i1-Q5_K_M.gguf", "args": ["--trim-drop", "-2.5"], "seeds": "1,2", "replies": false }

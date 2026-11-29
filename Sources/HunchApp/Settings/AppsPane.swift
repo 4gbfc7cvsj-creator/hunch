@@ -109,7 +109,8 @@ final class AppsModel {
     /// general settings); nil for a site, which follows whichever browser it is opened in.
     func inherited(_ key: PolicyKey) -> InheritedPolicy? {
         switch key {
-        case .app(let id): InheritedPolicy(bundleID: id, settings: general(), category: categoryPatch(for: key))
+        case .app(let id): InheritedPolicy(bundleID: id, settings: general(), category: categoryPatch(for: key),
+                                           startsOff: startsOff(key))
         case .domain: nil
         case .category: InheritedPolicy(bundleID: nil, settings: general())
         }
@@ -300,6 +301,13 @@ final class AppsModel {
     /// Back to the automatic category (forgets the user's pick, including None).
     func useAutomaticCategory(for key: PolicyKey) {
         edit(key) { $0.appCategory = nil }
+    }
+
+    /// An app Hunch added under No category by itself: everything is off there until the user puts it in a
+    /// category or switches a feature on (`UncategorizedApps`).
+    func startsOff(_ key: PolicyKey) -> Bool {
+        guard case .app(let id) = key else { return false }
+        return UncategorizedApps.startsOff(id, origin: places.origin(of: key), categories: categories)
     }
 
     /// In a category only because Hunch knows the app or site (the user hasn't picked one).
@@ -874,6 +882,8 @@ private struct PatchEditor: View {
             } header: { Text("Suggestions") } footer: {
                 if suggestionsOffGenerally {
                     FooterText("Suggestions are off in \(SettingsLinks.md("General", "general.suggestions")), so only autocorrect and dictation settings are shown.")
+                } else if model.startsOff(key) {
+                    FooterText("Hunch added this app when you typed in it and doesn\u{2019}t know it, so everything is off here. Drag it into a category, or switch features on below.")
                 } else if suggestionsOff {
                     FooterText("Suggestions are off here, so the settings below don\u{2019}t apply.")
                 }
@@ -1315,15 +1325,38 @@ private struct PatchEditor: View {
         let p = model.patch(key)
         let fallback = model.inherited(.category(name: ""))
         let length = inheritedValue(base, \.length, \.length)
+        let dynamic = inheritedValue(base, \.dynamicLength, \.dynamicLength)
         let start = inheritedValue(base, \.minWordsBeforeSuggesting, \.minWordsBeforeSuggesting)
+        let custom = p.length != nil || p.dynamicLength != nil
         Toggle(isOn: Binding(
-            get: { p.length != nil },
-            set: { on in model.edit(key) { $0.length = on ? (length ?? fallback?.length ?? .medium) : nil } })) {
+            get: { custom },
+            set: { on in
+                model.edit(key) {
+                    // Custom starts from what applies here now; off goes back to Default for both.
+                    $0.length = on ? (length ?? fallback?.length ?? .medium) : nil
+                    $0.dynamicLength = on ? (dynamic ?? fallback?.dynamicLength ?? false) : nil
+                }
+            })) {
             Text("Custom suggestion length")
-            if p.length == nil { Text("Default: \(length.map(GeneralPane.lengthName) ?? "browser")") }
+            if !custom {
+                Text("Default: \(dynamic == true ? "Dynamic" : length.map(GeneralPane.lengthName) ?? "browser")")
+            }
         }
         .searchAnchor("apps.length")
-        if let chosen = p.length {
+        if custom {
+            Toggle(isOn: Binding(
+                get: { p.dynamicLength ?? false },
+                set: { on in
+                    model.edit(key) {
+                        $0.dynamicLength = on
+                        if $0.length == nil { $0.length = length ?? fallback?.length ?? .medium }
+                    }
+                })) {
+                SettingLabel("Dynamic length", info: GeneralPane.dynamicLengthInfo)
+            }
+            .searchAnchor("apps.dynamicLength")
+        }
+        if custom, p.dynamicLength != true, let chosen = p.length {
             StopSlider(title: "Suggestion length",
                        detail: "\(chosen.minWords)\u{2013}\(chosen.maxWords) words per suggestion.",
                        count: LengthPreset.allCases.count,

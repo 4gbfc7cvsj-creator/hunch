@@ -260,8 +260,12 @@ final class ModelController {
 
     private func setDynamic(_ next: (mode: PowerMode, efficiency: String?)?) {
         let before = preferredEntry()?.id
+        let wasEfficient = inEfficiencyMode
         dynamic = next
-        guard preferredEntry()?.id != before else {
+        // With kept field prompts on, entering or leaving Efficiency mode reloads even the same model,
+        // so the room they reserve is given back (or taken again).
+        let keptRoomChanges = PromptCacheSwitches.fieldCache && wasEfficient != inEfficiencyMode && engine != nil
+        guard preferredEntry()?.id != before || keptRoomChanges else {
             onChange?()
             return
         }
@@ -320,7 +324,8 @@ final class ModelController {
             return setStatus(.noUsableModel(folder: root.path))
         }
         if activeEntry?.id == entry.id, engine != nil,
-           loadedOptions == Self.loadOptions(settings.runtime, trainedContext: summary.contextLength) { return }
+           loadedOptions == Self.loadOptions(settings.runtime, trainedContext: summary.contextLength,
+                                             efficiency: inEfficiencyMode) { return }
         let gentle = swapGently
         swapGently = false
         let token = loadState.beginLoad()
@@ -336,7 +341,8 @@ final class ModelController {
             entry.url = url
         }
 
-        let options = Self.loadOptions(settings.runtime, trainedContext: summary.contextLength)
+        let options = Self.loadOptions(settings.runtime, trainedContext: summary.contextLength,
+                                       efficiency: inEfficiencyMode)
         // Dynamic Power Mode on a released model: point the reload at the new pick and load nothing
         // (it loads with the next suggestion, like any idle reload).
         if gentle, case .idle = status, engine != nil,
@@ -392,10 +398,16 @@ final class ModelController {
         loadedOptions = options
     }
 
+    /// Dynamic Power Mode is on and in Efficiency mode.
+    var inEfficiencyMode: Bool { dynamic?.mode == .efficiency }
+
     /// Runtime options for a load: at least `RuntimeOptions.defaultContextTokens` of context (older
-    /// settings files saved 2048), but never more than the model was trained on.
-    static func loadOptions(_ saved: RuntimeOptions, trainedContext: Int?) -> RuntimeOptions {
+    /// settings files saved 2048), but never more than the model was trained on. In Efficiency mode
+    /// the context keeps no room for kept field prompts: the small model there gains least from them
+    /// and the memory matters most.
+    static func loadOptions(_ saved: RuntimeOptions, trainedContext: Int?, efficiency: Bool = false) -> RuntimeOptions {
         var options = saved
+        options.keepsFieldPrompts = !(efficiency && PromptCacheSwitches.fieldCache)
         let wanted = max(saved.contextTokens, RuntimeOptions.defaultContextTokens)
         options.contextTokens = trainedContext.map { min(wanted, max($0, 512)) } ?? wanted
         return options

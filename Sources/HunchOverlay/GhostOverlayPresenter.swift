@@ -490,6 +490,7 @@ public final class GhostOverlayPresenter: GhostPresenting {
         let avail = OverlayLayout.availableWidth(fromX: x, visibleFrame: visible,
                                                  fieldFrame: presentation.geometry.fieldFrame, caretRect: caret)
         let shown = OverlayLayout.fitWholeWords(text, maxWidth: avail) { GhostView.width($0, font, kern: kern) }
+        lastFit = (text, shown)
         guard !shown.isEmpty else { hide(); return }
         let y = OverlayLayout.panelOriginY(baseline: baseline, fontDescent: -font.descender) - GhostView.padding
         if DrawDebugLog.isEnabled {
@@ -641,6 +642,17 @@ public final class GhostOverlayPresenter: GhostPresenting {
 
     private var hiddenFor: TimeInterval? {
         isShown ? nil : hiddenAt.map { Date().timeIntervalSince($0) } ?? .infinity
+    }
+
+    public private(set) var lastFit: (text: String, drawn: String)?
+
+    /// Ordinary lowercase prose with spaces and a little punctuation: what a suggestion mostly is.
+    static let widthSample = "and then we can talk about the plan for next week, if that works for you."
+
+    public func averageCharacterWidth(_ presentation: GhostPresentation) -> CGFloat? {
+        let choice = fontChoice(presentation)
+        let width = GhostView.width(Self.widthSample, choice.font, kern: choice.kern)
+        return width > 0 ? width / CGFloat(Self.widthSample.count) : nil
     }
 
     private func noteShown(_ text: String) {

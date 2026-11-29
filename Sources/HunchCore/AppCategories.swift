@@ -114,6 +114,12 @@ public struct AppCategories: Sendable, Equatable {
 
 /// Built-in categories for well-known apps and sites, used until the user picks one (or None).
 public struct AutoCategories: Sendable, Equatable {
+    /// The terminals in the built-in Terminals category.
+    public static let terminalApps = [
+        "com.apple.Terminal", "com.googlecode.iterm2", "com.mitchellh.ghostty", "dev.warp.Warp-Stable",
+        "net.kovidgoyal.kitty", "org.alacritty", "com.github.wez.wezterm", "com.cmuxterm.app",
+    ]
+
     /// Bundle ID -> category name.
     public var apps: [String: String]
     /// Host pattern (exact host or `*.suffix`) -> category name.
@@ -189,6 +195,8 @@ public struct AutoCategories: Sendable, Equatable {
             ],
             sites: ["discord.com", "web.whatsapp.com", "web.telegram.org", "messenger.com", "messages.google.com",
                     "web.wechat.com", "wx.qq.com", "app.element.io", "instagram.com"])
+        // Same IDs as `Seeds.terminals` (HunchPolicy), which a test keeps in step.
+        add(CategoryNames.terminals, apps: terminalApps, sites: [])
         return AutoCategories(apps: apps, sites: sites)
     }()
 }
@@ -198,8 +206,9 @@ public enum CategoryNames {
     public static let ai = "AI"
     public static let work = "Work"
     public static let chats = "Chats"
+    public static let terminals = "Terminals"
     public static let `private` = "Private"
-    public static let presets = [ai, work, chats, `private`]
+    public static let presets = [ai, work, chats, terminals, `private`]
 
     /// The preset this name refers to (case-insensitive), if any.
     public static func preset(_ name: String) -> String? {

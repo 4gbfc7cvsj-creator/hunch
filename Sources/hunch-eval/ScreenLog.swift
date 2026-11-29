@@ -19,6 +19,7 @@ func runScreenLogCommand(_ args: [String]) -> Int32 {
         return ExitCode.usage
     }
     let bundle = parsed.value("--bundle") ?? "com.apple.MobileSMS"
+    if parsed.flags.contains("--learn-footers") { return learnFootersReport(text: text, bundle: bundle) }
     let sides = !parsed.flags.contains("--no-sides")
     let reads = ScreenLogRead.parse(text).filter { read in
         parsed.value("--grep").map { g in read.lines.contains { $0.text.contains(g) } } ?? true
@@ -87,4 +88,43 @@ struct ScreenLogRead {
         if let c = current { reads.append(c) }
         return reads
     }
+}
+
+/// `screen-log --learn-footers`: every read in order through the pipeline with learned footers (crunch
+/// job 28), learning as the app would. screen.log keeps no window titles or app, so every read counts
+/// for one app and its chat is its day (`LearnedFooters.chatKey` without a title). No side labels, so a
+/// label change never reads as a dropped line. Prints what was
+/// learned and when, and every line dropped because of it, for a check by hand.
+func learnFootersReport(text: String, bundle: String) -> Int32 {
+    var learner = LearnedFooters.Learner()
+    var dropped: [String: Int] = [:]
+    var droppedReads = 0
+    let reads = ScreenLogRead.parse(text)
+    let iso = ISO8601DateFormatter()
+    for read in reads {
+        let units = learner.learned
+        guard let out = ScreenTextPipeline.process(
+            lines: read.lines, caret: CGPoint(x: read.caret.midX, y: read.caret.midY), field: read.field,
+            maxCharacters: 16000, chatSides: false,
+            learnedFooters: units) else { continue }
+        if out.learnedFootersDropped > 0, !units.isEmpty {
+            droppedReads += 1
+            // Lines that were in the text without the learned units and aren't now.
+            let plain = ScreenTextPipeline.process(
+                lines: read.lines, caret: CGPoint(x: read.caret.midX, y: read.caret.midY), field: read.field,
+                maxCharacters: 16000, chatSides: false)
+            let now = Set(out.text.split(separator: "\n").map(String.init))
+            for line in (plain?.text ?? "").split(separator: "\n").map(String.init) where !now.contains(line) {
+                dropped[LearnedFooters.template(line), default: 0] += 1
+            }
+        }
+        let day = iso.date(from: read.stamp) ?? Date()
+        for unit in learner.observe(zoneLines: out.footerZone, chat: LearnedFooters.chatKey(windowTitle: nil, appName: nil, day: day)) {
+            print("learned \(read.stamp) [\(unit.anchor.rawValue)] \(unit.text)")
+        }
+    }
+    print("\nreads \(reads.count), reads with a learned line dropped \(droppedReads)")
+    print("lines no longer in the screen text (template, reads):")
+    for (line, n) in dropped.sorted(by: { $0.value > $1.value }) { print("  \(n)\t\(line)") }
+    return 0
 }

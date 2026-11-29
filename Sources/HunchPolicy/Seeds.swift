@@ -12,10 +12,8 @@ public enum Seeds {
     /// Codex, Aider) or the command at a shell prompt, picked from the window title in Automatic
     /// mode (`ShellCommandMode`), and treats every other screen (output, menus) as no field.
     /// `TerminalHosts` in HunchFocus says how each one is read.
-    public static let terminals: [String] = [
-        "com.apple.Terminal", "com.googlecode.iterm2", "com.mitchellh.ghostty", "dev.warp.Warp-Stable",
-        "net.kovidgoyal.kitty", "org.alacritty", "com.github.wez.wezterm", "com.cmuxterm.app",
-    ]
+    /// They make up the built-in Terminals category (`AutoCategories.terminalApps`).
+    public static let terminals: [String] = AutoCategories.terminalApps
     /// Code editors stay off until the user switches them on. Tab is left to the editor (it
     /// indents, and Cursor Tab or Copilot own it), so Option+Tab accepts there; HunchFocus tells code
     /// buffers from the editor's chat, commit and search inputs (`IDESurfaceClassifier`).
@@ -31,6 +29,16 @@ public enum Seeds {
         "com.google.Chrome", "com.google.Chrome.beta", "com.brave.Browser", "com.microsoft.edgemac",
         "company.thebrowser.Browser", "com.vivaldi.Vivaldi", "com.operasoftware.Opera", "org.chromium.Chromium",
         "com.tinyspeck.slackmacgap", "com.hnc.Discord", "notion.id", "md.obsidian", "com.anthropic.claudefordesktop",
+    ]
+    /// Web browsers: known apps, so one Hunch adds by itself keeps the general settings (its sites under
+    /// No category follow it) instead of starting off (`UncategorizedApps`).
+    public static let browsers: [String] = [
+        "com.apple.Safari", "com.apple.SafariTechnologyPreview", "org.mozilla.firefox",
+        "org.mozilla.firefoxdeveloperedition", "org.mozilla.nightly", "com.google.Chrome",
+        "com.google.Chrome.beta", "com.google.Chrome.dev", "com.google.Chrome.canary", "com.brave.Browser",
+        "com.microsoft.edgemac", "company.thebrowser.Browser", "com.vivaldi.Vivaldi", "com.operasoftware.Opera",
+        "org.chromium.Chromium", "com.kagi.kagimacOS", "app.zen-browser.zen", "org.torproject.torbrowser",
+        "com.duckduckgo.macos.browser", "ai.perplexity.comet",
     ]
     /// Tab passes through in Mail header rows; header detection itself lives in HunchFocus.
     public static let mail: [String] = ["com.apple.mail"]

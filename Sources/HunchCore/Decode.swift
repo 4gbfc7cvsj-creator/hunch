@@ -164,6 +164,19 @@ public struct DecodeConfig: Codable, Sendable, Equatable {
     /// (E4B): tails below -1.4 were mostly rated unrealistic.
     public var holdTailMinLogProb: Float
     public static let defaultHoldTailMinLogProb: Float = -1.4
+    /// Long when confident (quality-2, 2026-11-28): past `maxWords`, a suggestion may go on up to this many
+    /// words while the mean log-prob of its tokens so far stays at or above `confidentMeanLogProb`.
+    /// nil = off (the word limit is `maxWords`).
+    public var confidentMaxWords: Int?
+    public var confidentMeanLogProb: Float = -0.5
+    /// Dynamic length (crunch job 18, off by default): the length follows the model's confidence instead
+    /// of `maxWords`. nil = off. When on, `maxWords`/`confidentMaxWords` are ignored for the word limit.
+    public var dynamicLength: DynamicLength?
+    /// The most words any suggestion can have with this config.
+    public var wordCeiling: Int {
+        if let dynamicLength { return dynamicLength.ceiling }
+        return max(maxWords, confidentMaxWords ?? maxWords)
+    }
 
     /// Tuned 2026-11-05 on 698 judged suggestions (E4B/E2B, medium length): the trim at -1.5 over
     /// one token touched 13 % of the judges' lows and 0.7 % of the well-rated ones; raising the
@@ -208,7 +221,8 @@ public struct DecodeConfig: Codable, Sendable, Equatable {
     private enum CodingKeys: String, CodingKey {
         case minWords, maxWords, maxTokens, firstTokenFanout, scoring, minMeanLogProb, wordStartMinFirstLogProb,
              midWordMinMeanLogProb, stopAtSentenceEnd, stopAtComma,
-             allowNewline, trimEnabled, trimDropLogProb, trimWindow, holdEndBelowMinWords, holdTailMinLogProb
+             allowNewline, trimEnabled, trimDropLogProb, trimWindow, holdEndBelowMinWords, holdTailMinLogProb,
+             confidentMaxWords, confidentMeanLogProb, dynamicLength
     }
 
     /// Keys added later are optional, so settings files written before them still decode.
@@ -233,6 +247,9 @@ public struct DecodeConfig: Codable, Sendable, Equatable {
         trimWindow = try c.decodeIfPresent(Int.self, forKey: .trimWindow) ?? d.trimWindow
         holdEndBelowMinWords = try c.decodeIfPresent(Bool.self, forKey: .holdEndBelowMinWords) ?? d.holdEndBelowMinWords
         holdTailMinLogProb = try c.decodeIfPresent(Float.self, forKey: .holdTailMinLogProb) ?? d.holdTailMinLogProb
+        confidentMaxWords = try c.decodeIfPresent(Int.self, forKey: .confidentMaxWords)
+        confidentMeanLogProb = try c.decodeIfPresent(Float.self, forKey: .confidentMeanLogProb) ?? d.confidentMeanLogProb
+        dynamicLength = try c.decodeIfPresent(DynamicLength.self, forKey: .dynamicLength)
     }
 }
 
@@ -242,6 +259,55 @@ public enum StopReason: String, Sendable, Codable {
     case wordBudget, sentenceEnd, comma, endOfGeneration, newline, tokenCap, lowConfidence, cancelled
     /// Cut back by the confidence trim (`DecodeConfig.trimEnabled`).
     case confidenceTrim
+    /// Dynamic length: the next word would have gone past the room on the caret line.
+    case room
+    /// Dynamic length: the running confidence fell below the threshold, so no more words were added.
+    case confidenceStop
+    /// Dynamic length: the time budget ran out.
+    case timeBudget
+}
+
+/// How a dynamic-length suggestion got its length, for the diagnostic console and the debug log.
+public struct DynamicLengthTrace: Sendable, Equatable {
+    /// One perf.log field set (debug logging only): settings, what was written, why it stopped, the cut
+    /// back. Counts and scores only, never text.
+    public var logFields: String {
+        func f(_ v: Float) -> String { String(format: "%.2f", Double(v)) }
+        var s = "dyn=start\(startWords.map(String.init) ?? "-"),T\(f(threshold)),cap\(ceiling),room\(roomCharacters.map(String.init) ?? "none")"
+            + " dynWrote=\(generatedWords) dynMean=\(f(generatedMean)) dynStop=\(stop.rawValue)"
+        if let cutBackTo {
+            s += " dynCutBack=\(cutBackTo) dynFromMean=\(f(trimmedMean ?? generatedMean)) dynKeptMean=\(keptMean.map(f) ?? "-")"
+        }
+        return s
+    }
+
+    /// The words it starts with (`DynamicLength.startWords`), the threshold and the room it ran under.
+    public var startWords: Int?
+    public var threshold: Float
+    public var ceiling: Int
+    public var roomCharacters: Int?
+    /// Words written before any cut, and why writing stopped (`room`, `confidenceStop`, `wordBudget`
+    /// for the word ceiling, `endOfGeneration`, `newline`, …).
+    public var generatedWords: Int
+    public var generatedMean: Float
+    public var stop: StopReason
+    /// Cut back because the whole wasn't confident enough: words and mean kept (nil = no cut back).
+    public var cutBackTo: Int?
+    public var keptMean: Float?
+    /// The mean the cut back started from: after the ordinary confidence trim, when that cut first.
+    public var trimmedMean: Float?
+    public init(startWords: Int?, threshold: Float, ceiling: Int, roomCharacters: Int?, generatedWords: Int,
+                generatedMean: Float, stop: StopReason, cutBackTo: Int? = nil, keptMean: Float? = nil) {
+        self.startWords = startWords
+        self.threshold = threshold
+        self.ceiling = ceiling
+        self.roomCharacters = roomCharacters
+        self.generatedWords = generatedWords
+        self.generatedMean = generatedMean
+        self.stop = stop
+        self.cutBackTo = cutBackTo
+        self.keptMean = keptMean
+    }
 }
 
 public struct Candidate: Sendable, Equatable {
@@ -255,8 +321,11 @@ public struct Candidate: Sendable, Equatable {
     /// The first visible token's log-prob (nil when unknown or nothing scored yet). Lets a streamed
     /// partial be held to the word-start confidence floor before the suggestion is finished.
     public var firstLogProb: Float?
+    /// Dynamic length only: how the length came about (diagnostics).
+    public var dynamic: DynamicLengthTrace?
     public init(text: String, tokens: [TokenID], meanLogProb: Float, totalLogProb: Float, stop: StopReason,
-                firstLogProb: Float? = nil) {
+                firstLogProb: Float? = nil, dynamic: DynamicLengthTrace? = nil) {
+        self.dynamic = dynamic
         self.firstLogProb = firstLogProb
         self.text = text
         self.tokens = tokens
@@ -269,4 +338,67 @@ public struct Candidate: Sendable, Equatable {
 public protocol CompletionSearching {
     func search(in session: any LanguageModelSession, requiredPrefix: [UInt8], config: DecodeConfig,
                 onPartial: (Candidate) -> Void) throws -> [Candidate]
+}
+
+/// Dynamic suggestion length (crunch job 18): each new word past the first is added only while the
+/// confidence rule holds, up to `ceiling` words. The rule is checked at the token that would start the
+/// next word, so the suggestion always ends at a word boundary.
+public struct DynamicLength: Codable, Sendable, Equatable {
+    public enum Rule: String, Codable, Sendable {
+        /// Mean log-prob of the suggestion's tokens so far, with the new word's first token.
+        case mean
+        /// Log-prob of the new word's first token alone (catches a sudden drop a confident start hides).
+        case word
+    }
+    public var rule: Rule
+    /// The next word is added only while the rule's value is at or above this.
+    public var threshold: Float
+    /// Hard word limit.
+    public var ceiling: Int
+    /// Room in the field, in characters from the caret (the user, 2026-11-28: the ceiling is how much fits,
+    /// not a word count). No new word starts once the suggestion has this many characters. nil = none.
+    public var ceilingChars: Int?
+    /// Past `freeWords`, no new word starts once the search has run this many milliseconds (nil = no budget).
+    public var budgetMs: Int?
+    public var freeWords: Int
+    /// v2 (the user's design, 2026-11-28): generate `startWords` (Medium 4, Long 7) first; if its mean
+    /// log-prob is at or above `threshold`, keep adding words while the running mean holds (up to the room);
+    /// else cut words off the end until the mean is at or above `threshold` (one word at least).
+    /// nil = v1 (every word past the first checked by `rule`). Sentence ends don't stop a v2 suggestion.
+    public var startWords: Int?
+
+    public init(rule: Rule = .mean, threshold: Float = -0.5, ceiling: Int = 15, ceilingChars: Int? = nil,
+                budgetMs: Int? = nil, freeWords: Int = 4) {
+        self.ceilingChars = ceilingChars
+        self.startWords = nil
+        self.rule = rule
+        self.threshold = threshold
+        self.ceiling = ceiling
+        self.budgetMs = budgetMs
+        self.freeWords = freeWords
+    }
+
+    /// The app's dynamic length (crunch job 18, the user's pick 2026-11-28, judged +2.20 words on test vs
+    /// Medium): start with 7 words, extend while the running mean log-prob stays at or above −0.9, else cut
+    /// back toward one word. At most 15 words: judges took nothing past that. The room on the caret line
+    /// (`ceilingChars`) is set per request.
+    public static let app: DynamicLength = {
+        var d = DynamicLength(rule: .mean, threshold: -0.9, ceiling: 15)
+        d.startWords = 7
+        return d
+    }()
+
+    /// The decode settings dynamic length needs on top of `decode` (as the eval's `--dynamic` with a start
+    /// length applies them): no word minimum, no held end, sentence ends don't stop it, token room for 15
+    /// words of CJK text. `roomCharacters` nil = no room limit (the word ceiling still holds).
+    public static func apply(_ dynamic: DynamicLength = .app, roomCharacters: Int?, to decode: inout DecodeConfig) {
+        var dynamic = dynamic
+        if let roomCharacters { dynamic.ceilingChars = max(1, roomCharacters) }
+        decode.dynamicLength = dynamic
+        decode.maxWords = dynamic.ceiling
+        decode.minWords = 1
+        decode.holdEndBelowMinWords = false
+        if dynamic.startWords != nil { decode.stopAtSentenceEnd = false }
+        decode.maxTokens = max(decode.maxTokens, dynamic.ceiling <= 15 ? LengthPreset.ultra.maxTokens : dynamic.ceiling * 3 + 3)
+    }
 }

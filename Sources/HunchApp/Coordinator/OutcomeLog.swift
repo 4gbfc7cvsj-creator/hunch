@@ -5,14 +5,19 @@ import HunchText
 
 /// Live acceptance log, on with "Save typing samples" (Settings → Privacy → Diagnostics, off by
 /// default): one JSON line per shown suggestion saying what happened to it, one per automatic fix
-/// (kept, undone, changed; sent or not), and one per field visit with the characters typed there.
-/// Lines carry the suggestion's words and the fixed words, never the field's text. Written to
+/// (kept, undone, changed; sent or not), one per quick-replies bubble (the replies shown and what
+/// became of them), and one per field visit with the characters typed there.
+/// Lines carry the suggestion's words, the fixed words and, for a suggestion, the last
+/// `beforeLimit` characters typed before it (so the judges can be checked against what you really
+/// took; skipped when they look like a secret), never the rest of the field. Written to
 /// ~/Library/Logs/Hunch/live-outcomes.jsonl on this Mac only; lines older than 90 days are
 /// dropped. `hunch-eval live` turns it into numbers per build and settings.
 @MainActor
 final class OutcomeLog {
     nonisolated static var fileURL: URL { DrawDebugLog.logDirectory.appendingPathComponent("live-outcomes.jsonl") }
     nonisolated static let keepDays: Double = 90
+    /// Characters of the field's text before the caret kept with a shown suggestion.
+    nonisolated static let beforeLimit = 300
 
     /// What a suggestion line carries besides the outcome.
     struct Info: Sendable, Equatable {
@@ -26,6 +31,8 @@ final class OutcomeLog {
         /// From the last key press to the suggestion showing.
         var sinceKeyMs: Double?
         var late: Bool
+        /// The end of the text before the caret when it showed (`beforeLimit` characters).
+        var before: String?
     }
 
     private let isEnabled: () -> Bool
@@ -74,7 +81,7 @@ final class OutcomeLog {
         let info = Info(at: Date(), app: context.app.bundleID, site: context.urlHost, surface: context.metadata.surface,
                         firstLogProb: scores.first, meanLogProb: scores.isEmpty ? nil : scores.reduce(0, +) / Float(scores.count),
                         latencyMs: Self.ms(result.timings.firstVisible ?? result.timings.total),
-                        sinceKeyMs: since, late: late)
+                        sinceKeyMs: since, late: late, before: String(context.before.suffix(Self.beforeLimit)))
         write(tracker.shown(field: context.field, before: context.before, suggestion: text, info: info, at: Date()))
     }
 
@@ -94,6 +101,21 @@ final class OutcomeLog {
         flushVisit()
         write(tracker.focusEnded(at: Date()))
         visit = nil
+    }
+
+    /// A quick-replies bubble closed: the replies it showed (the ones on screen) and how it ended
+    /// (`inserted #2`, `closed with Esc`, `replaced`, …). A reply that looks like a secret is left out.
+    func noteReplies(context: TextContext, replies: [String], result: String, tabs: Int, visible: Duration) {
+        guard isEnabled() else { return }
+        let stamp = Self.stamp(settings())
+        let surface = context.metadata.surface
+        let texts = replies.map { SecretSanitizer.containsSecret($0, surface: surface) ? "" : $0 }
+        var picked: Int?
+        if result.hasPrefix("inserted #"), let n = Int(result.dropFirst("inserted #".count)) { picked = n - 1 }
+        append([Line(kind: "replies", at: Self.iso(Date()), build: stamp.build, config: stamp.config,
+                     model: stamp.model, app: context.app.bundleID, site: context.urlHost, surface: surface,
+                     result: picked == nil ? result : "inserted", visibleMs: Self.ms(visible).rounded(),
+                     replies: texts, picked: picked, tabs: tabs)])
     }
 
     /// A finished message's automatic fixes (from the typing-sample tracker).
@@ -139,6 +161,7 @@ final class OutcomeLog {
         let stamp = Self.stamp(settings())
         append(records.map { r in
             let text = SecretSanitizer.containsSecret(r.suggestion, surface: r.info.surface) ? nil : r.suggestion
+            let before = r.info.before.flatMap { SecretSanitizer.containsSecret($0, surface: r.info.surface) ? nil : $0 }
             return Line(kind: "suggestion", at: Self.iso(r.info.at), build: stamp.build, config: stamp.config,
                         model: stamp.model, app: r.info.app, site: r.info.site, surface: r.info.surface,
                         result: r.result.rawValue, suggestion: text, chars: r.suggestion.count,
@@ -146,7 +169,7 @@ final class OutcomeLog {
                         editedAfterAccept: r.editedAfterAccept, visibleMs: (r.visibleSeconds * 1000).rounded(),
                         firstLogProb: r.info.firstLogProb, meanLogProb: r.info.meanLogProb,
                         latencyMs: r.info.latencyMs?.rounded(), sinceKeyMs: r.info.sinceKeyMs?.rounded(),
-                        late: r.info.late ? true : nil)
+                        late: r.info.late ? true : nil, before: before)
         })
     }
 
@@ -280,6 +303,7 @@ final class OutcomeLog {
         var latencyMs: Double?
         var sinceKeyMs: Double?
         var late: Bool?
+        var before: String?
         // fix
         var from: String?
         var to: String?
@@ -287,5 +311,9 @@ final class OutcomeLog {
         var sent: Bool?
         // typing
         var keys: Int?
+        // replies (`result` and `visibleMs` too)
+        var replies: [String]?
+        var picked: Int?
+        var tabs: Int?
     }
 }

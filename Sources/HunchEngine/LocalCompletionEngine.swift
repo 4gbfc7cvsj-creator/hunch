@@ -32,7 +32,11 @@ public final class LocalCompletionEngine: CompletionEngine {
     private let confidenceFloor: Float?
     /// The host's last `.ready` profile, kept across idle releases (the host has none while released).
     let lastProfile = Mutex<ModelProfile?>(nil)
+    /// The last logged prompt's screen block (prompt.log's screen-change note; debug logging only).
+    let lastScreen = Mutex<String?>(nil)
     let cache = SessionCache()
+    /// Each field's last screen-block start (`PromptCacheSwitches.screenLineWindow`).
+    let screenStarts = ScreenStartMemory()
     private let results: ResultCache
     private let draftTokenLimit: Int
     /// Draft-and-verify is on by default (see `draftTokenLimit`); 0 turns it off.
@@ -65,6 +69,33 @@ public final class LocalCompletionEngine: CompletionEngine {
             if let last = out.last, last.label == label { out[out.count - 1].tokens += tokens } else { out.append((label, tokens)) }
         }
         return out
+    }
+
+    /// A field's key for kept prompts: its process and element, not its focus generation (coming
+    /// back to a field is a new generation).
+    static func fieldKey(_ field: FieldID) -> Int {
+        var h = Hasher()
+        h.combine(field.pid)
+        h.combine(field.elementHash)
+        return h.finalize()
+    }
+
+    /// The first line of `content` the framed screen block starts at: the earliest line whose text from
+    /// there to the end is in the block (the window keeps a tail of whole lines). Nil when none is.
+    static func screenStartLine(content: String, framed: String?) -> String? {
+        guard let framed else { return nil }
+        let lines = content.split(separator: "\n", omittingEmptySubsequences: false)
+        for i in lines.indices {
+            let tail = lines[i...].joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+            if !tail.isEmpty, framed.contains(tail) { return String(lines[i]) }
+        }
+        return nil
+    }
+
+    /// The screen block's text as framed (its segments joined), nil when the prompt has none.
+    static func screenText(_ segments: [PromptSegment]) -> String? {
+        let parts = segments.filter { $0.label?.hasPrefix("screen") == true }.map(\.text)
+        return parts.isEmpty ? nil : parts.joined()
     }
 
     static func milliseconds(_ d: Duration) -> Double {
@@ -161,7 +192,25 @@ public final class LocalCompletionEngine: CompletionEngine {
         let framer = registry.framer(for: profile, override: framerOverride)
         // The diagnostic console records only while its window is open (one atomic read otherwise).
         let capture: PromptCapture? = !prewarmOnly && DiagnosticRecorder.shared.isEnabled ? PromptCapture() : nil
-        let input = request.input
+        let screenWindow = PromptCacheSwitches.screenLineWindow
+        let fieldKey = Self.fieldKey(request.context.field)
+        let screenStarts = self.screenStarts
+        let input: PromptInput = {
+            let sticky = PromptCacheSwitches.screenStickyLines && !prewarmOnly
+            guard screenWindow || sticky, let screen = request.input.screenContext else { return request.input }
+            var i = request.input
+            if sticky {
+                let lines = screen.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
+                let kept = ScreenStickyLines.apply(previous: screenStarts.lines(for: fieldKey), new: lines)
+                screenStarts.setLines(kept, for: fieldKey)
+                i.screenContext = kept.joined(separator: "\n")
+            }
+            if screenWindow {
+                i.screenLineWindow = true
+                i.screenStartHint = screenStarts.start(for: fieldKey)
+            }
+            return i
+        }()
         let decode = request.decode
         let budget = promptTokenBudget
         let cache = self.cache
@@ -221,6 +270,14 @@ public final class LocalCompletionEngine: CompletionEngine {
             let tokens = try session.tokenize(framed.segments, addBOS: profile.addsBOS)
             let framing = clock.now - framingStart
 
+            // Recent fields' prompts (off by default): another field's kept prompt may come back, or
+            // the outgoing one is kept, before the sync below. Sequence 0 may change, so re-read it.
+            var kept: KeptPromptChange = .none
+            if let keeper = session as? any PromptKeepingSession, keeper.keptPromptSlots > 0 {
+                kept = keeper.selectKeptPrompt(for: tokens, key: Self.fieldKey(request.context.field))
+                if case .swapped = kept { cache.tokens = session.retainedPromptTokens }
+            }
+
             // KV sync against what this session last held.
             let plan = planner.plan(cached: cache.tokens, next: tokens, capability: session.reuseCapability)
             // From here on, any error (a cancelled sync is the common case) must leave the record
@@ -247,12 +304,21 @@ public final class LocalCompletionEngine: CompletionEngine {
                 }
                 let promptSync = clock.now - syncStart
                 cache.set(prompt: tokens)
+                if screenWindow, !prewarmOnly, let content = input.screenContext {
+                    screenStarts.set(Self.screenStartLine(content: content, framed: Self.screenText(framed.segments)),
+                                     for: fieldKey)
+                }
                 if PromptDebugLog.isEnabled {
                     PromptDebugLog.note(PromptDebugLog.line(
                         promptTokens: tokens.count, budget: budget, decoded: report.decodedTokens,
                         reused: report.reusedTokens, syncMilliseconds: Self.milliseconds(promptSync),
                         framingMilliseconds: Self.milliseconds(framing), prewarm: prewarmOnly,
-                        blocks: Self.blockTokens(framed.segments, counter: counter)))
+                        blocks: Self.blockTokens(framed.segments, counter: counter))
+                        + " ;; " + PromptDebugLog.planNote(plan) + PromptDebugLog.keptNote(kept)
+                        + " " + PromptDebugLog.screenChange(old: self.lastScreen.withLock { $0 },
+                                                            new: Self.screenText(framed.segments)))
+                    let screenNow = Self.screenText(framed.segments)
+                    self.lastScreen.withLock { $0 = screenNow }
                 }
 
                 capture?.set(prompt: DiagnosticCapture.prompt(framed, promptTokens: tokens.count, budget: budget,
@@ -422,7 +488,7 @@ public final class LocalCompletionEngine: CompletionEngine {
         }
         return CompletionResult(id: request.id, outcome: outcome, alternatives: alternatives, path: found.path,
                                 timings: timings, wordScores: wordScores,
-                                rawText: candidates.first?.text ?? "")
+                                rawText: candidates.first?.text ?? "", dynamic: found.scored.first?.candidate.dynamic)
     }
 }
 
@@ -436,7 +502,7 @@ extension LocalCompletionEngine {
     static func postContext(_ input: PromptInput, decode: DecodeConfig, requiredPrefix: String) -> PostContext {
         PostContext(before: input.before, after: input.after, requiredPrefix: requiredPrefix,
                     allowNewlines: input.allowNewlines && decode.allowNewline,
-                    maxWords: decode.maxWords, styleExamples: input.styleExamples,
+                    maxWords: decode.wordCeiling, styleExamples: input.styleExamples,
                     allowedScripts: input.allowedScripts,
                     preferredHanScript: input.preferredHanScript,
                     quoteStyle: input.quoteStyle, allowsURLs: PostContext.allowsURLs(on: input.surface),
@@ -525,9 +591,30 @@ struct Searched: Sendable {
 
 extension LlamaSession: SpeculativeSession {}
 extension LlamaSession: PromptParkingSession {}
+extension LlamaSession: PromptKeepingSession {}
 
 /// What the executor's session held after the last request. Touched only inside `withSession`
 /// jobs, which the generation executor runs one at a time on its own thread.
+/// Each field's screen-block start line for the line-anchored screen window, bounded.
+/// Also each field's last screen lines for sticky screen lines.
+final class ScreenStartMemory: Sendable {
+    private struct Entry { var start: String?; var lines: [String] = [] }
+    private let entries = Mutex<[Int: Entry]>([:])
+    static let capacity = 64
+    func start(for key: Int) -> String? { entries.withLock { $0[key]?.start } }
+    func lines(for key: Int) -> [String] { entries.withLock { $0[key]?.lines ?? [] } }
+    func set(_ line: String?, for key: Int) { update(key) { $0.start = line } }
+    func setLines(_ lines: [String], for key: Int) { update(key) { $0.lines = lines } }
+    private func update(_ key: Int, _ change: (inout Entry) -> Void) {
+        entries.withLock {
+            if $0.count >= Self.capacity, $0[key] == nil { $0.removeAll() }
+            var e = $0[key] ?? Entry()
+            change(&e)
+            $0[key] = e
+        }
+    }
+}
+
 final class SessionCache: @unchecked Sendable {
     private weak var session: AnyObject?
     private var hadSession = false

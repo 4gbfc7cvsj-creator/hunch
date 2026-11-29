@@ -108,6 +108,11 @@ public struct PromptInput: Sendable, Equatable {
     /// Most tokens of `screenContext` a framer puts in the prompt (the lines nearest the field are
     /// kept); nil = only the overall prompt budget limits it.
     public var screenTokenLimit: Int?
+    /// Screen text cut at whole lines and anchored at `screenStartHint` (crunch job 26, on by default:
+    /// `ScreenWindowSwitch`), so the block's start only moves when the text from there no longer fits.
+    public var screenLineWindow = false
+    /// The screen block's first line in this field's previous prompt (set by the engine).
+    public var screenStartHint: String?
     /// Opt-in clipboard context (M3): recently copied plain text, bounded and sanitized by the app.
     /// Background only; never stored.
     public var clipboard: String?
@@ -230,6 +235,11 @@ public struct ScreenExcerpt: Sendable, Equatable {
     /// List chats (Discord): the writer's avatar, learned on this read from a group holding a message
     /// they sent, to be remembered for later reads.
     public var learnedAvatars: [MyAvatar] = []
+    /// Lines in the field's zone on this read (learned footers, crunch job 28): candidates to count,
+    /// kept in memory only.
+    public var footerZone: [String] = []
+    /// Lines dropped on this read because they match a learned footer.
+    public var learnedFootersDropped = 0
     public init(text: String, capturedAt: ContinuousClock.Instant, signature: UInt64) {
         self.text = text
         self.capturedAt = capturedAt

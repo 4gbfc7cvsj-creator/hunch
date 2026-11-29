@@ -116,6 +116,7 @@ private func patch(_ f: (inout AppPolicyPatch) -> Void) -> AppPolicyPatch { var 
         #expect(!site.smartQuotesEnabled && site.excludeSearchFields)
     }
 
+    /// Terminals start at Never (the Terminals category); an app's own mode still wins.
     @Test func shellCommandModeIsAutomaticUnlessChosen() throws {
         let r = DefaultPolicyResolver(completionsEnabledByDefault: true, userPatches: {
             [.app(bundleID: "com.googlecode.iterm2"): patch { $0.shellCommandsEnabled = true },
@@ -123,7 +124,8 @@ private func patch(_ f: (inout AppPolicyPatch) -> Void) -> AppPolicyPatch { var 
              .app(bundleID: "com.cmuxterm.app"): patch { $0.shellCommandsEnabled = true; $0.shellCommandMode = .automatic }]
         })
         func mode(_ id: String) -> ShellCommandMode { r.resolve(bundleID: id, urlHost: nil).policy.shellCommandMode }
-        #expect(mode("com.apple.Terminal") == .automatic)
+        #expect(mode("com.apple.Terminal") == .never)
+        #expect(mode("com.example.notaterminal") == .automatic)
         // The older On/Off switch keeps its meaning; the new mode wins when both are saved.
         #expect(mode("com.googlecode.iterm2") == .always)
         #expect(mode("com.mitchellh.ghostty") == .never)
@@ -450,5 +452,32 @@ import Synchronization
         try JSONPolicyStore(fileURL: url).setPatch(patch { $0.enabled = false }, for: .app(bundleID: "a.b"))
         #expect(JSONPolicyStore(fileURL: url).userPatches.count == 1)
         #expect(backups(in: dir).isEmpty)
+    }
+}
+
+@Suite struct DynamicLengthPolicyTests {
+    private func patch(_ f: (inout AppPolicyPatch) -> Void) -> AppPolicyPatch { var p = AppPolicyPatch(); f(&p); return p }
+
+    @Test func layersSetIt() {
+        let user: [PolicyKey: AppPolicyPatch] = [
+            .app(bundleID: "a.dyn"): patch { $0.length = .medium; $0.dynamicLength = true },
+            .app(bundleID: "a.fixed"): patch { $0.length = .long; $0.dynamicLength = false },
+            // A custom length from before dynamic length existed: a fixed length here.
+            .app(bundleID: "a.old"): patch { $0.length = .short },
+        ]
+        let r = DefaultPolicyResolver(completionsEnabledByDefault: true, userPatches: { user })
+        #expect(r.resolve(bundleID: "a.dyn", urlHost: nil).policy.dynamicLength == true)
+        #expect(r.resolve(bundleID: "a.fixed", urlHost: nil).policy.dynamicLength == false)
+        #expect(r.resolve(bundleID: "a.old", urlHost: nil).policy.dynamicLength == false)
+        #expect(r.resolve(bundleID: "a.none", urlHost: nil).policy.dynamicLength == nil)
+    }
+
+    @Test func inheritedShowsGeneralUnlessSetBelow() {
+        var s = HunchSettings()
+        #expect(!InheritedPolicy(bundleID: "a.b", settings: s).dynamicLength)
+        s.dynamicLength = true
+        #expect(InheritedPolicy(bundleID: "a.b", settings: s).dynamicLength)
+        let category = patch { $0.length = .long; $0.dynamicLength = false }
+        #expect(!InheritedPolicy(bundleID: "a.b", settings: s, category: category).dynamicLength)
     }
 }

@@ -114,7 +114,7 @@ private func resolver(_ user: [PolicyKey: AppPolicyPatch],
 
 @Test func allNamesListsPresetsThenOwn() {
     let user: [PolicyKey: AppPolicyPatch] = [.category(name: "zeta"): AppPolicyPatch(), .category(name: "work"): AppPolicyPatch()]
-    #expect(CategoryPresets.allNames(user, used: ["AI Image", "chats"]) == ["AI", "Work", "Chats", "Private", "AI Image", "zeta"])
+    #expect(CategoryPresets.allNames(user, used: ["AI Image", "chats"]) == ["AI", "Work", "Chats", "Terminals", "Private", "AI Image", "zeta"])
 }
 
 @Test func inheritedIncludesCategory() {

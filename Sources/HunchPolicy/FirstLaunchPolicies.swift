@@ -33,7 +33,6 @@ public enum FirstLaunchPolicies {
   {"key": {"app": {"bundleID": "com.anthropic.claudefordesktop"}}, "patch": {"appCategory": "AI", "length": "veryLong"}},
   {"key": {"app": {"bundleID": "com.apple.MobileSMS"}}, "patch": {"appCategory": "Chats", "writeShape": "message"}},
   {"key": {"app": {"bundleID": "com.apple.Notes"}}, "patch": {"appCategory": "Notes", "emojiSearchEnabled": false, "emoticonEmojiEnabled": false}},
-  {"key": {"app": {"bundleID": "com.apple.Terminal"}}, "patch": {"appCategory": "AI", "emojiSearchEnabled": false, "emoticonEmojiEnabled": false, "instructionsReplaceGlobal": true, "personalInfoAllowed": false}},
   {"key": {"app": {"bundleID": "com.hnc.Discord"}}, "patch": {"appCategory": "Chats", "autocorrectStrength": "balanced"}},
   {"key": {"app": {"bundleID": "com.liuliu.draw-things"}}, "patch": {"appCategory": "AI Image", "customInstructions": "Here I’m writing prompts for an image generator. I describe the picture in plain sentences: the subject and pose, the setting, the composition and camera angle, the lighting, the colors, and the art style. I keep my core idea and add concrete visual details that make it clearer, rather than strings of keywords or tags.", "instructionsReplaceGlobal": true, "personalInfoAllowed": false, "writeCustomShapeID": "FE022DD4-726E-4D8D-B0FB-93A704EB4B28"}},
   {"key": {"app": {"bundleID": "com.todesktop.230313mzl4w4u92"}}, "patch": {"appCategory": "AI", "enabled": true, "tabAcceptEnabled": true}},

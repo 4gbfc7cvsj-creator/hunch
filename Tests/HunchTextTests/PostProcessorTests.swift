@@ -425,3 +425,30 @@ private func runScreen(_ raw: String, screen: String, before: String) -> PostOut
 @Test func taskTalkCutThatStillSoundsLikeAReplyIsHidden() {
     #expect(run(" Sure, here is the continuation", before: "Write a poem about the sea.") == .suppress(.metaReply))
 }
+
+// MARK: - Speaker labels (2026-11-27, Claude desktop: "one? Me: Yes, it's a new suite.")
+
+private func runScreen(_ raw: String, before: String, screen: String) -> PostOutcome {
+    processor.process(raw, meanLogProb: nil,
+                      context: PostContext(before: before, after: "", requiredPrefix: "", allowNewlines: false,
+                                           maxWords: 12, screenText: screen))
+}
+
+@Test func completionStopsBeforeTheNextSpeaker() {
+    let screen = "Them: The suite replaces the old eval flow.\nThem: Both arms run with your settings."
+    #expect(runScreen(" one? Me: Yes, it's a new suite.", before: "Is this a new", screen: screen) == .show(" one?"))
+    #expect(runScreen(" add to it? Them: It replaces", before: "Does it", screen: screen) == .show(" add to it?"))
+}
+
+@Test func leadingSpeakerLabelIsDroppedAtALineStart() {
+    #expect(runScreen("Me: sounds good", before: "", screen: "Them: dinner at 7?") == .show("sounds good"))
+}
+
+@Test func writerTypingLabeledLinesKeepsThem() {
+    let before = "Me: hi\nThem: hello\nMe: how are"
+    #expect(runScreen(" you? Them: good", before: before, screen: "") == .show(" you? Them: good"))
+}
+
+@Test func wordsBeforeAColonAreNotSpeakers() {
+    #expect(runScreen(" Note: bring the", before: "See you at 5.", screen: "") == .show(" Note: bring the"))
+}

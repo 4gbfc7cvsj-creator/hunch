@@ -12,6 +12,47 @@ public enum DiagnosticSections {
         return DiagnosticSection.Item(label, text)
     }
 
+    /// Why a dynamic-length suggestion ended where it did, in one or two sentences (under "What came out").
+    public static func dynamicStopText(_ t: DynamicLengthTrace) -> String {
+        let words = "\(t.generatedWords) word\(t.generatedWords == 1 ? "" : "s")"
+        let why: String
+        switch t.stop {
+        case .room:
+            why = "the next word wouldn't fit before the text field's right edge"
+                + (t.roomCharacters.map { " (room for about \($0) characters on the caret line)" } ?? "")
+        case .confidenceStop:
+            why = "adding the next word would have taken the average confidence below the threshold of "
+                + "\(CutReason.percent(t.threshold)) (log \(CutReason.log(t.threshold)))"
+        case .wordBudget: why = "it reached the \(t.ceiling)-word cap"
+        default: why = t.stop.plainWords
+        }
+        var text = "Dynamic length wrote \(words) (average \(CutReason.percent(t.generatedMean)), log "
+            + "\(CutReason.log(t.generatedMean))) and stopped because \(why)."
+        if let to = t.cutBackTo {
+            text += " Then it cut the suggestion back to \(to) word\(to == 1 ? "" : "s") (see ✂)."
+        }
+        return text
+    }
+
+    /// The settings a dynamic-length suggestion ran under and what happened, as a section.
+    public static func dynamicLength(_ t: DynamicLengthTrace) -> DiagnosticSection {
+        let threshold = "\(CutReason.percent(t.threshold)) (log \(CutReason.log(t.threshold)))"
+        var items: [DiagnosticSection.Item] = [
+            .init("Starts with", t.startWords.map { "\($0) words, then adds words while the average stays at or above \(threshold)" }
+                  ?? "1 word, then adds words while the average stays at or above \(threshold)"),
+            .init("Longest", "\(t.ceiling) words"),
+            .init("Room on the caret line", t.roomCharacters.map { "about \($0) characters to the field's right edge" }
+                  ?? "not known (the caret's place is only estimated), so only the word cap applies"),
+            .init("Wrote", "\(t.generatedWords) word\(t.generatedWords == 1 ? "" : "s"), average \(CutReason.percent(t.generatedMean)) "
+                  + "(log \(CutReason.log(t.generatedMean)))"),
+            .init("Stopped because", t.stop == .wordBudget ? "it reached the \(t.ceiling)-word cap" : t.stop.plainWords),
+        ]
+        if let to = t.cutBackTo, let kept = t.keptMean {
+            items.append(.init("Cut back", "to \(to) word\(to == 1 ? "" : "s"), average \(CutReason.percent(kept)) (log \(CutReason.log(kept)))"))
+        }
+        return DiagnosticSection("Dynamic length", items)
+    }
+
     /// For an inline suggestion (or the field text around a Write for me range, with other labels).
     /// - Parameters:
     ///   - beforeTitle / afterTitle: what the field text is called ("Text before the caret").

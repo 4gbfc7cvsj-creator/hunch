@@ -1,0 +1,1 @@
+{ "name": "dl-fill2", "model": "$M/gemma-4-E4B-it.i1-Q5_K_M.gguf", "args": ["--dynamic", "mean:-99:60::field2", "--sentence-stop", "off"], "seeds": "1,2", "replies": false, "evalBinary": "/Volumes/T7/GhostType/.claude/worktrees/crunch-dynamic-length/.build-b/debug/hunch-eval" }

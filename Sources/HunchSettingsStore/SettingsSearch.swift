@@ -147,6 +147,8 @@ public enum SettingsSearch {
               keywords: ["autocomplete", "completions", "predictions", "turn off", "enable", "disable"]),
         Entry("general.midSentence", "Mid-sentence suggestion", section: "Suggestions",
               keywords: ["mid-line", "middle", "inside text"], requires: .suggestionsOn),
+        Entry("general.dynamicLength", "Dynamic length", section: "Suggestions",
+              keywords: ["words", "confidence", "automatic"], requires: .suggestionsOn),
         Entry("general.length", "Suggestion length", section: "Suggestions",
               keywords: ["words", "short", "long", "how many words"], requires: .suggestionsOn),
         Entry("general.startAfter", "Start suggesting after", section: "Suggestions",
@@ -369,7 +371,10 @@ public enum SettingsSearch {
             $0.appliesTextReplacements != nil
         },
         PlaceSetting("apps.length", "Suggestion length", keywords: ["words"]) {
-            $0.length != nil || $0.maxWordsOverride != nil
+            $0.length != nil || $0.dynamicLength != nil || $0.maxWordsOverride != nil
+        },
+        PlaceSetting("apps.dynamicLength", "Dynamic length", keywords: ["words", "confidence", "automatic"]) {
+            $0.dynamicLength != nil
         },
         PlaceSetting("apps.start", "Start suggesting after", keywords: ["suggestion start", "minimum words"]) {
             $0.minWordsBeforeSuggesting != nil

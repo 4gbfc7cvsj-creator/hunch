@@ -1,0 +1,129 @@
+// The suggestion request as the app sends it, shared by the app (`SuggestionCoordinator.makeRequest`) and
+// the eval (`hunch-eval replay`, the real-world suite and bake-offs), so the eval can't drift from what the
+// app sends. Everything that comes from live app state (the screen cache, the clipboard, the keyboard, the
+// account name, the style in use) is passed in; the rules for turning settings and the app's policy into a
+// prompt input and decode settings live here.
+//
+// Not here: what's added after the request is built, from the writer's history (learned-word bias, writing
+// samples, vocabulary notes). The eval adds its own stand-ins for those.
+import Foundation
+
+/// What the app reads from its live state for one request.
+public struct RequestEnvironment: Sendable {
+    /// The field's latest cached screen excerpt (a request never waits for OCR), nil when none.
+    public var screenContext: String?
+    /// Interface lines dropped from that excerpt (diagnostics).
+    public var screenInterfaceDropped: Int
+    /// The clipboard excerpt the app's clipboard rules allow here.
+    public var clipboard: String?
+    /// The writer's languages for the prompt (keyboard and system languages).
+    public var preferredLanguages: [String]
+    /// Scripts the writer's keyboards type; nil = no limit.
+    public var allowedScripts: Set<String>?
+    public var preferredHanScript: HanVariant?
+    /// The macOS account's full and short names ("Name: …" in About me when they differ).
+    public var fullUserName: String?
+    public var loginName: String?
+    /// The suggestion style in use for this field, if any.
+    public var style: SuggestionStyle?
+    /// Characters that fit from the caret to the right edge of the caret line (dynamic length's room),
+    /// nil when the caret's place isn't known.
+    public var roomCharacters: Int?
+
+    public init(screenContext: String? = nil, screenInterfaceDropped: Int = 0, clipboard: String? = nil,
+                preferredLanguages: [String] = [], allowedScripts: Set<String>? = nil,
+                preferredHanScript: HanVariant? = nil, fullUserName: String? = nil, loginName: String? = nil,
+                style: SuggestionStyle? = nil, roomCharacters: Int? = nil) {
+        self.roomCharacters = roomCharacters
+        self.screenContext = screenContext
+        self.screenInterfaceDropped = screenInterfaceDropped
+        self.clipboard = clipboard
+        self.preferredLanguages = preferredLanguages
+        self.allowedScripts = allowedScripts
+        self.preferredHanScript = preferredHanScript
+        self.fullUserName = fullUserName
+        self.loginName = loginName
+        self.style = style
+    }
+}
+
+public enum SuggestionRequestBuilder {
+    /// Who the writer is: "Name: …" from the account's full name (skipped when it is empty or just the
+    /// short login name), then the "About me" text. Nil when both are empty.
+    public static func aboutWriter(aboutMe: String, fullName: String?, loginName: String?) -> String? {
+        let full = (fullName ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let name = !full.isEmpty && full != loginName ? "Name: \(full)." : nil
+        let about = aboutMe.trimmingCharacters(in: .whitespacesAndNewlines)
+        let parts = [name, about.isEmpty ? nil : about].compactMap { $0 }
+        return parts.isEmpty ? nil : parts.joined(separator: " ")
+    }
+
+    /// The app's or site's instructions replace "How I write": switched on and actually present.
+    public static func replacesGlobal(_ policy: AppPolicy) -> Bool {
+        policy.instructionsReplaceGlobal
+            && !(policy.customInstructions ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    /// Whether the model's confidence sets the length here: the app's or site's own choice, else General.
+    public static func usesDynamicLength(policy: AppPolicy, settings: HunchSettings) -> Bool {
+        policy.dynamicLength ?? settings.dynamicLength
+    }
+
+    /// The completion request for `context` under `policy` and `settings` (not for shell prompts, which
+    /// the app builds on its own).
+    public static func make(id: RequestID, context: TextContext, policy: AppPolicy, settings: HunchSettings,
+                            environment env: RequestEnvironment) -> CompletionRequest {
+        // A suggestion style replaces the app's instructions and "How I write" and may set the length.
+        let style = env.style
+        var policy = policy
+        if let style {
+            policy.customInstructions = nil
+            if let length = style.length { policy.length = length }
+        }
+        let preset = policy.length ?? settings.length
+        var decode = settings.decode
+        // The older word limit only applies where no length is chosen here.
+        decode.maxWords = policy.length == nil ? (policy.maxWordsOverride ?? preset.maxWords) : preset.maxWords
+        decode.minWords = min(preset.minWords, decode.maxWords)
+        decode.maxTokens = max(decode.maxTokens, preset.maxTokens)
+        decode.holdEndBelowMinWords = preset.holdsEnd
+        decode.allowNewline = false
+        decode.wordStartMinFirstLogProb = settings.suggestionConfidence.wordStartMinFirstLogProb
+        // Dynamic length (here or in General) replaces the length, a style's included.
+        if usesDynamicLength(policy: policy, settings: settings) {
+            DynamicLength.apply(roomCharacters: env.roomCharacters, to: &decode)
+        }
+        let instructions = settings.customInstructions.trimmingCharacters(in: .whitespacesAndNewlines)
+        var input = PromptInput(
+            before: context.before, after: context.after,
+            surface: policy.omitSurfaceContext ? .unknown : context.metadata.surface,
+            // "How I write" is left out where this app's or site's own instructions replace it.
+            globalInstructions: instructions.isEmpty || replacesGlobal(policy) ? nil : instructions,
+            appInstructions: policy.customInstructions,
+            aboutWriter: settings.usePersonalInfo && policy.personalInfoAllowed
+                ? aboutWriter(aboutMe: settings.aboutMe, fullName: env.fullUserName, loginName: env.loginName) : nil,
+            preferredLanguages: env.preferredLanguages,
+            maxWords: decode.maxWords, allowNewlines: false,
+            screenContext: env.screenContext,
+            clipboard: env.clipboard,
+            // Where the user is writing: app name and site always (metadata), the window title only
+            // when opted in (it can carry chat names or email subjects).
+            appName: context.app.localizedName,
+            domain: context.urlHost,
+            windowTitle: settings.windowTitleContextEnabled ? context.windowTitle : nil,
+            allowedScripts: env.allowedScripts,
+            preferredHanScript: env.preferredHanScript,
+            // The field's label, else its placeholder: what belongs in this box. A code buffer's
+            // label is the editor's accessibility hint, not a description of the text.
+            fieldLabel: context.metadata.surface == .code ? nil : context.metadata.label ?? context.metadata.placeholder,
+            quoteStyle: policy.smartQuotesEnabled ? .matchField : .straight)
+        if let style {
+            input.globalInstructions = nil
+            input.styleInstructions = style.instructions
+        }
+        let screenRange = HunchSettings.screenContextTokenRange
+        input.screenTokenLimit = min(max(settings.screenContextTokenLimit, screenRange.lowerBound), screenRange.upperBound)
+        input.screenInterfaceDropped = env.screenInterfaceDropped
+        return CompletionRequest(id: id, context: context, input: input, decode: decode)
+    }
+}

@@ -217,6 +217,9 @@ private func fullFile(version: UInt32) -> Data {
             print("GGUF-REAL \(f): \(v) arch=\(s?.architecture ?? "-") name=\(s?.name ?? "-")")
             if f == "gemma-4-E4B-Q5_C.gguf" {
                 #expect(v == .notGGUF)
+            } else if f.lowercased().hasPrefix("mmproj") {
+                // A vision projector sits next to its model; it is read but isn't a model.
+                if case .auxiliary = v {} else { Issue.record("\(f): \(v), expected auxiliary") }
             } else {
                 #expect(v == .valid)
                 // Any model can be added here, so only check that the architecture was read.

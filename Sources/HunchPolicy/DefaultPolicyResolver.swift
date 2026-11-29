@@ -15,6 +15,8 @@ extension AppPolicy {
         if let v = p.overlay { r.overlay = v }
         if let v = p.maxWordsOverride { r.maxWordsOverride = v }
         if let v = p.length { r.length = v }
+        // A custom length from before dynamic length is a fixed length here.
+        if let v = p.dynamicLength ?? (p.length != nil ? false : nil) { r.dynamicLength = v }
         if let v = p.minWordsBeforeSuggesting { r.minWordsBeforeSuggesting = v }
         if let v = p.engineOverride { r.engineOverride = v }
         if let v = p.wakeChromiumAX { r.wakeChromiumAX = v }
@@ -53,7 +55,8 @@ extension AppPolicy {
     }
 }
 
-/// Layers base < seed < app's category < user app patch < site's category < user domain patch
+/// Layers base < seed < app's category (or the all-off layer for an app Hunch added under No
+/// category, `UncategorizedApps`) < user app patch < site's category < user domain patch
 /// < temporary override. Thread-safe.
 public final class DefaultPolicyResolver: AppPolicyResolving {
     private struct TempOverride { var enabled: Bool; var until: Date }
@@ -71,13 +74,19 @@ public final class DefaultPolicyResolver: AppPolicyResolving {
     private let userPatches: @Sendable () -> [PolicyKey: AppPolicyPatch]
     private let now: @Sendable () -> Date
     private let automaticCategories: AutoCategories
+    private let placeOrigin: (@Sendable (PolicyKey) -> PlaceOrigin)?
 
+    /// `placeOrigin`: how each app got into Settings → Apps. With it, apps Hunch adds by itself under
+    /// No category start with everything off (`UncategorizedApps`); without it (tests, eval) every app
+    /// follows the general settings.
     public init(completionsEnabledByDefault: Bool,
                 seeds: [PolicyKey: AppPolicyPatch] = Seeds.table,
                 userPatches: @escaping @Sendable () -> [PolicyKey: AppPolicyPatch] = { [:] },
                 automaticCategories: AutoCategories = .builtIn,
+                placeOrigin: (@Sendable (PolicyKey) -> PlaceOrigin)? = nil,
                 now: @escaping @Sendable () -> Date = { Date() }) {
         self.automaticCategories = automaticCategories
+        self.placeOrigin = placeOrigin
         self.state = Mutex(State(enabledByDefault: completionsEnabledByDefault))
         self.seeds = seeds
         self.userPatches = userPatches
@@ -150,6 +159,15 @@ public final class DefaultPolicyResolver: AppPolicyResolving {
             apply(patch, from: key)
             sources.append(key)
         }
+        var dormant = false
+        if let placeOrigin {
+            let origin = placeOrigin(appKey)
+            if UncategorizedApps.startsOff(bundleID, origin: origin, categories: categories, seeds: seeds) {
+                apply(UncategorizedApps.off, from: appKey)
+                if !sources.contains(appKey) { sources.append(appKey) }
+                dormant = origin == .unlisted
+            }
+        }
         if let patch = user[appKey] {
             apply(patch, from: appKey)
             if !sources.contains(appKey) { sources.append(appKey) }
@@ -168,6 +186,8 @@ public final class DefaultPolicyResolver: AppPolicyResolving {
             policy.enabled = temp.enabled
             if !sources.contains(appKey) { sources.append(appKey) }
         }
+        // Not listed yet and still all off: read the field only to list the app on the first typing.
+        policy.listsOnTyping = dormant && !policy.enabled && !policy.autocorrectEnabled
         return ResolvedPolicy(policy: policy, sources: sources, instructionsSource: instructionsSource)
     }
 

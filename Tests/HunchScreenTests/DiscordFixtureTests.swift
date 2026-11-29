@@ -68,7 +68,7 @@ private struct Shot {
         let out = ScreenTextPipeline.process(lines: lines, caret: CGPoint(x: field.minX + 10, y: field.midY), field: field,
                                              maxCharacters: 16_000, chatSides: true, sentMessages: sent,
                                              listChat: true, myAvatars: mine,
-                                             avatarAt: { source.print(in: $0, minSide: $1, maxSide: $2) })
+                                             avatarAt: { source.print(in: $0, minSide: $1, maxSide: $2) }, speakerRuns: false)
         if ProcessInfo.processInfo.environment["GT_FIXTURE_DUMP"] != nil { print("== \(sent.isEmpty ? "" : "learn ")\(out?.text ?? "(none)")\n") }
         return out
     }

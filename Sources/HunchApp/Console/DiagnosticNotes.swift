@@ -14,6 +14,18 @@ enum DiagnosticNotes {
         }
     }
 
+    /// The drawn ghost stopped at the text field's right edge before the end of the suggestion.
+    static func cutAtEdge(_ id: RequestID, drawn: String, of text: String) {
+        guard DiagnosticRecorder.shared.isEnabled else { return }
+        let all = text.split(whereSeparator: \.isWhitespace).count, fit = drawn.split(whereSeparator: \.isWhitespace).count
+        guard fit < all else { return }
+        let line = "Drawn up to the text field's right edge: \(fit) of \(all) words fit on the caret line; "
+            + "the rest shows once the line wraps."
+        DiagnosticRecorder.shared.update(requestKey: id.raw) { record in
+            record.note = [record.note, line].compactMap { $0 }.joined(separator: "\n")
+        }
+    }
+
     /// A finished result: shown, or not drawn and why.
     static func judge(_ id: RequestID, text: String?, displayed: Bool, late: Bool, shown: String?) {
         guard DiagnosticRecorder.shared.isEnabled, let text else { return }   // suppressed: the engine's record already says why

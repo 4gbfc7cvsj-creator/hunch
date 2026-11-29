@@ -10,6 +10,8 @@ public struct KnownPlace: Codable, Sendable, Equatable {
     public var addedAt: Date
     /// Added with "+" rather than automatically.
     public var manual: Bool
+    /// Listed automatically before apps Hunch adds by itself started off: keeps the general settings.
+    public var legacy: Bool?
 
     public init(key: PolicyKey, name: String? = nil, addedAt: Date, manual: Bool) {
         self.key = key
@@ -31,12 +33,17 @@ public final class KnownPlacesStore: Sendable {
     private struct State {
         var places: [PolicyKey: KnownPlace] = [:]
         var removed: Set<PolicyKey> = []
+        var migrations: Set<String> = []
     }
     private struct FileFormat: Codable {
         var schemaVersion: Int
         var places: [KnownPlace]
         var removed: [PolicyKey]
+        /// One-time updates already run on this file (older builds drop the field).
+        var migrations: [String]?
     }
+    /// Places listed automatically before apps Hunch adds started off are marked `legacy` once.
+    static let legacyMigration = "startsOff1"
 
     private static var decoder: JSONDecoder {
         let d = JSONDecoder()
@@ -59,8 +66,26 @@ public final class KnownPlacesStore: Sendable {
            file.schemaVersion <= Self.schemaVersion {
             for p in file.places { s.places[p.key] = p }
             s.removed = Set(file.removed)
+            s.migrations = Set(file.migrations ?? [])
+        }
+        // Existing users: what was listed automatically keeps the general settings, so no app goes dark
+        // on update. A new or empty list has nothing to mark.
+        var migrated = false
+        if !s.migrations.contains(Self.legacyMigration) {
+            for (k, p) in s.places where !p.manual { s.places[k]?.legacy = true }
+            s.migrations.insert(Self.legacyMigration)
+            migrated = !s.places.isEmpty
         }
         state = Mutex(s)
+        if migrated { save() }
+    }
+
+    /// How a place got into the list (`UncategorizedApps` starts automatic ones off).
+    public func origin(of key: PolicyKey) -> PlaceOrigin {
+        state.withLock { s in
+            if let p = s.places[key] { return p.manual || p.legacy == true ? .manual : .automatic }
+            return s.removed.contains(key) ? .removed : .unlisted
+        }
     }
 
     public var places: [KnownPlace] { state.withLock { Array($0.places.values) } }
@@ -130,11 +155,17 @@ public final class KnownPlacesStore: Sendable {
     }
 
     private func saveAndNotify() {
+        save()
+        DispatchQueue.main.async { NotificationCenter.default.post(name: Self.didChange, object: self) }
+    }
+
+    private func save() {
         if let url {
             let file = state.withLock { s in
                 FileFormat(schemaVersion: Self.schemaVersion,
                            places: s.places.values.sorted { String(describing: $0.key) < String(describing: $1.key) },
-                           removed: s.removed.sorted { String(describing: $0) < String(describing: $1) })
+                           removed: s.removed.sorted { String(describing: $0) < String(describing: $1) },
+                           migrations: s.migrations.sorted())
             }
             let encoder = JSONEncoder()
             encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
@@ -143,6 +174,5 @@ public final class KnownPlacesStore: Sendable {
                 try? PrivateFile.write(data, to: url)
             }
         }
-        DispatchQueue.main.async { NotificationCenter.default.post(name: Self.didChange, object: self) }
     }
 }

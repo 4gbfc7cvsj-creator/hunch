@@ -26,6 +26,8 @@ public final class LlamaSession: LanguageModelSession {
     private let nVocab: Int
     private let nBatch: Int
     private let nCtxSeq: Int
+    /// Cells in the shared cache (all sequences together, `kv_unified`).
+    public var contextCells: Int { nCtxSeq }
     private var batch: llama_batch
     private var closed = false
 
@@ -95,15 +97,29 @@ public final class LlamaSession: LanguageModelSession {
     public func resetProfile() { profile = Profile() }
 
     public let maxParallelSequences: Int
-    /// The sequence holding the parked prompt (one past the search's sequences), if the context has one.
-    private let parkedSeq: Int32?
-    /// The row after the parked prompt, if it had one when it was parked.
-    private var parkedRow: [Float]?
+    /// The sequences holding parked prompts (past the search's sequences), one per slot: slot 0 the
+    /// rewrite pass's, slot 1 (when the context has it) the writer's. Empty when the context has none.
+    private let parkedSeqs: [Int32]
+    /// Slot 0's sequence, if the context has one.
+    private var parkedSeq: Int32? { parkedSeqs.first }
+    /// The row after each parked or kept prompt, if it had one when it was set aside.
+    private var parkedRows: [Int32: [Float]] = [:]
+    /// Kept-prompt slots (`PromptCacheSwitches.fieldCache`): recent fields' prompts, between the
+    /// search's sequences and the parked ones. Empty when the context has none.
+    private let keptSeqs: [Int32]
+    /// Which field (`selectKeptPrompt(for:key:)`'s key) each kept slot and sequence 0 hold.
+    private var keptKey: [Int32: Int] = [:]
+    private var primaryKey: Int?
+    /// Last use per kept slot (a counter), for least-recently-used eviction.
+    private var keptUse: [Int32: UInt64] = [:]
+    private var useClock: UInt64 = 0
+    /// Sequences whose prompts are set aside: kept, then parked.
+    private var asideSeqs: [Int32] { keptSeqs + parkedSeqs }
     public internal(set) var reuseCapability: ReuseCapability = .none
     public var vocabulary: any VocabularyTable { table }
 
     init(ctx: OpaquePointer, vocab: OpaquePointer, table: LlamaVocabularyTable, executor: GenerationExecutor,
-         parking: Bool = false) {
+         parking: Bool = false, parkSlots: Int = 1, keptSlots: Int = 0) {
         self.ctx = ctx
         self.vocab = vocab
         self.memory = llama_get_memory(ctx)
@@ -113,9 +129,13 @@ public final class LlamaSession: LanguageModelSession {
         self.nBatch = Int(llama_n_batch(ctx))
         self.nCtxSeq = Int(llama_n_ctx_seq(ctx))
         let nSeq = Int(llama_n_seq_max(ctx))
-        let parks = parking && nSeq > 2
-        self.parkedSeq = parks ? Int32(nSeq - 1) : nil
-        self.maxParallelSequences = parks ? nSeq - 1 : nSeq
+        let slots = max(1, parkSlots)
+        let parks = parking && nSeq > 1 + slots + max(0, keptSlots)
+        self.parkedSeqs = parks ? (0..<slots).map { Int32(nSeq - slots + $0) } : []
+        let kept = parks ? max(0, keptSlots) : 0
+        let search = nSeq - (parks ? slots : 0) - kept
+        self.keptSeqs = (0..<kept).map { Int32(search + $0) }
+        self.maxParallelSequences = search
         self.batch = llama_batch_init(Int32(max(nBatch, maxParallelSequences)), 0, 1)
         let memoOff = ProcessInfo.processInfo.environment["HUNCH_LOGIT_MEMO"] == "0"
         self.memo = LogitMemo(vocabularySize: nVocab, byteBudget: memoOff ? 0 : LogitMemo.defaultByteBudget)
@@ -135,7 +155,10 @@ public final class LlamaSession: LanguageModelSession {
         checkpoints.removeAll()
         seqTokens.removeAll()
         logits.removeAll()
-        parkedRow = nil
+        parkedRows.removeAll()
+        keptKey.removeAll()
+        keptUse.removeAll()
+        primaryKey = nil
         tokenCache.removeAll()
         memo.removeAll()
     }
@@ -263,11 +286,18 @@ public final class LlamaSession: LanguageModelSession {
         guard tokens.count < nCtxSeq else { throw LlamaError.promptTooLong(tokens: tokens.count, limit: nCtxSeq) }
         if executor.isCancellationRequested { throw CancellationError() }
 
-        for seq in seqTokens.keys where seq != 0 && seq != parkedSeq { dropSequence(seq) }
-        // The parked prompt gives way when both wouldn't fit the shared cache with room for branches.
-        if let p = parkedSeq, let parked = seqTokens[p],
-           parked.count + tokens.count + min(RuntimeOptions.decodeHeadroom, nCtxSeq / 8) > nCtxSeq {
-            dropSequence(p)
+        for seq in seqTokens.keys where seq != 0 && !asideSeqs.contains(seq) { dropSequence(seq) }
+        // Prompts set aside give way when they and this one wouldn't fit the shared cache with room
+        // for branches: kept fields' first (least recently used first), then parked ones (largest first).
+        let room = nCtxSeq - tokens.count - min(RuntimeOptions.decodeHeadroom, nCtxSeq / 8)
+        func asideCount() -> Int { asideSeqs.reduce(0) { $0 + (seqTokens[$1]?.count ?? 0) } }
+        while asideCount() > room,
+              let oldest = keptSeqs.filter({ seqTokens[$0] != nil }).min(by: { (keptUse[$0] ?? 0) < (keptUse[$1] ?? 0) }) {
+            dropSequence(oldest)
+        }
+        while asideCount() > room,
+              let largest = parkedSeqs.filter({ seqTokens[$0] != nil }).max(by: { seqTokens[$0]!.count < seqTokens[$1]!.count }) {
+            dropSequence(largest)
         }
 
         var cached = seqTokens[0] ?? []
@@ -314,7 +344,7 @@ public final class LlamaSession: LanguageModelSession {
         }
         if keep == 0 {
             reused = 0
-            if let p = parkedSeq, seqTokens[p] != nil {
+            if asideSeqs.contains(where: { seqTokens[$0] != nil }) {
                 dropSequence(0)
             } else {
                 llama_memory_clear(memory, false)
@@ -652,28 +682,51 @@ public final class LlamaSession: LanguageModelSession {
         parkedSeq != nil && (reuseCapability == .trimSuffix || reuseCapability == .trimAndShift)
     }
 
-    /// Prompt tokens currently parked (empty when none).
-    public var parkedPromptTokens: [TokenID] { parkedSeq.flatMap { seqTokens[$0] } ?? [] }
+    /// Parked-prompt slots the context has (0 when it can't park).
+    public var parkSlots: Int { canParkPrompt ? parkedSeqs.count : 0 }
+
+    /// Prompt tokens currently parked in slot 0 (empty when none).
+    public var parkedPromptTokens: [TokenID] { parkedPromptTokens(slot: 0) }
+
+    /// Prompt tokens currently parked in `slot` (empty when none or no such slot).
+    public func parkedPromptTokens(slot: Int) -> [TokenID] {
+        parkedSeqs.indices.contains(slot) ? seqTokens[parkedSeqs[slot]] ?? [] : []
+    }
+
+    /// `swapParkedPrompt(slot: 0)`.
+    public func swapParkedPrompt() throws { try swapParkedPrompt(slot: 0) }
 
     /// Swaps sequence 0 with the parked prompt, so two kinds of request (suggestions and the
     /// rewrite pass) each keep their own prompt cache: a request of the other kind swaps in, syncs
     /// and works on sequence 0 as usual, and swaps back after. Branches are dropped and a live
     /// speculation is settled with nothing kept. Sequence 0's current row goes along with its
     /// prompt. Cell copies only (`kv_unified`): no decode. A no-op when `canParkPrompt` is false.
-    public func swapParkedPrompt() throws {
+    /// With several slots, each kind of request swaps its own slot in and back out again, so the
+    /// others' parked prompts stay where they are. A no-op for a slot the context doesn't have.
+    public func swapParkedPrompt(slot: Int) throws {
         try checkOpen()
-        guard canParkPrompt, let p = parkedSeq else { return }
+        guard canParkPrompt, parkedSeqs.indices.contains(slot) else { return }
         settleSpeculation(keeping: 0)
-        for seq in seqTokens.keys where seq != 0 && seq != p { dropSequence(seq) }
+        for seq in seqTokens.keys where seq != 0 && !asideSeqs.contains(seq) { dropSequence(seq) }
+        exchange(parkedSeqs[slot])
+    }
+
+    /// Sequence 0's current row (a saved row, or the live one from the last batch), if any.
+    private func primaryRow() -> [Float]? {
+        switch logits[0] {
+        case .saved(let r)?: return r
+        case .row(let e, let index)? where e == epoch:
+            return llama_get_logits_ith(ctx, index).map { Array(UnsafeBufferPointer(start: $0, count: nVocab)) }
+        default: return nil
+        }
+    }
+
+    /// Swaps sequence 0 and the set-aside sequence `p` (cells, tokens and rows). Branches must
+    /// already be dropped: sequence 1 serves as the spare.
+    private func exchange(_ p: Int32) {
         let spare: Int32 = 1
         let primary = seqTokens[0], parked = seqTokens[p]
-        var row: [Float]?
-        switch logits[0] {
-        case .saved(let r)?: row = r
-        case .row(let e, let index)? where e == epoch:
-            row = llama_get_logits_ith(ctx, index).map { Array(UnsafeBufferPointer(start: $0, count: nVocab)) }
-        default: row = nil
-        }
+        let row = primaryRow()
         _ = llama_memory_seq_rm(memory, spare, -1, -1)
         if primary != nil { llama_memory_seq_cp(memory, 0, spare, -1, -1) }
         _ = llama_memory_seq_rm(memory, 0, -1, -1)
@@ -681,11 +734,92 @@ public final class LlamaSession: LanguageModelSession {
         _ = llama_memory_seq_rm(memory, p, -1, -1)
         if primary != nil { llama_memory_seq_cp(memory, spare, p, -1, -1) }
         _ = llama_memory_seq_rm(memory, spare, -1, -1)
+        checkpoints.removeAll() // they describe sequence 0's old prompt
         seqTokens[0] = parked
         seqTokens[p] = primary
-        logits[0] = parked != nil ? parkedRow.map { .saved($0) } : nil
+        logits[0] = parked != nil ? parkedRows[p].map { .saved($0) } : nil
         logits[p] = nil
-        parkedRow = primary != nil ? row : nil
+        parkedRows[p] = primary != nil ? row : nil
+    }
+
+    // MARK: - Kept prompts (recent fields)
+
+    /// Kept-prompt slots the context has (0 when it can't keep prompts).
+    public var keptPromptSlots: Int {
+        reuseCapability == .trimSuffix || reuseCapability == .trimAndShift ? keptSeqs.count : 0
+    }
+
+    /// Prompt tokens kept for `key` (empty when none). Tests and diagnostics.
+    public func keptPromptTokens(key: Int) -> [TokenID] {
+        keptSeqs.first { keptKey[$0] == key }.flatMap { seqTokens[$0] } ?? []
+    }
+
+    /// Before syncing `tokens` for the field `key`: when sequence 0 holds another field's prompt,
+    /// swap in this field's kept prompt if it shares a longer start with `tokens` than sequence 0
+    /// does (the other field's prompt goes aside in its place), or else keep a copy of sequence 0's
+    /// prompt for its field before the sync overwrites it (when the sync would drop 64+ tokens of
+    /// it). Cell copies only, no decode. The least recently used kept prompt makes room.
+    public func selectKeptPrompt(for tokens: [TokenID], key: Int) -> KeptPromptChange {
+        guard !closed, keptPromptSlots > 0 else { return .none }
+        let previous = primaryKey
+        primaryKey = key
+        guard previous != key else { return .none }
+        settleSpeculation(keeping: 0)
+        for seq in seqTokens.keys where seq != 0 && !asideSeqs.contains(seq) { dropSequence(seq) }
+        useClock += 1
+        let current = seqTokens[0] ?? []
+        let shared = commonPrefix(current, tokens)
+        if let slot = keptSeqs.first(where: { keptKey[$0] == key }), let kept = seqTokens[slot] {
+            let gain = commonPrefix(kept, tokens) - shared
+            if gain > 0 {
+                // An older copy of the outgoing field's prompt is now stale.
+                if let k0 = previous, let stale = keptSeqs.first(where: { keptKey[$0] == k0 && $0 != slot }) {
+                    dropSequence(stale)
+                }
+                exchange(slot)
+                keptKey[slot] = current.isEmpty ? nil : previous
+                keptUse[slot] = useClock
+                if current.isEmpty || previous == nil { dropSequence(slot) }
+                return .swapped(gain: gain)
+            }
+            dropSequence(slot) // shares less than what sequence 0 already has: stale
+        }
+        guard let k0 = previous, current.count - shared >= 64 else { return .none }
+        let target = keptSeqs.first { keptKey[$0] == k0 }
+            ?? keptSeqs.first { seqTokens[$0] == nil }
+            ?? keptSeqs.min { (keptUse[$0] ?? 0) < (keptUse[$1] ?? 0) }!
+        dropSequence(target)
+        llama_memory_seq_cp(memory, 0, target, -1, -1)
+        seqTokens[target] = current
+        parkedRows[target] = primaryRow()
+        keptKey[target] = k0
+        keptUse[target] = useClock
+        return .saved
+    }
+
+    /// Bytes of cache one more token takes in a sequence (all layers), measured on a short probe.
+    /// Clears the memory after. Nil when the probe fails.
+    func measureCacheBytesPerToken() -> Int? {
+        defer {
+            llama_memory_clear(memory, false)
+            checkpoints.removeAll()
+            speculation = nil
+            seqTokens.removeAll()
+            logits.removeAll()
+        }
+        guard var probe = try? tokenizeText(String(repeating: "Hunch measures how much cache one token takes. ", count: 12),
+                                            parseSpecial: false), probe.count >= 72 else { return nil }
+        let bos = llama_vocab_bos(vocab)
+        if bos != LLAMA_TOKEN_NULL { probe.insert(bos, at: 0) }
+        llama_memory_clear(memory, false)
+        fillBatch(probe[0..<8], startPos: 0, seq: 0, logitsOnLast: true)
+        guard decodeBatch(advancing: [0]) == 0 else { return nil }
+        let small = llama_state_seq_get_size(ctx, 0)
+        fillBatch(probe[8..<72], startPos: 8, seq: 0, logitsOnLast: true)
+        guard decodeBatch(advancing: [0]) == 0 else { return nil }
+        let large = llama_state_seq_get_size(ctx, 0)
+        guard large > small else { return nil }
+        return (large - small) / 64
     }
 
     // MARK: - Fork / step / discard
@@ -1004,7 +1138,8 @@ public final class LlamaSession: LanguageModelSession {
             speculation = nil
             checkpoints.removeAll() // they need the attention cells kept for sequence 0
         }
-        if seq == parkedSeq { parkedRow = nil }
+        if asideSeqs.contains(seq) { parkedRows[seq] = nil }
+        if keptSeqs.contains(seq) { keptKey[seq] = nil; keptUse[seq] = nil }
         _ = llama_memory_seq_rm(memory, seq, -1, -1)
         seqTokens[seq] = nil
         logits[seq] = nil

@@ -57,10 +57,18 @@ enum DiagnosticCapture {
         let generated = best?.untrimmedText ?? best?.candidate.text ?? found.lastPartial ?? ""
         let tokens = best?.spans.map { DiagnosticToken(byteCount: $0.byteCount, logProb: $0.logProb) } ?? []
         var trim: (kept: String, facts: ConfidenceTrimFacts)?
-        if let best, let untrimmed = best.untrimmedText,
-           let facts = ConfidenceTrim.explain(untrimmed: untrimmed, kept: best.candidate.text, spans: best.spans,
+        let dynamic = best?.candidate.dynamic
+        // With a dynamic cut back, the ordinary trim's own cut (if any) is what it kept, not the final text.
+        var trimKept = best?.candidate.text
+        if dynamic?.cutBackTo != nil, let untrimmed = best?.untrimmedText, let spans = best?.spans {
+            trimKept = decode.trimEnabled
+                ? ConfidenceTrim.trim(text: untrimmed, spans: spans, dropLogProb: decode.trimDropLogProb,
+                                      window: decode.trimWindow, minWords: max(2, decode.minWords))?.text : nil
+        }
+        if let best, let untrimmed = best.untrimmedText, let kept = trimKept,
+           let facts = ConfidenceTrim.explain(untrimmed: untrimmed, kept: kept, spans: best.spans,
                                               dropLogProb: decode.trimDropLogProb, window: decode.trimWindow) {
-            trim = (best.candidate.text, facts)
+            trim = (kept, facts)
         }
         var shown: String?
         var fate = DiagnosticFate.pending
@@ -89,12 +97,14 @@ enum DiagnosticCapture {
             fate = .suppressed(reason, detail: detail)
         }
         let stop = best?.candidate.stop
-        let stopText = stop.map { $0 == .confidenceTrim ? nil : "The model stopped because \($0.plainWords)." } ?? nil
+        let stopText = dynamic.map(DiagnosticSections.dynamicStopText)
+            ?? stop.map { $0 == .confidenceTrim ? nil : "The model stopped because \($0.plainWords)." } ?? nil
         let output = DiagnosticWords.output(
             generated: generated, tokens: tokens, trim: trim, postCuts: trace?.cuts ?? [], shown: shown,
-            stopText: stopText, meanLogProb: best?.candidate.meanLogProb, alternatives: alternatives)
+            stopText: stopText, meanLogProb: best?.candidate.meanLogProb, alternatives: alternatives, dynamic: dynamic)
         let place = place(request)
         var sections = sections(request, prompt: found.prompt, model: model)
+        if let dynamic { sections.append(DiagnosticSections.dynamicLength(dynamic)) }
         // Learned words in what was shown, and a learned word the finished-word check refused.
         var extra: [DiagnosticSection.Item] = []
         if let shown, let line = DiagnosticSections.learnedInSuggestion(before: request.input.before, shown: shown,

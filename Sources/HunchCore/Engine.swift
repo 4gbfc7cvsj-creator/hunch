@@ -46,6 +46,15 @@ public struct RuntimeOptions: Codable, Sendable, Equatable {
     public var fullSlidingWindowCache: Bool
     public var maxSequences: Int
     public var idleReleaseAfterSeconds: Double?
+    /// Whether this load may reserve room for kept field prompts (`PromptCacheSwitches.fieldCache`).
+    /// Off while Dynamic Power Mode is in Efficiency mode. Set per load, never saved.
+    public var keepsFieldPrompts = true
+
+    private enum CodingKeys: String, CodingKey {
+        case contextTokens, batchTokens, gpuLayers, loadMode, fullSlidingWindowCache, maxSequences,
+             idleReleaseAfterSeconds
+    }
+
     public init(contextTokens: Int = RuntimeOptions.defaultContextTokens, batchTokens: Int = 512, gpuLayers: Int = -1, loadMode: ModelLoadMode = .mmap,
                 fullSlidingWindowCache: Bool = true, maxSequences: Int = 4, idleReleaseAfterSeconds: Double? = 600) {
         self.contextTokens = contextTokens
@@ -124,8 +133,13 @@ public struct CompletionResult: Sendable, Equatable {
     /// Raw text of the winning candidate before post-processing (eval reporting only; never log it
     /// in the app). Empty when unknown.
     public var rawText: String
+    /// Dynamic length only: how the winning suggestion got its length (debug log and console). nil for
+    /// fixed lengths and cache hits.
+    public var dynamic: DynamicLengthTrace?
     public init(id: RequestID, outcome: PostOutcome, alternatives: [String] = [], path: ServePath,
-                timings: CompletionTimings, wordScores: [WordScore] = [], rawText: String = "") {
+                timings: CompletionTimings, wordScores: [WordScore] = [], rawText: String = "",
+                dynamic: DynamicLengthTrace? = nil) {
+        self.dynamic = dynamic
         self.rawText = rawText
         self.id = id
         self.outcome = outcome

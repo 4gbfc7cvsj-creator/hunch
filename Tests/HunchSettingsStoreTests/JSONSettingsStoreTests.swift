@@ -332,3 +332,10 @@ private func tempURL() -> URL {
     let old = JSONSettingsStore.decodeTolerant(Data(#"{"enabled": true, "suggestedRepliesDelayMs": 1500, "suggestedRepliesScreenTokens": 500}"#.utf8))
     #expect(old?.enabled == true)
 }
+
+@Test func savedScreenLimitIsKeptWhileNewFilesGet500() throws {
+    let saved = try JSONSerialization.data(withJSONObject: ["screenContextTokenLimit": 3500])
+    #expect(JSONSettingsStore.decodeTolerant(saved)?.screenContextTokenLimit == 3500)
+    let empty = try JSONSerialization.data(withJSONObject: [String: Any]())
+    #expect(JSONSettingsStore.decodeTolerant(empty)?.screenContextTokenLimit == 500)
+}

@@ -69,6 +69,38 @@ public enum ConfidenceTrim {
         return Result(text: kept, spans: keptSpans, meanLogProb: total / Float(keptSpans.count), totalLogProb: total)
     }
 
+    /// Dynamic length v2's cut-back: drops whole words off the end while the mean log-prob of what's left
+    /// is below `threshold`, keeping at least one word. nil when nothing is cut.
+    public static func cutBack(text: String, spans: [TokenSpan], threshold: Float) -> Result? {
+        let bytes = Array(text.utf8)
+        // Word starts: the byte offset of each token that raises the word count, and the spans before it.
+        var starts: [(byte: Int, spans: Int)] = []
+        var offset = 0
+        var words = 0
+        for (i, span) in spans.enumerated() {
+            let end = min(offset + span.byteCount, bytes.count)
+            let count = TextRules.wordCount(String(decoding: bytes[..<end], as: UTF8.self))
+            if count > words { starts.append((offset, i)); words = count }
+            offset = end
+        }
+        func mean(_ n: Int) -> Float {
+            let kept = spans[..<n]
+            return kept.reduce(0) { $0 + $1.logProb } / Float(max(kept.count, 1))
+        }
+        var keptWords = starts.count
+        var keptSpans = spans.count
+        while keptWords > 1, mean(keptSpans) < threshold {
+            keptWords -= 1
+            keptSpans = starts[keptWords].spans
+        }
+        guard keptWords < starts.count else { return nil }
+        let cut = starts[keptWords].byte
+        let kept = String(decoding: bytes[..<cut], as: UTF8.self).replacingOccurrences(of: "\\s+$", with: "", options: .regularExpression)
+        let list = Array(spans[..<keptSpans])
+        let total = list.reduce(0) { $0 + $1.logProb }
+        return Result(text: kept, spans: list, meanLogProb: total / Float(list.count), totalLogProb: total)
+    }
+
     /// What `trim` found, for the diagnostic console: the token where the drop started, the windowed
     /// average there, and whether the cut fell on a clause end. `kept` is the text `trim` returned.
     /// Observation only; `trim` does not call it.

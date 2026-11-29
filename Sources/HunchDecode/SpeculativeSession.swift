@@ -102,6 +102,21 @@ final class DraftingSession: LanguageModelSession {
 /// prompt cache (see `LlamaSession.swapParkedPrompt`). Optional capability, checked with a cast.
 public protocol PromptParkingSession: LanguageModelSession {
     var canParkPrompt: Bool { get }
-    /// Swaps sequence 0 (with its current row) and the parked prompt. Drops branches.
-    func swapParkedPrompt() throws
+    /// Parked-prompt slots (0 when the session can't park): slot 0 the rewrite pass's, slot 1 the writer's.
+    var parkSlots: Int { get }
+    /// Swaps sequence 0 (with its current row) and the prompt parked in `slot`. Drops branches.
+    func swapParkedPrompt(slot: Int) throws
+}
+
+extension PromptParkingSession {
+    /// Swaps sequence 0 and slot 0's parked prompt.
+    public func swapParkedPrompt() throws { try swapParkedPrompt(slot: 0) }
+}
+
+/// A session that keeps recent fields' prompts aside (`PromptCacheSwitches.fieldCache`), so switching
+/// back to a field swaps its prompt in instead of rebuilding it. Optional capability, checked with a cast.
+public protocol PromptKeepingSession: LanguageModelSession {
+    var keptPromptSlots: Int { get }
+    /// Called before syncing `tokens` for field `key` (see `LlamaSession.selectKeptPrompt`).
+    func selectKeptPrompt(for tokens: [TokenID], key: Int) -> KeptPromptChange
 }

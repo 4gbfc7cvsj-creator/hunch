@@ -1,0 +1,1 @@
+{ "name": "dl-word10", "model": "$M/gemma-4-E4B-it.i1-Q5_K_M.gguf", "args": ["--dynamic", "word:-1.0:15"], "seeds": "1,2", "replies": false }

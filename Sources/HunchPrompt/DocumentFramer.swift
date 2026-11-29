@@ -249,7 +249,9 @@ public struct DocumentFramer: PromptFramer {
             layout.append(.block(Block(prefix: w.screen,
                                        content: screen, suffix: "\n", priority: .screen, stability: .perField,
                                        // Reading order puts the lines just above the field last: keep them.
-                                       keep: .end, maxContentTokens: input.screenTokenLimit)))
+                                       keep: input.screenLineWindow ? .endLines : .end,
+                                       maxContentTokens: input.screenTokenLimit,
+                                       lineAnchor: input.screenStartHint)))
         }
         if let clip = clipboardBackground(input) {
             layout.append(.block(Block(prefix: w.clipboard, content: clip, suffix: "\n", priority: .clipboard,

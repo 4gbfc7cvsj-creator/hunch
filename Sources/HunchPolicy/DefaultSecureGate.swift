@@ -13,7 +13,8 @@ public struct DefaultSecureGate: SecureGating {
         if probe.frontmost.pid == probe.ownPID { return .block(.ownProcess) }
         if probe.trackingPaused { return .block(.trackingPaused) }
         if policy.policy.secureExcluded { return .block(.secureExcludedApp) }
-        if !policy.policy.enabled && !autocorrectOnly { return .block(.appDisabled) }
+        // An app not listed yet that starts off: its field is read only to list it on the first typing.
+        if !policy.policy.enabled && !autocorrectOnly && !policy.policy.listsOnTyping { return .block(.appDisabled) }
         return .allow
     }
 
