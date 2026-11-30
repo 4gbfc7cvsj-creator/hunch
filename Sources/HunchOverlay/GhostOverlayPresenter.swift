@@ -15,6 +15,9 @@ private final class GhostView: NSView {
     /// Background box for suggestions drawn below the line (mid-line), so the next line of the
     /// host's text doesn't show through. Nil = plain text (inline).
     var box: NSColor?
+    /// The box is the edge chip (crunch job 34): it starts after a struck-through word instead of
+    /// under it, with `OverlayLayout.chipPadding` inside.
+    var chip = false
     /// Width (points) at the left of the view covering host text to strike through; the ghost
     /// text starts after it.
     var strikeWidth: CGFloat = 0
@@ -58,9 +61,14 @@ private final class GhostView: NSView {
         // point as the bottom of a line box that is taller than ascender + descender).
         guard let context = NSGraphicsContext.current?.cgContext else { return }
         var inset: CGFloat = 0
+        // The chip comes after the struck word; the mid-line box goes under both.
+        let boxStart = chip && strikeWidth > 0 ? strikeWidth + Self.correctionGap : 0
         if let box {
-            inset = Self.boxPadding
-            let path = NSBezierPath(roundedRect: bounds.insetBy(dx: 0.5, dy: 0.5), xRadius: 5, yRadius: 5)
+            inset = boxStart + (chip ? OverlayLayout.chipPadding : Self.boxPadding)
+            var rect = bounds
+            rect.origin.x += boxStart
+            rect.size.width -= boxStart
+            let path = NSBezierPath(roundedRect: rect.insetBy(dx: 0.5, dy: 0.5), xRadius: 5, yRadius: 5)
             box.setFill()
             path.fill()
             color.withAlphaComponent(0.25).setStroke()
@@ -68,6 +76,7 @@ private final class GhostView: NSView {
             path.stroke()
         }
         if strikeWidth > 0 {
+            if chip { inset = 0 }
             // A line through the middle of the lowercase letters of the host's misspelled word.
             let y = Self.padding - font.descender + font.xHeight * 0.55
             let strike = NSBezierPath()
@@ -76,7 +85,7 @@ private final class GhostView: NSView {
             strike.lineWidth = max(1, font.pointSize / 14)
             NSColor.systemRed.withAlphaComponent(0.75).setStroke()
             strike.stroke()
-            inset += strikeWidth + Self.correctionGap
+            inset = chip ? boxStart + OverlayLayout.chipPadding : inset + strikeWidth + Self.correctionGap
         }
         let line = CTLineCreateWithAttributedString(
             NSAttributedString(string: text, attributes: [.font: font, .kern: kern, .foregroundColor: color]))
@@ -489,7 +498,16 @@ public final class GhostOverlayPresenter: GhostPresenting {
         // Stops at the field's right edge (whole words), the rest shows once the line wraps.
         let avail = OverlayLayout.availableWidth(fromX: x, visibleFrame: visible,
                                                  fieldFrame: presentation.geometry.fieldFrame, caretRect: caret)
-        let shown = OverlayLayout.fitWholeWords(text, maxWidth: avail) { GhostView.width($0, font, kern: kern) }
+        let edge: OverlayLayout.EdgeFit
+        if presentation.mode == .inline {
+            // A first word that doesn't fit shows whole on a chip over the field's buttons.
+            edge = OverlayLayout.fitAtEdge(text, maxWidth: avail,
+                                           screenWidth: OverlayLayout.availableWidth(fromX: x, visibleFrame: visible),
+                                           chipEnabled: Self.edgeChipEnabled) { GhostView.width($0, font, kern: kern) }
+        } else {
+            edge = .init(text: OverlayLayout.fitWholeWords(text, maxWidth: avail) { GhostView.width($0, font, kern: kern) })
+        }
+        let shown = edge.text
         lastFit = (text, shown)
         guard !shown.isEmpty else { hide(); return }
         let y = OverlayLayout.panelOriginY(baseline: baseline, fontDescent: -font.descender) - GhostView.padding
@@ -514,7 +532,16 @@ public final class GhostOverlayPresenter: GhostPresenting {
             frame.origin.x -= struckWidth
             frame.size.width += struckWidth + GhostView.correctionGap
         }
-        if presentation.mode != .inline {
+        view.chip = edge.chip
+        if edge.chip {
+            // The edge chip: an opaque box from the caret (after a struck word) in the field's
+            // background tone, moved left only as far as the screen edge needs.
+            // Fully opaque, so the buttons under it don't show through.
+            view.box = hint?.backgroundColor.map { NSColor(srgbRed: $0.red, green: $0.green, blue: $0.blue, alpha: 1) }
+                ?? Self.boxColor(textColor: hint?.textColor).withAlphaComponent(1)
+            frame.size.width += OverlayLayout.chipPadding * 2
+            frame.origin.x = max(visible.minX, frame.origin.x - edge.shiftLeft)
+        } else if presentation.mode != .inline {
             // Below the line the ghost overlaps the host's next line: give it an opaque box in the
             // field's own background tone, text still starting under the caret.
             view.box = Self.boxColor(textColor: hint?.textColor)
@@ -538,7 +565,7 @@ public final class GhostOverlayPresenter: GhostPresenting {
         place(outer)
         view.frame = CGRect(origin: CGPoint(x: m, y: m), size: frame.size)
         view.needsDisplay = true
-        let textStart = (view.box == nil ? 0 : GhostView.boxPadding)
+        let textStart = (view.box == nil ? 0 : edge.chip ? OverlayLayout.chipPadding : GhostView.boxPadding)
             + (struckWidth > 0 ? struckWidth + GhostView.correctionGap : 0)
         self.textStart = textStart
         particles.place(frame: container.bounds, screenOrigin: outer.origin, edge: max(4, m * 0.5))
@@ -645,6 +672,13 @@ public final class GhostOverlayPresenter: GhostPresenting {
     }
 
     public private(set) var lastFit: (text: String, drawn: String)?
+
+    /// The edge chip (crunch job 34). On by default (the user, 2026-11-29); off with
+    /// `defaults write <bundle id> HunchEdgeChip -bool NO` or `HUNCH_EDGE_CHIP=0`.
+    static let edgeChipEnabled: Bool = {
+        if let env = ProcessInfo.processInfo.environment["HUNCH_EDGE_CHIP"] { return env == "1" }
+        return UserDefaults.standard.object(forKey: "HunchEdgeChip") as? Bool ?? true
+    }()
 
     /// Ordinary lowercase prose with spaces and a little punctuation: what a suggestion mostly is.
     static let widthSample = "and then we can talk about the plan for next week, if that works for you."

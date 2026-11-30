@@ -145,6 +145,11 @@ enum AutocorrectPageSnapshot {
         }
         models.catalog[.autocomplete]?[0].state = .failed("network")
         shot("failed")
+        // Last page with Dictation off (greyed key) and the accept key changed (a reopened tour).
+        onboarding.quickStep = .features
+        settings.set(\.dictation.enabled, to: false)
+        settings.set(\.bindings.word, to: .controlTab)
+        shot("features-changed")
     }
 
     /// `whole`: `view` is the whole tour window, drawn as is; else a page, padded like the tour pads it.

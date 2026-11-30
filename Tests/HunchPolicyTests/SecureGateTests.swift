@@ -49,6 +49,19 @@ private func block(_ r: Result<SecureGatePass, BlockReasonError>) -> BlockReason
                 == .block(.globallyDisabled))
     }
 
+    /// A not-yet-listed app that starts off is let through only to be listed; every earlier block still wins.
+    @Test func listsOnTypingStillHonorsEveryBlock() {
+        var off = AppPolicy(enabled: false, autocorrectEnabled: false)
+        off.listsOnTyping = true
+        #expect(gate.evaluateSystem(sys(), policy: policy(off)) == .allow)
+        #expect(gate.evaluateSystem(sys(secure: true), policy: policy(off)) == .block(.secureEventInput(ownerPID: nil)))
+        #expect(gate.evaluateSystem(sys(paused: true), policy: policy(off)) == .block(.trackingPaused))
+        #expect(gate.evaluateSystem(sys(pid: 99), policy: policy(off)) == .block(.ownProcess))
+        var excluded = off
+        excluded.secureExcluded = true
+        #expect(gate.evaluateSystem(sys(), policy: policy(excluded)) == .block(.secureExcludedApp))
+    }
+
     @Test func order() {
         let worst = AppPolicy(enabled: false, secureExcluded: true, autocorrectEnabled: false)
         #expect(gate.evaluateSystem(sys(secure: true, pid: 99, paused: true, global: false), policy: policy(worst))

@@ -118,19 +118,15 @@ Run the tests with `swift test`. `scripts/make-dmg.sh` packages the built app as
 
 ## Updates
 
-What's new in **1.0.2** ([download](../../releases/latest)):
+What's new in **1.0.3** ([download](../../releases/latest)):
 
-- The welcome tour starts with a choice: Quick Start downloads the recommended models and sets Hunch up in three short steps; Custom Setup keeps the full tour.
-- Quick replies answer in the newest message's language, and Chinese replies follow your input method (Traditional when unsure).
-- Quick replies no longer repeat the message or talk about the task, and in group chats they answer the newest speaker.
-- Inline quick replies stay on one line; a long one is cut short with … or left out.
-- Suggestions and replies no longer start with a "Me:" or "Them:" label copied from the screen.
-- Faster suggestions in busy windows: screen text stays the same when nothing really changed, so less has to be read again.
-- In chats, each speaker is named once per turn, and lines an app keeps showing next to the text box (a model picker, "… has notifications silenced") are learned and left out. Review or delete them in Settings → Personalization → Learned data.
-- New option: Dynamic length (General) picks each suggestion's length from how sure Hunch is.
-- App categories: a built-in Terminals category, and apps Hunch lists by itself start with its features off.
-- New installs read up to 500 tokens of screen text, for quicker first suggestions.
-- Diagnostic console: save or record logs to disk.
+- Check for Updates in the menu bar and in Settings → General. An optional daily check (off by default) tells you when a new version is out.
+- Apps & Sites shows an icon grid with categories as folders (switch back to the list any time). Website icons are fetched only when you ask.
+- Appearance → Effects is a grid of tiles; each tile's name plays its effect.
+- A first word that doesn't fit before the text box's edge now shows whole on a chip instead of cut off.
+- Quick Start's last page shows the keys for accepting suggestions and starting dictation.
+- Learned interface lines: a line is learned only when it stays put while the messages above it change, so your own sign-offs aren't.
+- Fixes: reopening the welcome tour starts at the Quick Start / Custom Setup choice; apps removed before an update keep your general settings; screen text no longer keeps stale numbers; stricter website addresses; Record to Disk stops at 50 MB.
 
 Earlier versions are on the wiki's [Updates](../../wiki/Updates) page.
 

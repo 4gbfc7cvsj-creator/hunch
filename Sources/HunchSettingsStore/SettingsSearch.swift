@@ -143,6 +143,10 @@ public enum SettingsSearch {
     private static let general: [Entry] = [
         Entry("general.openAtLogin", "Open at login", section: "Startup",
               keywords: ["launch", "startup", "login items", "boot"]),
+        Entry("general.updates", "Check for Updates", section: "Updates",
+              keywords: ["update", "upgrade", "new version", "release", "version"]),
+        Entry("general.automaticUpdates", "Check for updates automatically", section: "Updates",
+              keywords: ["auto update", "automatic", "upgrade", "new version"]),
         Entry("general.suggestions", "Suggestions", section: "Suggestions",
               keywords: ["autocomplete", "completions", "predictions", "turn off", "enable", "disable"]),
         Entry("general.midSentence", "Mid-sentence suggestion", section: "Suggestions",

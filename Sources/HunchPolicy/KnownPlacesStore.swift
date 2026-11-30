@@ -33,12 +33,16 @@ public final class KnownPlacesStore: Sendable {
     private struct State {
         var places: [PolicyKey: KnownPlace] = [:]
         var removed: Set<PolicyKey> = []
+        /// Removed before apps Hunch adds by itself started off: they keep the general settings.
+        var legacyRemoved: Set<PolicyKey> = []
         var migrations: Set<String> = []
     }
     private struct FileFormat: Codable {
         var schemaVersion: Int
         var places: [KnownPlace]
         var removed: [PolicyKey]
+        /// Removed before apps Hunch adds started off (older builds drop the field).
+        var legacyRemoved: [PolicyKey]?
         /// One-time updates already run on this file (older builds drop the field).
         var migrations: [String]?
     }
@@ -66,6 +70,7 @@ public final class KnownPlacesStore: Sendable {
            file.schemaVersion <= Self.schemaVersion {
             for p in file.places { s.places[p.key] = p }
             s.removed = Set(file.removed)
+            s.legacyRemoved = Set(file.legacyRemoved ?? []).intersection(s.removed)
             s.migrations = Set(file.migrations ?? [])
         }
         // Existing users: what was listed automatically keeps the general settings, so no app goes dark
@@ -73,8 +78,10 @@ public final class KnownPlacesStore: Sendable {
         var migrated = false
         if !s.migrations.contains(Self.legacyMigration) {
             for (k, p) in s.places where !p.manual { s.places[k]?.legacy = true }
+            // Removing an app only took it off the list then; it kept following the general settings.
+            s.legacyRemoved = s.removed
             s.migrations.insert(Self.legacyMigration)
-            migrated = !s.places.isEmpty
+            migrated = !s.places.isEmpty || !s.removed.isEmpty
         }
         state = Mutex(s)
         if migrated { save() }
@@ -84,7 +91,8 @@ public final class KnownPlacesStore: Sendable {
     public func origin(of key: PolicyKey) -> PlaceOrigin {
         state.withLock { s in
             if let p = s.places[key] { return p.manual || p.legacy == true ? .manual : .automatic }
-            return s.removed.contains(key) ? .removed : .unlisted
+            guard s.removed.contains(key) else { return .unlisted }
+            return s.legacyRemoved.contains(key) ? .manual : .removed
         }
     }
 
@@ -106,9 +114,7 @@ public final class KnownPlacesStore: Sendable {
         if let url = URL(string: text), url.scheme != nil, let host = url.host() { text = host }
         let wildcard = text.hasPrefix("*.")
         let body = wildcard ? String(text.dropFirst(2)) : text
-        guard body.contains("."), !body.hasPrefix("."), !body.hasSuffix("."),
-              !body.contains(where: { $0.isWhitespace || $0 == "/" || $0 == "*" || $0 == ":" }),
-              case .domain(let host)? = siteKey(body) else { return nil }
+        guard SiteIdentity.isPlainHost(body), case .domain(let host)? = siteKey(body) else { return nil }
         return .domain(pattern: wildcard ? "*." + host : host)
     }
 
@@ -126,6 +132,7 @@ public final class KnownPlacesStore: Sendable {
     public func add(_ key: PolicyKey, name: String? = nil) {
         state.withLock { s in
             s.removed.remove(key)
+            s.legacyRemoved.remove(key)
             if s.places[key] == nil { s.places[key] = KnownPlace(key: key, name: name, addedAt: now(), manual: true) }
         }
         saveAndNotify()
@@ -138,6 +145,7 @@ public final class KnownPlacesStore: Sendable {
             for k in keys where s.places[k] == nil {
                 s.places[k] = KnownPlace(key: k, addedAt: now(), manual: true)
                 s.removed.remove(k)
+                s.legacyRemoved.remove(k)
                 any = true
             }
             return any
@@ -150,6 +158,7 @@ public final class KnownPlacesStore: Sendable {
         state.withLock { s in
             s.places.removeValue(forKey: key)
             s.removed.insert(key)
+            s.legacyRemoved.remove(key)
         }
         saveAndNotify()
     }
@@ -165,6 +174,8 @@ public final class KnownPlacesStore: Sendable {
                 FileFormat(schemaVersion: Self.schemaVersion,
                            places: s.places.values.sorted { String(describing: $0.key) < String(describing: $1.key) },
                            removed: s.removed.sorted { String(describing: $0) < String(describing: $1) },
+                           legacyRemoved: s.legacyRemoved.isEmpty ? nil
+                               : s.legacyRemoved.sorted { String(describing: $0) < String(describing: $1) },
                            migrations: s.migrations.sorted())
             }
             let encoder = JSONEncoder()

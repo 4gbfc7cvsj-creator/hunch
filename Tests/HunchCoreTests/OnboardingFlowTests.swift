@@ -79,3 +79,23 @@ import Testing
         #expect(OnboardingFlow.quickPrevious(from: .features) == .permissions)
     }
 }
+
+@Suite struct OnboardingReopenTests {
+    typealias Position = OnboardingFlow.Position
+
+    @Test func closedTourReopensAtTheChoiceFromQuickStart() {
+        let midQuick = Position(path: .quick, step: .welcome, quickStep: .permissions)
+        #expect(OnboardingFlow.reopened(midQuick, windowVisible: false) == .start)
+    }
+
+    @Test func closedTourReopensAtTheChoiceAfterCustomSetup() {
+        let done = Position(path: .custom, step: .done, quickStep: .intro)
+        #expect(OnboardingFlow.reopened(done, windowVisible: false) == .start)
+        #expect(Position.start.path == nil)
+    }
+
+    @Test func openTourKeepsItsPage() {
+        let midQuick = Position(path: .quick, step: .welcome, quickStep: .features)
+        #expect(OnboardingFlow.reopened(midQuick, windowVisible: true) == midQuick)
+    }
+}

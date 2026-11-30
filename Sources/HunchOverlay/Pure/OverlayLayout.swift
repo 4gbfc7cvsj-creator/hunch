@@ -133,6 +133,76 @@ public enum OverlayLayout {
         return words.contains(where: { !$0.isWhitespace }) ? words : prefix
     }
 
+    /// What an inline ghost shows at the field's right edge (crunch job 34). `text` is drawn plain;
+    /// `chip` = true draws it on an opaque chip over whatever lies past the field's edge (the host's
+    /// send and mic buttons), `shiftLeft` points to the left of the caret so it stays on screen.
+    public struct EdgeFit: Equatable {
+        public var text: String
+        public var chip: Bool
+        public var shiftLeft: CGFloat
+        public init(text: String, chip: Bool = false, shiftLeft: CGFloat = 0) {
+            self.text = text
+            self.chip = chip
+            self.shiftLeft = shiftLeft
+        }
+    }
+
+    /// Characters a chip shows of text with no spaces (Chinese, Japanese, one long token).
+    public static let chipChunkCharacters = 4
+    /// A word longer than this is a token (a link, a path), shown like text with no spaces.
+    public static let chipMaxWordCharacters = 24
+    /// Room inside the chip on each side of its text.
+    public static let chipPadding: CGFloat = 3
+
+    /// `fitWholeWords`, except when not even the first word fits before the field's edge: then that
+    /// word shows whole on a chip instead of cut to its first letters (the user, 2026-11-29). Text
+    /// with no spaces, or a first word longer than `chipMaxWordCharacters`, keeps the character cut
+    /// unless fewer than two characters fit; then its first `chipChunkCharacters` go on the chip.
+    /// `screenWidth`: room from the ghost's start to the screen's right edge; a chip wider than that
+    /// moves left over the typed text (`shiftLeft`). `chipEnabled` false = `fitWholeWords` only.
+    public static func fitAtEdge(_ text: String, maxWidth: CGFloat, screenWidth: CGFloat,
+                                 chipEnabled: Bool = true, measure: (String) -> CGFloat) -> EdgeFit {
+        let plain = fitWholeWords(text, maxWidth: maxWidth, measure: measure)
+        guard chipEnabled, plain.count < text.count else { return EdgeFit(text: plain) }
+        let chars = Array(text)
+        // Leading spaces, then the first word.
+        var start = 0
+        while start < chars.count, chars[start].isWhitespace { start += 1 }
+        var end = start
+        while end < chars.count, !chars[end].isWhitespace { end += 1 }
+        guard end > start else { return EdgeFit(text: plain) }
+        // The first word fit: the cut is at a word break, the rest shows once the line wraps.
+        if plain.count >= end { return EdgeFit(text: plain) }
+        let word = chars[start..<end]
+        let spaceless = word.contains(where: isSpacelessScript) || word.count > chipMaxWordCharacters
+        let chipText: String
+        if spaceless {
+            let fitting = plain.filter { !$0.isWhitespace }.count
+            guard fitting < 2 else { return EdgeFit(text: plain) }
+            chipText = String(chars[0..<min(end, start + chipChunkCharacters)])
+        } else {
+            chipText = String(chars[0..<end])
+        }
+        let width = measure(chipText) + chipPadding * 2
+        return EdgeFit(text: chipText, chip: true, shiftLeft: max(0, width - max(0, screenWidth)))
+    }
+
+    /// Scripts written without spaces between words: Han (traditional and simplified), kana, Thai,
+    /// Lao, Khmer, Myanmar.
+    static func isSpacelessScript(_ c: Character) -> Bool {
+        c.unicodeScalars.contains { s in
+            if s.properties.isIdeographic { return true }
+            switch s.value {
+            case 0x3040...0x30FF, 0x31F0...0x31FF, 0xFF66...0xFF9F,  // Hiragana, Katakana
+                 0x0E00...0x0EFF,  // Thai, Lao
+                 0x1000...0x109F,  // Myanmar
+                 0x1780...0x17FF:  // Khmer
+                return true
+            default: return false
+            }
+        }
+    }
+
     /// Card frame below the caret with `gap`; flips above when it would leave the bottom of `visible`.
     /// X follows the caret and is clamped into `visible`.
     public static func cardFrame(caretRect: CGRect, size: CGSize, visible: CGRect, gap: CGFloat = cardGap) -> CGRect {

@@ -1,6 +1,7 @@
 import CoreGraphics
 import Foundation
 import Testing
+import HunchCore
 @testable import HunchScreen
 
 /// Learned footers (crunch job 28, off by default).
@@ -60,10 +61,11 @@ import Testing
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("footers-\(UUID()).json")
         defer { try? FileManager.default.removeItem(at: url) }
         let store = LearnedFooterStore(fileURL: url)
-        store.observe(zoneLines: ["Sam has notifications silenced", "see you at 6 then"], app: "m", chat: "a")
+        func zone(_ t: String) -> [FooterZoneLine] { [FooterZoneLine(text: t)] }
+        store.observe(zone: zone("Sam has notifications silenced") + zone("see you at 6 then"), app: "m", chat: "a")
         #expect(!FileManager.default.fileExists(atPath: url.path))
-        store.observe(zoneLines: ["Jordan has notifications silenced"], app: "m", chat: "b")
-        store.observe(zoneLines: ["Priya has notifications silenced"], app: "m", chat: "c")
+        store.observe(zone: zone("Jordan has notifications silenced"), app: "m", chat: "b")
+        store.observe(zone: zone("Priya has notifications silenced"), app: "m", chat: "c")
         let saved = try String(contentsOf: url, encoding: .utf8)
         #expect(saved.contains("has notifications silenced"))
         #expect(!saved.contains("Priya") && !saved.contains("see you"))
@@ -84,12 +86,109 @@ import Testing
         let caret = CGPoint(x: 110, y: 610)
         let before = ScreenTextPipeline.process(lines: lines, caret: caret, field: field, maxCharacters: 4000)
         #expect(before?.text.contains("Medium") == true)
-        #expect(before?.footerZone.first?.contains("Medium") == true)
+        #expect(before?.footerZone.first?.text.contains("Medium") == true)
+        // The picker row is four+ words, so it is the zone's writing line; beyond it, the status line.
+        #expect(before?.footerZone.first?.writing == true)
+        #expect(before?.footerZone.first?.beyond == "context 14%")
         let unit = LearnedFooters.Unit(text: "Opus #.# • Medium • Auto", anchor: .end)
         let after = ScreenTextPipeline.process(lines: lines, caret: caret, field: field, maxCharacters: 4000,
                                                learnedFooters: [unit])
         // "context 14%" is too short to learn (two words) and isn't interface by shape: it stays.
         #expect(after?.text == "Here is the plan for the next step of the job.\ncontext 14%", "\(after?.text ?? "nil")")
         #expect(after?.learnedFootersDropped == 1)
+    }
+
+    @Test func unreadCountsDontMakeNewChats() {
+        let day = Date(timeIntervalSince1970: 1_800_000_000)
+        let a = LearnedFooters.chatKey(windowTitle: "(3) Team chat", appName: "Chat", day: day)
+        let b = LearnedFooters.chatKey(windowTitle: "(12) Team chat", appName: "Chat", day: day)
+        #expect(a == b)
+        #expect(a != LearnedFooters.chatKey(windowTitle: "Other chat", appName: "Chat", day: day))
+        // A count around the app's own name says nothing about the chat: the day is the chat.
+        #expect(LearnedFooters.chatKey(windowTitle: "Chat (4)", appName: "Chat", day: day).hasPrefix("day:"))
+    }
+
+    @Test func oneChatWithAChangingCountLearnsNothing() {
+        var learner = LearnedFooters.Learner()
+        for n in 1...5 {
+            let chat = LearnedFooters.chatKey(windowTitle: "(\(n)) Team chat", appName: "Chat", day: Date())
+            learner.observe(zoneLines: ["let me know if you have any questions"], chat: chat)
+        }
+        #expect(learner.learned.isEmpty)
+    }
+
+    // Stays put (crunch job 46): the zone's writing line counts only when it stayed while the line
+    // beyond it (the newest message) changed since the chat's previous read.
+
+    func writing(_ t: String, beyond: String?) -> [FooterZoneLine] { [FooterZoneLine(text: t, writing: true, beyond: beyond)] }
+
+    @Test func aSignOffPushedUpByTheNextMessageIsNotLearned() {
+        var learner = LearnedFooters.Learner()
+        for chat in ["title:Sam", "title:Jordan", "title:Priya"] {
+            // The sign-off is the newest line, read a few times while nothing changes ...
+            for _ in 0..<3 { learner.observe(zone: writing("talk soon and take care", beyond: "how was the trip"), chat: chat) }
+            // ... then the next message pushes it up and out of the zone.
+            learner.observe(zone: writing("did you get my photos", beyond: "talk soon and take care"), chat: chat)
+        }
+        #expect(learner.learned.isEmpty, "\(learner.learned)")
+    }
+
+    @Test func aStatusLineUnderChangingMessagesIsLearned() {
+        var learner = LearnedFooters.Learner()
+        var newly: [LearnedFooters.Unit] = []
+        for name in ["Sam", "Jordan", "Priya"] {
+            let status = "\(name) has notifications silenced"
+            learner.observe(zone: writing(status, beyond: "see you at the station"), chat: "title:\(name)")
+            newly += learner.observe(zone: writing(status, beyond: "running ten minutes late"), chat: "title:\(name)")
+        }
+        #expect(learner.learned == [LearnedFooters.Unit(text: "has notifications silenced", anchor: .end)])
+        #expect(newly == learner.learned)
+    }
+
+    @Test func anUnchangedScreenReadAgainCountsOnce() {
+        var learner = LearnedFooters.Learner()
+        // Two chats: one message change each, then the same screen read many times.
+        for name in ["Sam", "Jordan"] {
+            let status = "\(name) has notifications silenced"
+            learner.observe(zone: writing(status, beyond: "first message here"), chat: "title:\(name)")
+            learner.observe(zone: writing(status, beyond: "second message here"), chat: "title:\(name)")
+            for _ in 0..<10 { learner.observe(zone: writing(status, beyond: "second message here"), chat: "title:\(name)") }
+        }
+        #expect(learner.learned.isEmpty)
+        // Three chats where the screen never changes: nothing counts at all.
+        var still = LearnedFooters.Learner()
+        for name in ["Sam", "Jordan", "Priya", "Lee"] {
+            for _ in 0..<10 { still.observe(zone: writing("\(name) has notifications silenced", beyond: "same message"), chat: "title:\(name)") }
+        }
+        #expect(still.learned.isEmpty)
+    }
+
+    @Test func ocrJitterInTheMessageIsNotAChange() {
+        var learner = LearnedFooters.Learner()
+        for name in ["Sam", "Jordan", "Priya"] {
+            learner.observe(zone: writing("talk soon and take care", beyond: "how was the trip to Lisbon"), chat: "title:\(name)")
+            learner.observe(zone: writing("talk soon and take care", beyond: "how was the trip to Lisb0n"), chat: "title:\(name)")
+        }
+        #expect(learner.learned.isEmpty)
+    }
+
+    @Test func interfaceAndOtherZoneLinesStillCountOnEveryRead() {
+        var learner = LearnedFooters.Learner()
+        for (i, row) in ["Opus 5.5 • Medium • Auto • a", "Opus 5.5 • Medium • Auto • b", "Opus 5.5 • Medium • Auto • c"].enumerated() {
+            learner.observe(zone: [FooterZoneLine(text: row)], chat: "day:\(i)")
+        }
+        #expect(!learner.learned.isEmpty)
+    }
+
+    @Test func pipelineMarksTheWritingLineAndWhatIsBeyondIt() {
+        let field = CGRect(x: 100, y: 600, width: 500, height: 20)
+        func line(_ t: String, _ y: CGFloat) -> OCRLine {
+            OCRLine(text: t, confidence: 0.9, rect: CGRect(x: 110, y: y, width: 300, height: 16))
+        }
+        let lines = [line("Are we still on for dinner tonight?", 500),
+                     line("Sam has notifications silenced", 570)]
+        let out = ScreenTextPipeline.process(lines: lines, caret: CGPoint(x: 110, y: 610), field: field, maxCharacters: 4000)
+        #expect(out?.footerZone == [FooterZoneLine(text: "Sam has notifications silenced", writing: true,
+                                                   beyond: "Are we still on for dinner tonight?")])
     }
 }

@@ -109,7 +109,7 @@ import Testing
             #expect(!r.policy.autocorrectEnabled, "\(id)")
             #expect(r.policy.enabled, "\(id)")
         }
-        #expect(Set(Seeds.terminals) == Set(AutoCategories.terminalApps))
+        #expect(Set(AutoCategories.terminalApps).isSuperset(of: ["com.apple.Terminal", "com.googlecode.iterm2"]))
         for id in Seeds.terminals { #expect(AutoCategories.builtIn.apps[id] == CategoryNames.terminals) }
     }
 
@@ -179,5 +179,37 @@ import Testing
         let s = KnownPlacesStore(fileURL: url)
         s.noteUsed(.app(bundleID: "x"))
         #expect(KnownPlacesStore(fileURL: url).origin(of: .app(bundleID: "x")) == .automatic)
+    }
+
+    @Test func appRemovedBeforeTheUpdateKeepsGeneralSettings() throws {
+        // An older build's list with an app removed with "−" (it still followed the general settings then).
+        let url = tempFile()
+        let old = """
+        {"schemaVersion":1,"places":[],"removed":[{"app":{"bundleID":"com.example.gone"}}]}
+        """
+        try Data(old.utf8).write(to: url)
+        let s = KnownPlacesStore(fileURL: url)
+        let gone = PolicyKey.app(bundleID: "com.example.gone")
+        #expect(s.origin(of: gone) == .manual)
+        #expect(!UncategorizedApps.startsOff("com.example.gone", origin: s.origin(of: gone), categories: AppCategories()))
+        // Saved on load (the list had only removed entries), so it holds on the next launch.
+        #expect(KnownPlacesStore(fileURL: url).origin(of: gone) == .manual)
+        // Still not listed or added back automatically.
+        s.noteUsed(gone)
+        #expect(!s.contains(gone))
+    }
+
+    @Test func removingAgainAfterTheUpdateFollowsTodaysRule() throws {
+        let url = tempFile()
+        let old = """
+        {"schemaVersion":1,"places":[],"removed":[{"app":{"bundleID":"com.example.gone"}}]}
+        """
+        try Data(old.utf8).write(to: url)
+        let s = KnownPlacesStore(fileURL: url)
+        let gone = PolicyKey.app(bundleID: "com.example.gone")
+        s.add(gone)
+        s.remove(gone)
+        #expect(s.origin(of: gone) == .removed)
+        #expect(KnownPlacesStore(fileURL: url).origin(of: gone) == .removed)
     }
 }

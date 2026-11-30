@@ -116,11 +116,13 @@ struct QuickFeaturesPage: View {
                 art: .symbol("checklist"), title: "Ready to go",
                 message: "Hunch starts with these on. Each one works by itself.")
             TourCard {
-                row("Suggestions", "Finishes your sentence as you type.", \.enabled)
+                row("Suggestions", "Finishes your sentence as you type. Press the key to accept.", \.enabled,
+                    key: settings.settings.bindings.word?.displayName)
                 Divider().padding(.leading, 14)
                 row("Autocorrect", "Catches typos as you type.", \.autocorrectEnabled)
                 Divider().padding(.leading, 14)
-                row("Dictation", "Press the dictation shortcut and speak.", \.dictation.enabled)
+                row("Dictation", "Press the dictation shortcut and speak.", \.dictation.enabled,
+                    key: settings.settings.dictation.shortcut?.displayName)
             }
             .frame(maxWidth: 520)
             Text("Customize Hunch later in Settings from the menu bar.")
@@ -128,15 +130,31 @@ struct QuickFeaturesPage: View {
         }
     }
 
+    /// `key`: the feature's shortcut, shown as a key cap between the text and the switch (under the
+    /// text when the row is too narrow), greyed while the feature is off.
     private func row(_ title: String, _ caption: String,
-                     _ keyPath: WritableKeyPath<HunchSettings, Bool> & Sendable) -> some View {
-        HStack {
-            VStack(alignment: .leading, spacing: 2) {
-                Text(title)
-                Text(caption).font(.caption).foregroundStyle(.secondary)
+                     _ keyPath: WritableKeyPath<HunchSettings, Bool> & Sendable, key: String? = nil) -> some View {
+        let on = settings.settings[keyPath: keyPath]
+        let text = VStack(alignment: .leading, spacing: 2) {
+            Text(title)
+            Text(caption).font(.caption).foregroundStyle(.secondary)
+        }
+        let toggle = Toggle(title, isOn: settings.bind(keyPath)).labelsHidden().toggleStyle(.switch)
+        return ViewThatFits(in: .horizontal) {
+            HStack(spacing: 12) {
+                text.fixedSize(horizontal: true, vertical: false)
+                Spacer(minLength: 8)
+                if let key { ShortcutKeyCap(keys: key, dimmed: !on) }
+                toggle
             }
-            Spacer()
-            Toggle(title, isOn: settings.bind(keyPath)).labelsHidden().toggleStyle(.switch)
+            HStack(spacing: 12) {
+                VStack(alignment: .leading, spacing: 6) {
+                    text
+                    if let key { ShortcutKeyCap(keys: key, dimmed: !on) }
+                }
+                Spacer(minLength: 8)
+                toggle
+            }
         }
         .padding(.horizontal, 14).padding(.vertical, 10)
     }

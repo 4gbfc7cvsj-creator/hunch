@@ -73,6 +73,26 @@ public enum OnboardingFlow {
         QuickStep(rawValue: step.rawValue - 1)
     }
 
+    /// Where the tour is: the path chosen on the first page and each path's page.
+    public struct Position: Equatable, Sendable {
+        public var path: Path?
+        public var step: Step
+        public var quickStep: QuickStep
+        public init(path: Path?, step: Step, quickStep: QuickStep) {
+            self.path = path
+            self.step = step
+            self.quickStep = quickStep
+        }
+        /// The first page, with the Quick Start / Custom Setup choice.
+        public static let start = Position(path: nil, step: .welcome, quickStep: .intro)
+    }
+
+    /// Where the tour opens when it is shown: a closed tour starts again at the first page's choice
+    /// (whichever path was taken before, and also after it was finished); an open one keeps its page.
+    public static func reopened(_ position: Position, windowVisible: Bool) -> Position {
+        windowVisible ? position : .start
+    }
+
     /// True when the tour was never finished, or finished in an older version of it.
     public static func needsTour(completedVersion: Int?) -> Bool {
         guard let completedVersion else { return true }

@@ -127,4 +127,19 @@ enum SecretFixtures {
         #expect(!SecretSanitizer.isOnlyRedacted("Plain copied text."))
         #expect(!SecretSanitizer.isOnlyRedacted(SecretSanitizer.redact("Key: \(SecretFixtures.aws)")))
     }
+
+    @Test func loggableTailChecksTheWholeTextBeforeCutting() {
+        let key = "sk-" + String(repeating: "a1B2c3D4", count: 5)
+        let text = "my key is " + key + " and some words after it"
+        // Cut so only the key's tail is left: on its own it no longer looks like a key.
+        let limit = text.count - 15
+        #expect(!SecretSanitizer.containsSecret(String(text.suffix(limit))))
+        #expect(SecretSanitizer.loggableTail(text, limit: limit) == nil)
+    }
+
+    @Test func loggableTailStartsAtAWord() {
+        #expect(SecretSanitizer.loggableTail("hello wonderful world", limit: 9) == "world")
+        #expect(SecretSanitizer.loggableTail("hello wonderful world", limit: 16) == "wonderful world")
+        #expect(SecretSanitizer.loggableTail("short", limit: 300) == "short")
+    }
 }

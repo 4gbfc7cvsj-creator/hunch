@@ -108,6 +108,12 @@ private struct RecordControl: View {
                 }
                 .help("Writes every entry to one file in ~/Library/Logs/Hunch until you stop, close this window or quit Hunch. "
                       + "It\u{2019}s listed under Privacy & Data \u{2192} Saved logs.")
+                if let note = model.recordingStopNote {
+                    Text(note)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(2)
+                }
                 if failed {
                     Text("Couldn\u{2019}t create the file in ~/Library/Logs/Hunch.")
                         .font(.caption)

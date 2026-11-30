@@ -75,12 +75,22 @@ public enum ConfidenceTrim {
         let bytes = Array(text.utf8)
         // Word starts: the byte offset of each token that raises the word count, and the spans before it.
         var starts: [(byte: Int, spans: Int)] = []
+        var tokenStarts: [Int] = []
         var offset = 0
         var words = 0
         for (i, span) in spans.enumerated() {
+            tokenStarts.append(offset)
             let end = min(offset + span.byteCount, bytes.count)
             let count = TextRules.wordCount(String(decoding: bytes[..<end], as: UTF8.self))
-            if count > words { starts.append((offset, i)); words = count }
+            if count > words {
+                // A character split over two tokens counts when its last byte comes in: its word starts at
+                // its first byte, inside an earlier token, so never cut between its bytes.
+                var start = offset
+                while start > 0, start < bytes.count, bytes[start] & 0xC0 == 0x80 { start -= 1 }
+                let token = tokenStarts.lastIndex { $0 <= start } ?? i
+                starts.append((start, token))
+                words = count
+            }
             offset = end
         }
         func mean(_ n: Int) -> Float {

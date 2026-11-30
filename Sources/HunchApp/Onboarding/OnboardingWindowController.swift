@@ -50,12 +50,11 @@ final class OnboardingWindowController: NSWindowController, NSWindowDelegate {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("unused") }
 
-    /// Brings the tour up; a closed tour starts again at Welcome, an open one keeps its step.
+    /// Brings the tour up; a closed tour starts again at the first page's choice, an open one keeps its page.
     func show() {
-        if window?.isVisible != true {
-            model.step = .welcome
-            window?.center()
-        }
+        let visible = window?.isVisible == true
+        model.position = OnboardingFlow.reopened(model.position, windowVisible: visible)
+        if !visible { window?.center() }
         model.permissions.startPolling()
         showWindow(nil)
         // As for Settings: a menu-bar app isn't always granted activation by the cooperative call.
@@ -65,7 +64,10 @@ final class OnboardingWindowController: NSWindowController, NSWindowDelegate {
     }
 
     /// Diagnostics: shows a given step (the snapshot hook).
-    func select(_ step: OnboardingFlow.Step) { model.step = step }
+    func select(_ step: OnboardingFlow.Step) {
+        model.path = .custom
+        model.step = step
+    }
 
     func windowWillClose(_ notification: Notification) {
         model.permissions.stopPolling()

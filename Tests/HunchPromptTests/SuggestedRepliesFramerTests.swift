@@ -101,6 +101,9 @@ import Testing
         #expect(WriteForMeFramer.repliesSidesLine(screen: mine)?.contains("output only NONE") == true)
         let group = "Me: who's bringing the board?\nRiley: I can bring it"
         #expect(WriteForMeFramer.repliesSidesLine(screen: group)?.contains("\"I can bring it\"") == true)
+        // A full-width colon (Chinese and Japanese chats) is a label too.
+        let wide = "Them\u{FF1A} \u{4ECA}\u{5929}\u{4F86}\u{55CE}\nMe\u{FF1A} \u{597D}\nThem\u{FF1A} \u{5E7E}\u{9EDE}"
+        #expect(WriteForMeFramer.repliesSidesLine(screen: wide)?.contains("their newest message is \"\u{5E7E}\u{9EDE}\"") == true)
         // No labels (Claude Code, email): nothing added; times like "5:05 PM" aren't labels.
         #expect(WriteForMeFramer.repliesSidesLine(screen: "Done testing or skip testing?\nToday 5:05 PM") == nil)
     }

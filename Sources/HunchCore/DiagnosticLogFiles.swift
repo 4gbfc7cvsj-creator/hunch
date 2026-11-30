@@ -40,23 +40,31 @@ public enum DiagnosticLogFiles {
 /// Record to disk: while on, every console entry is appended to one file. An entry is written once
 /// it has settled (the app adds what was shown and what the user did shortly after a request): when
 /// `settleCount` newer entries have come in or it is `settleSeconds` old. `stop()` writes the rest and
-/// closes the file, so nothing is lost when the console closes or the app quits. Thread-safe.
+/// closes the file, so nothing is lost when the console closes or the app quits. A recording left on stops
+/// by itself at `maxBytes` (a note at the end of the file says so), so it can't fill the disk. Thread-safe.
 public final class DiagnosticRecording: Sendable {
     public static let settleCount = 3
     public static let settleSeconds: TimeInterval = 10
+    /// 50 MB: days of busy typing.
+    public static let defaultMaxBytes = 50 * 1024 * 1024
 
     public let url: URL
     private struct State {
         var handle: FileHandle?
         var written: Set<Int> = []
         var count = 0
+        var bytes = 0
+        var stoppedAtLimit = false
     }
     private let state: Mutex<State>
     private let now: @Sendable () -> Date
+    public let maxBytes: Int
 
     /// Creates the file and starts recording.
-    public init(directory: URL = DrawDebugLog.logDirectory, now: @escaping @Sendable () -> Date = { Date() }) throws {
+    public init(directory: URL = DrawDebugLog.logDirectory, maxBytes: Int = defaultMaxBytes,
+                now: @escaping @Sendable () -> Date = { Date() }) throws {
         self.now = now
+        self.maxBytes = maxBytes
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let url = DiagnosticLogFiles.uniqueURL(prefix: "console-recording", date: now(), in: directory)
         let header = "Hunch diagnostic console recording, started \(ISO8601DateFormatter().string(from: now()))\n"
@@ -64,8 +72,11 @@ public final class DiagnosticRecording: Sendable {
         let handle = try FileHandle(forWritingTo: url)
         try handle.seekToEnd()
         self.url = url
-        state = Mutex(State(handle: handle))
+        state = Mutex(State(handle: handle, bytes: header.utf8.count))
     }
+
+    /// The recording stopped by itself at `maxBytes`.
+    public var stoppedAtLimit: Bool { state.withLock { $0.stoppedAtLimit } }
 
     public var isRecording: Bool { state.withLock { $0.handle != nil } }
 
@@ -96,8 +107,18 @@ public final class DiagnosticRecording: Sendable {
             for e in entries.reversed() where !s.written.contains(e.id) {
                 s.written.insert(e.id)
                 s.count += 1
-                let text = "\n──────── entry \(e.id) ────────\n" + e.plainText() + "\n"
-                try? handle.write(contentsOf: Data(text.utf8))
+                let data = Data(("\n──────── entry \(e.id) ────────\n" + e.plainText() + "\n").utf8)
+                try? handle.write(contentsOf: data)
+                s.bytes += data.count
+                if s.bytes >= maxBytes {
+                    let note = "\n──────── recording stopped: the file reached \(maxBytes / 1_048_576) MB ────────\n"
+                    try? handle.write(contentsOf: Data(note.utf8))
+                    try? handle.synchronize()
+                    try? handle.close()
+                    s.handle = nil
+                    s.stoppedAtLimit = true
+                    return
+                }
             }
             try? handle.synchronize()
         }

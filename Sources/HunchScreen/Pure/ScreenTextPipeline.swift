@@ -14,7 +14,7 @@ public struct ScreenPipelineResult: Sendable, Equatable {
     /// Interface lines next to the field (status boxes, toolbars) dropped (`InterfaceLines`).
     public var interfaceDropped = 0
     /// The field's zone lines (`InterfaceLines.scan`), for learning footers; kept in memory only.
-    public var footerZone: [String] = []
+    public var footerZone: [FooterZoneLine] = []
     /// Of `interfaceDropped`, lines dropped because they match a learned footer.
     public var learnedFootersDropped = 0
     /// Lines labeled with a speaker (`ChatSides`); 0 when the layout was not two-sided or labels were off.
@@ -123,7 +123,7 @@ public enum ScreenTextPipeline {
             field != nil ? item.distance >= belowFieldOffset : item.rect.midY > caret.y
         }
         var interfaceRun = Set<Int>()
-        var footerZone: [String] = []
+        var footerZone: [FooterZoneLine] = []
         var learnedDropped = 0
         for below in [false, true] {
             let side = items.indices.filter { isBelow(items[$0]) == below }.sorted { items[$0].distance < items[$1].distance }
@@ -133,7 +133,12 @@ public enum ScreenTextPipeline {
             let texts = side.prefix(stop).map { items[$0].text }
             let scan = InterfaceLines.scan(texts, learned: learnedFooters)
             for i in scan.dropped { interfaceRun.insert(side[i]) }
-            footerZone += scan.zone.map { texts[$0] }
+            for i in scan.zone {
+                let writing = i == scan.writing
+                // Beyond is read from the whole side (a list chat's header row past the stop counts).
+                let beyond = writing && i + 1 < side.count ? items[side[i + 1]].text : nil
+                footerZone.append(FooterZoneLine(text: texts[i], writing: writing, beyond: beyond))
+            }
             if !learnedFooters.isEmpty {
                 learnedDropped += scan.dropped.filter { LearnedFooters.matchesAny(texts[$0], learnedFooters) }.count
             }

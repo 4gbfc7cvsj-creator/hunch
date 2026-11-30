@@ -85,7 +85,7 @@ public final class LocalCompletionEngine: CompletionEngine {
     static func screenStartLine(content: String, framed: String?) -> String? {
         guard let framed else { return nil }
         let lines = content.split(separator: "\n", omittingEmptySubsequences: false)
-        for i in lines.indices {
+        for i in lines.indices where !lines[i].trimmingCharacters(in: .whitespaces).isEmpty {
             let tail = lines[i...].joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
             if !tail.isEmpty, framed.contains(tail) { return String(lines[i]) }
         }
@@ -196,13 +196,15 @@ public final class LocalCompletionEngine: CompletionEngine {
         let fieldKey = Self.fieldKey(request.context.field)
         let screenStarts = self.screenStarts
         let input: PromptInput = {
-            let sticky = PromptCacheSwitches.screenStickyLines && !prewarmOnly
+            let sticky = PromptCacheSwitches.screenStickyLines
             guard screenWindow || sticky, let screen = request.input.screenContext else { return request.input }
             var i = request.input
             if sticky {
+                // A prewarm frames the same kept text as the request after it, without moving the memory.
                 let lines = screen.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
-                let kept = ScreenStickyLines.apply(previous: screenStarts.lines(for: fieldKey), new: lines)
-                screenStarts.setLines(kept, for: fieldKey)
+                let kept = ScreenStickyLines.apply(previous: screenStarts.lines(for: fieldKey), new: lines,
+                                                   keepsDigitEdits: PromptCacheSwitches.stickyKeepsDigitEdits)
+                if !prewarmOnly { screenStarts.setLines(kept, for: fieldKey) }
                 i.screenContext = kept.joined(separator: "\n")
             }
             if screenWindow {
@@ -598,19 +600,27 @@ extension LlamaSession: PromptKeepingSession {}
 /// Each field's screen-block start line for the line-anchored screen window, bounded.
 /// Also each field's last screen lines for sticky screen lines.
 final class ScreenStartMemory: Sendable {
-    private struct Entry { var start: String?; var lines: [String] = [] }
-    private let entries = Mutex<[Int: Entry]>([:])
+    private struct Entry { var start: String?; var lines: [String] = []; var used = 0 }
+    private struct State { var entries: [Int: Entry] = [:]; var clock = 0 }
+    private let state = Mutex(State())
     static let capacity = 64
-    func start(for key: Int) -> String? { entries.withLock { $0[key]?.start } }
-    func lines(for key: Int) -> [String] { entries.withLock { $0[key]?.lines ?? [] } }
+    func start(for key: Int) -> String? { state.withLock { $0.entries[key]?.start } }
+    func lines(for key: Int) -> [String] { state.withLock { $0.entries[key]?.lines ?? [] } }
     func set(_ line: String?, for key: Int) { update(key) { $0.start = line } }
     func setLines(_ lines: [String], for key: Int) { update(key) { $0.lines = lines } }
+    var count: Int { state.withLock { $0.entries.count } }
+    /// Full: the field written least recently is forgotten, not every field at once.
     private func update(_ key: Int, _ change: (inout Entry) -> Void) {
-        entries.withLock {
-            if $0.count >= Self.capacity, $0[key] == nil { $0.removeAll() }
-            var e = $0[key] ?? Entry()
+        state.withLock { s in
+            if s.entries.count >= Self.capacity, s.entries[key] == nil,
+               let oldest = s.entries.min(by: { $0.value.used < $1.value.used })?.key {
+                s.entries[oldest] = nil
+            }
+            s.clock += 1
+            var e = s.entries[key] ?? Entry()
             change(&e)
-            $0[key] = e
+            e.used = s.clock
+            s.entries[key] = e
         }
     }
 }

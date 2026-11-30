@@ -71,6 +71,44 @@ final class OverlayLayoutTests: XCTestCase {
         XCTAssertEqual(OverlayLayout.fitWholeWords("我們明天見面吧", maxWidth: 30, measure: m), "我們明")
         XCTAssertEqual(OverlayLayout.fitWholeWords("hi there", maxWidth: 0, measure: m), "")
     }
+    func testFitAtEdge() {
+        let m: (String) -> CGFloat = { CGFloat($0.count) * 10 }
+        typealias Fit = OverlayLayout.EdgeFit
+        // First word fits: the whole-word cut as before, no chip.
+        XCTAssertEqual(OverlayLayout.fitAtEdge(" presses the key", maxWidth: 100, screenWidth: 500, measure: m),
+                       Fit(text: " presses"))
+        // Everything fits.
+        XCTAssertEqual(OverlayLayout.fitAtEdge("hi", maxWidth: 100, screenWidth: 500, measure: m), Fit(text: "hi"))
+        // First word doesn't fit: the whole word on a chip (the "p" bug).
+        XCTAssertEqual(OverlayLayout.fitAtEdge("presses the key", maxWidth: 15, screenWidth: 500, measure: m),
+                       Fit(text: "presses", chip: true))
+        XCTAssertEqual(OverlayLayout.fitAtEdge(" presses the key", maxWidth: 25, screenWidth: 500, measure: m),
+                       Fit(text: " presses", chip: true))
+        // A one-word suggestion, and no room at all.
+        XCTAssertEqual(OverlayLayout.fitAtEdge("presses", maxWidth: 0, screenWidth: 500, measure: m),
+                       Fit(text: "presses", chip: true))
+        // Switched off: today's character cut.
+        XCTAssertEqual(OverlayLayout.fitAtEdge("presses the key", maxWidth: 15, screenWidth: 500, chipEnabled: false,
+                                               measure: m), Fit(text: "p"))
+        // Screen edge: 70 + 6 padding against 50 of room moves the chip 26 left.
+        XCTAssertEqual(OverlayLayout.fitAtEdge("presses the key", maxWidth: 15, screenWidth: 50, measure: m),
+                       Fit(text: "presses", chip: true, shiftLeft: 26))
+        // No spaces (traditional Chinese): the character cut while 2+ characters fit, else a short chunk.
+        XCTAssertEqual(OverlayLayout.fitAtEdge("我們明天見面吧", maxWidth: 30, screenWidth: 500, measure: m),
+                       Fit(text: "我們明"))
+        XCTAssertEqual(OverlayLayout.fitAtEdge("我們明天見面吧", maxWidth: 15, screenWidth: 500, measure: m),
+                       Fit(text: "我們明天", chip: true))
+        XCTAssertEqual(OverlayLayout.fitAtEdge("見面", maxWidth: 5, screenWidth: 500, measure: m),
+                       Fit(text: "見面", chip: true))
+        // Japanese mixed with a Latin word counts as no-spaces text.
+        XCTAssertEqual(OverlayLayout.fitAtEdge("明日はOKです", maxWidth: 5, screenWidth: 500, measure: m),
+                       Fit(text: "明日はO", chip: true))
+        // A long token (a link) is treated like text with no spaces.
+        let link = "https://example.com/a/long/path/to/page"
+        XCTAssertEqual(OverlayLayout.fitAtEdge(link, maxWidth: 50, screenWidth: 500, measure: m), Fit(text: "https"))
+        XCTAssertEqual(OverlayLayout.fitAtEdge(link, maxWidth: 5, screenWidth: 500, measure: m),
+                       Fit(text: "http", chip: true))
+    }
     func testCardBelow() {
         let f = OverlayLayout.cardFrame(caretRect: CGRect(x: 100, y: 300, width: 1, height: 18), size: CGSize(width: 200, height: 24), visible: vis)
         XCTAssertEqual(f.minY, 300 - 8 - 24)

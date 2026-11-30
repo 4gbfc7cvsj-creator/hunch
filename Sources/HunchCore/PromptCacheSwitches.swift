@@ -36,6 +36,15 @@ public enum PromptCacheSwitches {
         return UserDefaults.standard.object(forKey: "HunchScreenStickyLines") as? Bool ?? true
     }()
 
+    /// Sticky lines leave a line alone when its digits changed (code review job 35, P1-3): an edited time,
+    /// date, count or price above the newest two lines isn't hidden behind the old read. On by default (the
+    /// user, 2026-11-30); off with `defaults write <bundle id> HunchStickyKeepsDigitEdits -bool NO` or
+    /// `HUNCH_STICKY_KEEPS_DIGIT_EDITS=0`.
+    public static let stickyKeepsDigitEdits: Bool = {
+        if let env = ProcessInfo.processInfo.environment["HUNCH_STICKY_KEEPS_DIGIT_EDITS"] { return env == "1" }
+        return UserDefaults.standard.object(forKey: "HunchStickyKeepsDigitEdits") as? Bool ?? true
+    }()
+
     /// Speaker runs (crunch job 27): the screen block says a chat side's label once per run of that
     /// speaker's lines ("Them:" again only after a "Me:" turn), not on every message group. A block that
     /// starts mid-run still opens with its speaker's label. On by default (the user, 2026-11-29); off with

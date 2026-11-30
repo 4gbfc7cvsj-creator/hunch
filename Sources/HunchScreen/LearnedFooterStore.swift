@@ -1,4 +1,5 @@
 import Foundation
+import HunchCore
 
 /// Learned footers per app (crunch job 28, `PromptCacheSwitches.learnedFooters`): the learned units are
 /// saved (interface text only, digits masked); the candidates being counted stay in memory, since a
@@ -28,11 +29,11 @@ public final class LearnedFooterStore {
 
     public func units(app: String) -> [LearnedFooters.Unit] { (saved[app] ?? []).map(\.unit) }
 
-    /// Counts one read's zone lines for `chat` (`LearnedFooters.chatKey`). Writes only when a unit was learned.
-    public func observe(zoneLines: [String], app: String, chat: String, now: Date = Date()) {
-        guard !zoneLines.isEmpty else { return }
+    /// Counts one read's zone for `chat` (`LearnedFooters.chatKey`). Writes only when a unit was learned.
+    public func observe(zone: [FooterZoneLine], app: String, chat: String, now: Date = Date()) {
+        guard !zone.isEmpty else { return }
         var learner = learners[app] ?? LearnedFooters.Learner(learned: units(app: app))
-        let newly = learner.observe(zoneLines: zoneLines, chat: chat)
+        let newly = learner.observe(zone: zone, chat: chat)
         learners[app] = learner
         guard !newly.isEmpty else { return }
         let list = (saved[app] ?? []) + newly.map { Entry(unit: $0, learnedAt: now) }

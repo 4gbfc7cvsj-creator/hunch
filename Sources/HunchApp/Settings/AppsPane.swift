@@ -36,16 +36,21 @@ final class AppsModel {
     /// Saves the "Write for me" shape library into the general settings.
     @ObservationIgnored private let saveShapes: (WriteShapeLibrary) -> Void
     @ObservationIgnored private var observer: (any NSObjectProtocol)?
+    /// Website icons and short names the user fetched (Fetch Website Icons… in the grid).
+    let siteIcons: SiteIconStore
 
     enum CategoryNaming: Identifiable {
         /// A new category with this place in it.
         case new(PolicyKey)
+        /// A new category with both places in it (one app dropped onto another in the grid).
+        case group(PolicyKey, PolicyKey)
         /// A new, empty category (+ under Categories).
         case create
         case rename(String)
         var id: String {
             switch self {
             case .new(let key): "new:\(key)"
+            case .group(let a, let b): "group:\(a):\(b)"
             case .create: "create"
             case .rename(let old): "rename:" + old
             }
@@ -54,7 +59,9 @@ final class AppsModel {
 
     init(store: any AppPolicyStoring, places: KnownPlacesStore, onChange: @escaping () -> Void = {},
          general: @escaping () -> HunchSettings,
-         saveShapes: @escaping (WriteShapeLibrary) -> Void = { _ in }) {
+         saveShapes: @escaping (WriteShapeLibrary) -> Void = { _ in },
+         siteIcons: SiteIconStore = .shared) {
+        self.siteIcons = siteIcons
         self.general = general
         self.saveShapes = saveShapes
         self.store = store
@@ -98,6 +105,13 @@ final class AppsModel {
         case .domain(let pattern): pattern
         case .category(let name): name
         }
+    }
+
+    /// The name under an icon in the grid: a website's fetched short name, else its address trimmed to
+    /// wrap at the dots; an app's or category's title.
+    func shortTitle(_ key: PolicyKey) -> String {
+        guard case .domain(let pattern) = key else { return title(key) }
+        return siteIcons.shortName(forPattern: pattern) ?? SiteIdentity.label(forPattern: pattern)
     }
 
     func seed(for key: PolicyKey) -> AppPolicyPatch? { Seeds.table[key] }
@@ -236,6 +250,7 @@ final class AppsModel {
     func remove(_ key: PolicyKey) {
         try? store.setPatch(nil, for: key)
         places.remove(key)
+        if case .domain(let pattern) = key { siteIcons.forget(pattern: pattern) }
         if selection == key { selection = nil }
         reloadApps()
         onChange()
@@ -308,6 +323,16 @@ final class AppsModel {
     func startsOff(_ key: PolicyKey) -> Bool {
         guard case .app(let id) = key else { return false }
         return UncategorizedApps.startsOff(id, origin: places.origin(of: key), categories: categories)
+    }
+
+    /// Hunch does nothing here: suggestions and autocorrect both come to Off (own choice, else what
+    /// Default is). A site with no choice follows its browser, so only its own or its category's Off counts.
+    func isOff(_ key: PolicyKey) -> Bool {
+        guard key.isPlace else { return false }
+        let own = patch(key), base = inherited(key), cat = categoryPatch(for: key)
+        let suggestions = own.enabled ?? base?.suggestions ?? cat?.enabled
+        let autocorrect = own.autocorrectEnabled ?? base?.autocorrect ?? cat?.autocorrectEnabled
+        return suggestions == false && autocorrect == false
     }
 
     /// In a category only because Hunch knows the app or site (the user hasn't picked one).
@@ -389,6 +414,11 @@ final class AppsModel {
 struct AppsPane: View {
     @Bindable var model: AppsModel
     @State private var search = ""
+    /// The icon grid (the default) or the list, remembered between visits.
+    enum Style: String { case list, grid }
+    @AppStorage("appsViewStyle") private var style: Style = .grid
+    /// The category folder open in the grid.
+    @State private var openFolder: String?
     /// The category a website being added goes into; .some(nil) = no category. nil = sheet closed.
     @State private var addingSite: String?? = nil
     @State private var newSite = ""
@@ -458,12 +488,128 @@ struct AppsPane: View {
                 })
     }
 
+    /// Snapshot tool only: opens in the grid, with this folder open and this search typed.
+    init(model: AppsModel, snapshot: (folder: String?, search: String)? = nil, sheetOnly: Bool = false) {
+        self.model = model
+        self.sheetOnly = sheetOnly
+        if let snapshot {
+            _openFolder = State(initialValue: snapshot.folder)
+            _search = State(initialValue: snapshot.search)
+            _style = AppStorage(wrappedValue: .grid, "appsSnapshotViewStyle")
+        }
+    }
+
+    /// Snapshot tool only: just the grid's settings sheet, for the selected app.
+    private let sheetOnly: Bool
+
     var body: some View {
+        if sheetOnly { settingsSheet } else { pane }
+    }
+
+    private var pane: some View {
+        Group {
+            if style == .grid { gridBody } else { listBody }
+        }
+        .onAppear { model.reloadApps(); if style == .list { reveal(model.selection) } }
+        .onChange(of: model.selection) { _, key in if style == .list { reveal(key) } }
+        .onChange(of: style) { _, _ in model.selection = nil; openFolder = nil }
+        .confirmationDialog(confirmTitle, isPresented: Binding(get: { confirmRemove != nil },
+                                                              set: { if !$0 { confirmRemove = nil } })) {
+            Button(isCategory(confirmRemove) ? "Delete" : "Remove", role: .destructive) {
+                if case .category(let name)? = confirmRemove {
+                    model.deleteCategory(name)
+                    if openFolder.map({ AppCategories.same($0, name) }) == true { openFolder = nil }
+                } else if let key = confirmRemove { model.remove(key) }
+                confirmRemove = nil
+            }
+        } message: {
+            if isCategory(confirmRemove) {
+                Text("Its settings are deleted and its apps and websites move to No category. What Hunch learned there is kept.")
+            } else {
+                Text("Its settings and category are removed and it won\u{2019}t be added automatically again; use + to add it back. What Hunch learned there is kept.")
+            }
+        }
+        // While the grid's settings sheet is up, the naming prompt is presented from the sheet instead.
+        .sheet(item: Binding(get: { gridSheetOpen ? nil : model.naming }, set: { model.naming = $0 })) { mode in
+            namingSheet(mode)
+        }
+        .sheet(isPresented: Binding(get: { addingSite != nil && !gridSheetOpen }, set: { if !$0 { addingSite = nil } })) {
+            addSiteSheet
+        }
+        .sheet(isPresented: Binding(get: { gridSheetOpen }, set: { if !$0 { model.selection = nil } })) {
+            settingsSheet
+        }
+    }
+
+    private var searchField: some View {
+        TextField("Search apps, websites, categories", text: $search)
+            .textFieldStyle(.roundedBorder)
+    }
+
+    private var styleToggle: some View {
+        Picker("View", selection: $style) {
+            Image(systemName: "list.bullet").help("Show as a list").tag(Style.list)
+                .accessibilityLabel("List")
+            Image(systemName: "square.grid.2x2").help("Show as icons").tag(Style.grid)
+                .accessibilityLabel("Icons")
+        }
+        .pickerStyle(.segmented)
+        .labelsHidden()
+        .fixedSize()
+    }
+
+    // MARK: Grid
+
+    /// The grid shows an app's or category's settings in a sheet (the list shows them beside it).
+    private var gridSheetOpen: Bool { style == .grid && model.selection != nil }
+
+    private var gridBody: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 8) {
+                searchField
+                styleToggle
+            }
+            .padding(8)
+            AppsGrid(model: model, search: search, openFolder: $openFolder,
+                     confirmRemove: { confirmRemove = $0 },
+                     addApp: { model.chooseApps($0) },
+                     addSite: { startAddingSite(into: $0) })
+            Divider()
+            bottomBar
+        }
+    }
+
+    /// Today's settings rows, in one column, with Done (or Esc) to close.
+    private var settingsSheet: some View {
+        VStack(spacing: 0) {
+            if let key = model.selection {
+                PatchEditor(model: model, key: key).id(key)
+            }
+            Divider()
+            HStack {
+                Spacer()
+                Button("Done") { model.selection = nil }
+                    .keyboardShortcut(.cancelAction)
+            }
+            .padding(12)
+        }
+        .frame(width: 580, height: 600)
+        .sheet(item: $model.naming) { mode in namingSheet(mode) }
+        .sheet(isPresented: Binding(get: { addingSite != nil }, set: { if !$0 { addingSite = nil } })) {
+            addSiteSheet
+        }
+    }
+
+    // MARK: List
+
+    private var listBody: some View {
         HSplitView {
             VStack(spacing: 0) {
-                TextField("Search apps, websites, categories", text: $search)
-                    .textFieldStyle(.roundedBorder)
-                    .padding(8)
+                HStack(spacing: 8) {
+                    searchField
+                    styleToggle
+                }
+                .padding(8)
                 List(selection: $model.selection) {
                     ForEach(groups) { group in groupView(group) }
                 }
@@ -486,26 +632,6 @@ struct AppsPane: View {
                 }
             }
             .frame(minWidth: 320, maxWidth: .infinity, maxHeight: .infinity)
-        }
-        .onAppear { model.reloadApps(); reveal(model.selection) }
-        .onChange(of: model.selection) { _, key in reveal(key) }
-        .confirmationDialog(confirmTitle, isPresented: Binding(get: { confirmRemove != nil },
-                                                              set: { if !$0 { confirmRemove = nil } })) {
-            Button(isCategory(confirmRemove) ? "Delete" : "Remove", role: .destructive) {
-                if case .category(let name)? = confirmRemove { model.deleteCategory(name) }
-                else if let key = confirmRemove { model.remove(key) }
-                confirmRemove = nil
-            }
-        } message: {
-            if isCategory(confirmRemove) {
-                Text("Its settings are deleted and its apps and websites move to No category. What Hunch learned there is kept.")
-            } else {
-                Text("Its settings and category are removed and it won\u{2019}t be added automatically again; use + to add it back. What Hunch learned there is kept.")
-            }
-        }
-        .sheet(item: $model.naming) { mode in namingSheet(mode) }
-        .sheet(isPresented: Binding(get: { addingSite != nil }, set: { if !$0 { addingSite = nil } })) {
-            addSiteSheet
         }
     }
 
@@ -627,12 +753,15 @@ struct AppsPane: View {
             .menuIndicator(.hidden)
             .fixedSize()
             .help(selectedCategory.map { "Add an app or website to \($0), or a new category" } ?? "Add an app, website or category")
-            Button {
-                confirmRemove = model.selection
-            } label: { Image(systemName: "minus").frame(width: 22, height: 18) }
-                .buttonStyle(.borderless)
-                .help(isCategory(model.selection) ? "Delete the selected category" : "Remove the selected app or website")
-                .disabled(!canRemoveSelection)
+            // In the grid, Remove and Delete are in each icon's and folder's menu.
+            if style == .list {
+                Button {
+                    confirmRemove = model.selection
+                } label: { Image(systemName: "minus").frame(width: 22, height: 18) }
+                    .buttonStyle(.borderless)
+                    .help(isCategory(model.selection) ? "Delete the selected category" : "Remove the selected app or website")
+                    .disabled(!canRemoveSelection)
+            }
             Spacer()
         }
         .padding(.horizontal, 8)
@@ -641,7 +770,8 @@ struct AppsPane: View {
 
     /// The category to add into: the selected category, or the selected item's.
     private var selectedCategory: String? {
-        switch model.selection {
+        if style == .grid { return openFolder }
+        return switch model.selection {
         case .category(let name)?: name
         case let key?: model.category(key)
         case nil: nil
@@ -705,7 +835,7 @@ struct AppsPane: View {
     private func namingSheet(_ mode: AppsModel.CategoryNaming) -> some View {
         VStack(alignment: .leading, spacing: 12) {
             switch mode {
-            case .new, .create:
+            case .new, .group, .create:
                 Text("New category").font(.headline)
                 Text("Apps and websites in a category share what Hunch learned there and follow the category\u{2019}s settings.")
                     .font(.caption).foregroundStyle(.secondary).frame(width: 280, alignment: .leading)
@@ -741,8 +871,14 @@ struct AppsPane: View {
         case .new(let key):
             // An existing name just puts the place in that category.
             model.setCategory(taken ?? name, for: key)
+        case .group(let a, let b):
+            model.setCategory(taken ?? name, for: a)
+            model.setCategory(taken ?? name, for: b)
+            if style == .grid { openFolder = taken ?? name }
         case .create:
             guard model.createCategory(name) else { nameTaken = true; return }
+            // In the grid a new category opens as a folder rather than its settings.
+            if style == .grid { model.selection = nil; openFolder = name }
         case .rename(let old):
             if let taken, !AppCategories.same(taken, old) { nameTaken = true; return }
             model.renameCategory(old, to: name)
@@ -783,8 +919,12 @@ private struct PlaceRow: View {
             } else {
                 Image(systemName: "app.dashed").foregroundStyle(.secondary)
             }
-        case .domain:
-            Image(systemName: "globe").foregroundStyle(.secondary)
+        case .domain(let pattern):
+            if let image = model.siteIcons.icon(forPattern: pattern) {
+                Image(nsImage: image).resizable().clipShape(RoundedRectangle(cornerRadius: 3.5, style: .continuous))
+            } else {
+                Image(systemName: "globe").foregroundStyle(.secondary)
+            }
         case .category:
             Image(systemName: "folder").foregroundStyle(.secondary)
         }
@@ -794,6 +934,31 @@ private struct PlaceRow: View {
         let current = model.category(key)
         let automatic = model.isAutomatic(key)
         return Menu {
+            CategoryChoices(model: model, key: key)
+        } label: {
+            Text(current ?? "Category")
+                .font(.callout)
+                .italic(automatic)
+                .foregroundStyle(current == nil ? .tertiary : .secondary)
+        }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(current == nil ? .hidden : .visible)
+        .fixedSize()
+        .help(automatic
+              ? "Put in \u{201C}\(current ?? "")\u{201D} automatically. Apps and websites in a category share learned words and follow its settings."
+              : "Apps and websites in the same category share learned words and follow the category\u{2019}s settings.")
+    }
+}
+
+/// The category choices for an app or website: Automatic (when Hunch knows it), No category, each
+/// category, New Category…, Rename. Shared by the list's menu and the grid's context menu.
+struct CategoryChoices: View {
+    let model: AppsModel
+    let key: PolicyKey
+
+    var body: some View {
+        let current = model.category(key)
+        let automatic = model.isAutomatic(key)
             if let auto = model.automaticCategory(key) {
                 Button { model.useAutomaticCategory(for: key) } label: {
                     if automatic { Label("Automatic (\(auto))", systemImage: "checkmark") } else { Text("Automatic (\(auto))") }
@@ -813,18 +978,6 @@ private struct PlaceRow: View {
             if let current, !model.isPreset(current) {
                 Button("Rename \u{201C}\(current)\u{201D}\u{2026}") { model.naming = .rename(current) }
             }
-        } label: {
-            Text(current ?? "Category")
-                .font(.callout)
-                .italic(automatic)
-                .foregroundStyle(current == nil ? .tertiary : .secondary)
-        }
-        .menuStyle(.borderlessButton)
-        .menuIndicator(current == nil ? .hidden : .visible)
-        .fixedSize()
-        .help(automatic
-              ? "Put in \u{201C}\(current ?? "")\u{201D} automatically. Apps and websites in a category share learned words and follow its settings."
-              : "Apps and websites in the same category share learned words and follow the category\u{2019}s settings.")
     }
 }
 

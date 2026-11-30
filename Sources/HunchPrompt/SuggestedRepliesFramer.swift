@@ -69,8 +69,9 @@ extension WriteForMeFramer {
         // model answer as "Me: …").
         let labels = SpeakerLabel.labels(inScreen: screen)
         for line in screen.split(separator: "\n") {
-            guard let colon = line.firstIndex(of: ":") else { continue }
-            let label = line[..<colon], text = line[line.index(after: colon)...].trimmingCharacters(in: .whitespaces)
+            guard let colon = line.firstIndex(where: { $0 == ":" || $0 == "\u{FF1A}" }) else { continue }
+            let label = line[..<colon].trimmingCharacters(in: .whitespaces)
+            let text = line[line.index(after: colon)...].trimmingCharacters(in: .whitespaces)
             guard !label.isEmpty, label.count <= 30, !label.contains(where: \.isNumber), !text.isEmpty,
                   labels.contains(String(label)) else { continue }
             // "Me" is `ChatSides.meLabel` (HunchScreen).

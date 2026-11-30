@@ -16,6 +16,8 @@ final class DiagnosticConsoleModel {
     private(set) var recording: DiagnosticRecording?
     /// Entries written by the current recording (shown on the button).
     private(set) var recordedCount = 0
+    /// Set when the last recording stopped by itself at its size limit (shown under the button).
+    private(set) var recordingStopNote: String?
     @ObservationIgnored private var settleTimer: Timer?
 
     var selected: DiagnosticRecord? {
@@ -51,6 +53,7 @@ final class DiagnosticConsoleModel {
         guard recording == nil, let r = try? DiagnosticRecording() else { return recording != nil }
         recording = r
         recordedCount = 0
+        recordingStopNote = nil
         r.noteEntries(entries)
         // Entries settle by age too, not only when newer ones arrive.
         settleTimer = Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { [weak self] _ in
@@ -76,6 +79,11 @@ final class DiagnosticConsoleModel {
         guard let recording else { return }
         recording.noteEntries(entries)
         recordedCount = recording.count
+        if recording.stoppedAtLimit {
+            let name = recording.url.lastPathComponent
+            stopRecording()
+            recordingStopNote = "Recording stopped at \(DiagnosticRecording.defaultMaxBytes / 1_048_576) MB. It\u{2019}s in \(name)."
+        }
     }
 
     /// Stops listening and drops what was loaded (the window closed). A recording is finished first.

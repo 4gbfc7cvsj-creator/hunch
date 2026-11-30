@@ -65,13 +65,14 @@ hdiutil verify -quiet "$DMG"
 echo "Built $DMG ($(du -h "$DMG" | cut -f1))"
 
 if [[ -n "$REPO" ]]; then
-  TAG="v$VERSION-$DATE"
+  # The app's update check reads the version from the tag: plain v<version>, nothing after it.
+  TAG="v$VERSION"
   NOTES="$STAGE/notes.md"
   { echo "Download **$NAME.dmg** below, open it, and follow these steps."; echo; echo '```'; printf '%s\n' "$INSTALL"; echo '```'; } > "$NOTES"
   if gh release view "$TAG" --repo "$REPO" >/dev/null 2>&1; then
     gh release upload "$TAG" "$DMG" --repo "$REPO" --clobber
   else
-    gh release create "$TAG" "$DMG" --repo "$REPO" --title "Hunch $VERSION ($DATE)" --notes-file "$NOTES" --latest
+    gh release create "$TAG" "$DMG" --repo "$REPO" --title "Hunch $VERSION" --notes-file "$NOTES" --latest
   fi
   echo "Released $TAG on $REPO"
 fi

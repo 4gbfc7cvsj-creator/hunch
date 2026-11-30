@@ -277,6 +277,20 @@ final class SuggestionCoordinator {
     func handle(_ event: FocusEvent) {
         switch event {
         case .context(let context, let rawGeometry):
+            // An app Hunch hasn't listed yet that starts off: the first typing lists it, nothing else. Its
+            // text isn't kept (only whether the field is empty is used).
+            let policy = policy(bundleID: context.app.bundleID, urlHost: context.urlHost)
+            if policy.listsOnTyping {
+                setEditableFocus(false)
+                latestContext = nil
+                latestRawGeometry = nil
+                latestPlacedGeometry = nil
+                latestBefore = nil
+                latestBlock = nil
+                if !context.before.isEmpty { notePlaceUsed(context) }
+                send(.blocked)
+                return
+            }
             setEditableFocus(true)
             // Key presses typed in another field are not this field's words.
             if let previous = latestBefore?.field, previous != context.field { resetKeyTiming() }
@@ -290,14 +304,6 @@ final class SuggestionCoordinator {
             latestBlock = nil
             let geometry = placedGeometry(rawGeometry, context: context)
             latestPlacedGeometry = (context.field, geometry)
-            let policy = policy(bundleID: context.app.bundleID, urlHost: context.urlHost)
-            // An app Hunch hasn't listed yet that starts off: the first typing lists it, nothing else.
-            if policy.listsOnTyping {
-                setEditableFocus(false)
-                if !context.before.isEmpty { notePlaceUsed(context) }
-                send(.blocked)
-                return
-            }
             // Autocorrect works with suggestions off (globally or for this app); everything else that
             // reads the field (screen context, learning, suggestion requests) waits for suggestions.
             let suggestionsOn = settings().enabled && policy.enabled

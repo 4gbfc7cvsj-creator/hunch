@@ -112,6 +112,15 @@ final class OnboardingModel {
 
     func skipFeatures() { step = OnboardingFlow.skipFeatures(from: step) }
 
+    var position: OnboardingFlow.Position {
+        get { OnboardingFlow.Position(path: path, step: step, quickStep: quickStep) }
+        set {
+            path = newValue.path
+            step = newValue.step
+            quickStep = newValue.quickStep
+        }
+    }
+
     /// The permission poll saw the required grants appear: leave the permissions step by itself.
     func requiredGrantsChanged(to granted: Bool) {
         if granted, onPermissions { advance() }
@@ -523,13 +532,26 @@ struct FixedShortcutRow: View {
         HStack {
             Text(title)
             Spacer()
-            Text(keys)
-                .font(.callout.monospaced())
-                .padding(.horizontal, 8).padding(.vertical, 2)
-                .background(RoundedRectangle(cornerRadius: 5).strokeBorder(Color.secondary.opacity(0.4)))
-                .frame(width: 150, alignment: .center)
+            ShortcutKeyCap(keys: keys).frame(width: 150, alignment: .center)
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 6)
+    }
+}
+
+/// A key drawn as a keyboard button (not recordable). `dimmed` greys it, for a feature switched off.
+struct ShortcutKeyCap: View {
+    let keys: String
+    var dimmed = false
+
+    var body: some View {
+        Text(keys)
+            .font(.callout.monospaced())
+            .lineLimit(1).fixedSize()
+            .padding(.horizontal, 8).padding(.vertical, 2)
+            .background(RoundedRectangle(cornerRadius: 5).strokeBorder(Color.secondary.opacity(0.4)))
+            .foregroundStyle(dimmed ? .tertiary : .primary)
+            .opacity(dimmed ? 0.6 : 1)
+            .accessibilityLabel("Shortcut: \(keys)")
     }
 }

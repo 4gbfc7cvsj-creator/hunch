@@ -81,9 +81,27 @@ import Testing
         let text = try String(contentsOf: r.url, encoding: .utf8)
         #expect(text.contains("After") && !text.contains("Before"))
     }
+
+    @Test func recordingStopsAtItsSizeLimit() throws {
+        let dir = folder()
+        let t = Date()
+        let r = try DiagnosticRecording(directory: dir, maxBytes: 400, now: { t })
+        let entries = (1...40).reversed().map { rec($0, String(repeating: "app", count: 10), at: t) }
+        r.stop(remaining: entries)
+        #expect(r.stoppedAtLimit)
+        #expect(r.count < 40)
+        #expect(!r.isRecording)
+        let text = try String(contentsOf: files(dir)[0], encoding: .utf8)
+        #expect(text.contains("recording stopped"))
+        // Nothing more is written once it stopped.
+        let size = text.utf8.count
+        r.noteEntries([rec(99, "Z", at: t.addingTimeInterval(-60))])
+        #expect(try String(contentsOf: files(dir)[0], encoding: .utf8).utf8.count == size)
+    }
 }
 
 private final class Clock: @unchecked Sendable {
     var now: Date
     init(_ d: Date) { now = d }
+
 }

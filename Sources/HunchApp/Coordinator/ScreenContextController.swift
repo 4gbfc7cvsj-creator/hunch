@@ -242,7 +242,7 @@ final class ScreenContextController {
             guard let self else { return }
             // Footers are counted only with Learn from my writing on, like the rest of Learned data.
             if let footers = self.footers, let zone = excerpt?.footerZone, self.settings().learning.enabled {
-                footers.observe(zoneLines: zone, app: avatarKey, chat: chat)
+                footers.observe(zone: zone, app: avatarKey, chat: chat)
             }
             // Like the rest of Learned data, new avatars are saved only with Learn from my writing on.
             if let learned = excerpt?.learnedAvatars, !learned.isEmpty, self.settings().learning.enabled {

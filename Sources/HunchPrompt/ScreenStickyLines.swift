@@ -16,8 +16,10 @@ public enum ScreenStickyLines {
     /// How far (in lines, after lining up the two reads) a match may be from the new line.
     static let reach = 4
 
-    /// `new` with near-identical lines replaced by their text in `previous`.
-    public static func apply(previous: [String], new: [String]) -> [String] {
+    /// `new` with near-identical lines replaced by their text in `previous`. `keepsDigitEdits`: a line whose
+    /// digits differ from the old one's is never replaced ("Ran 3 commands" → "Ran 6", "5:00" → "3:00",
+    /// a date or price edited), at the cost of also re-reading OCR's digit slips and ticking counters.
+    public static func apply(previous: [String], new: [String], keepsDigitEdits: Bool = false) -> [String] {
         guard !previous.isEmpty, !new.isEmpty else { return new }
         var firstIndex: [String: Int] = [:]
         for (i, line) in previous.enumerated() where firstIndex[line] == nil { firstIndex[line] = i }
@@ -36,6 +38,7 @@ public enum ScreenStickyLines {
                 let longer = max(old.count, line.count)
                 guard abs(old.count - line.count) <= longer * 3 / 10 else { continue }
                 if old.hasPrefix(line) || line.hasPrefix(old) { continue }   // grew or shrank: real
+                if keepsDigitEdits, digits(old) != digits(line) { continue }
                 let s = similarity(old, line)
                 if s > best { best = s; bestIndex = j }
             }
@@ -46,6 +49,9 @@ public enum ScreenStickyLines {
         }
         return out
     }
+
+    /// The line's digits in order.
+    static func digits(_ s: String) -> [Character] { s.filter(\.isNumber) }
 
     /// 1 − edit distance / longer length, on Unicode scalars.
     static func similarity(_ a: String, _ b: String) -> Double {

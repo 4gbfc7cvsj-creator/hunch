@@ -1258,6 +1258,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         menu.addItem(predictionsItem)
         menu.addItem(problemSeparator)
         menu.addItem(withTitle: "Settings…", action: #selector(openSettings), keyEquivalent: ",").target = self
+        updateItem.target = self
+        updateItem.action = #selector(checkForUpdates)
+        menu.addItem(updateItem)
+        UpdateController.shared.onPendingChange = { [weak self] in self?.refreshUpdateItem() }
+        refreshUpdateItem()
+        UpdateController.shared.start()
 
         modeMenu.autoenablesItems = false
         for (title, tag) in [("On", ModeTag.on), ("Pause for 1 Minute", .pause(60)),
@@ -1506,6 +1512,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     @objc private func openKeyboardSettings() {
         MacInlinePredictions.openKeyboardSettings()
+    }
+
+    /// "Check for Updates…", or the newer version an automatic check found.
+    private let updateItem = NSMenuItem(title: "Check for Updates…", action: nil, keyEquivalent: "")
+
+    private func refreshUpdateItem() {
+        if let r = UpdateController.shared.pending {
+            updateItem.title = "Update to Hunch \(r.version)…"
+            updateItem.image = NSImage(systemSymbolName: "arrow.down.circle", accessibilityDescription: nil)
+        } else {
+            updateItem.title = "Check for Updates…"
+            updateItem.image = nil
+        }
+    }
+
+    @objc private func checkForUpdates() {
+        UpdateController.shared.checkFromMenu()
     }
 
     @objc private func openSettings() {

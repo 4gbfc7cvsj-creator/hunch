@@ -81,7 +81,8 @@ final class OutcomeLog {
         let info = Info(at: Date(), app: context.app.bundleID, site: context.urlHost, surface: context.metadata.surface,
                         firstLogProb: scores.first, meanLogProb: scores.isEmpty ? nil : scores.reduce(0, +) / Float(scores.count),
                         latencyMs: Self.ms(result.timings.firstVisible ?? result.timings.total),
-                        sinceKeyMs: since, late: late, before: String(context.before.suffix(Self.beforeLimit)))
+                        sinceKeyMs: since, late: late, before: SecretSanitizer.loggableTail(context.before, limit: Self.beforeLimit,
+                                                                                  surface: context.metadata.surface))
         write(tracker.shown(field: context.field, before: context.before, suggestion: text, info: info, at: Date()))
     }
 

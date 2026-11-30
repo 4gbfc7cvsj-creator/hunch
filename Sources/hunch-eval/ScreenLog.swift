@@ -19,7 +19,9 @@ func runScreenLogCommand(_ args: [String]) -> Int32 {
         return ExitCode.usage
     }
     let bundle = parsed.value("--bundle") ?? "com.apple.MobileSMS"
-    if parsed.flags.contains("--learn-footers") { return learnFootersReport(text: text, bundle: bundle) }
+    if parsed.flags.contains("--learn-footers") {
+        return learnFootersReport(text: text, bundle: bundle, oldRule: parsed.flags.contains("--old-rule"))
+    }
     let sides = !parsed.flags.contains("--no-sides")
     let reads = ScreenLogRead.parse(text).filter { read in
         parsed.value("--grep").map { g in read.lines.contains { $0.text.contains(g) } } ?? true
@@ -94,8 +96,9 @@ struct ScreenLogRead {
 /// job 28), learning as the app would. screen.log keeps no window titles or app, so every read counts
 /// for one app and its chat is its day (`LearnedFooters.chatKey` without a title). No side labels, so a
 /// label change never reads as a dropped line. Prints what was
-/// learned and when, and every line dropped because of it, for a check by hand.
-func learnFootersReport(text: String, bundle: String) -> Int32 {
+/// learned and when, and every line dropped because of it, for a check by hand. `--old-rule` counts the
+/// zone's writing line on every read, as before the stays-put rule (crunch job 46), for comparison.
+func learnFootersReport(text: String, bundle: String, oldRule: Bool = false) -> Int32 {
     var learner = LearnedFooters.Learner()
     var dropped: [String: Int] = [:]
     var droppedReads = 0
@@ -119,7 +122,8 @@ func learnFootersReport(text: String, bundle: String) -> Int32 {
             }
         }
         let day = iso.date(from: read.stamp) ?? Date()
-        for unit in learner.observe(zoneLines: out.footerZone, chat: LearnedFooters.chatKey(windowTitle: nil, appName: nil, day: day)) {
+        let zone = oldRule ? out.footerZone.map { FooterZoneLine(text: $0.text) } : out.footerZone
+        for unit in learner.observe(zone: zone, chat: LearnedFooters.chatKey(windowTitle: nil, appName: nil, day: day)) {
             print("learned \(read.stamp) [\(unit.anchor.rawValue)] \(unit.text)")
         }
     }

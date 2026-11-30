@@ -1,4 +1,5 @@
 import Foundation
+import HunchCore
 
 /// Learned footers (crunch job 28, off by default): interface text an app keeps showing next to the
 /// text field across chats ("Sam has notifications silenced", a model picker row "Opus 5.5 · Medium ·
@@ -127,8 +128,10 @@ public enum LearnedFooters {
     /// nothing about the chat (it is empty or the app's own name, like Claude desktop's "Claude").
     public static func chatKey(windowTitle: String?, appName: String?, day: Date,
                                calendar: Calendar = .current) -> String {
-        let title = (windowTitle ?? "").trimmingCharacters(in: .whitespaces)
-        if !title.isEmpty, title.lowercased() != (appName ?? "").lowercased() { return "title:" + title }
+        // Digits masked: an unread count ("(3) Inbox" → "(4) Inbox") is still the same chat.
+        let title = template((windowTitle ?? "").trimmingCharacters(in: .whitespaces))
+        let bare = title.replacingOccurrences(of: #"^[(\[]#[)\]]\s*|\s*[(\[]#[)\]]$"#, with: "", options: .regularExpression)
+        if !bare.isEmpty, bare.lowercased() != (appName ?? "").lowercased() { return "title:" + title }
         let c = calendar.dateComponents([.year, .month, .day], from: day)
         return "day:\(c.year ?? 0)-\(c.month ?? 0)-\(c.day ?? 0)"
     }
@@ -146,10 +149,68 @@ public enum LearnedFooters {
 
         public init(learned: [Unit] = []) { self.learned = learned }
 
-        /// Counts one read's zone lines for `chat`. Returns the units learned by this read.
+        /// The last read of each recent chat: its writing lines and what was beyond each (match keys),
+        /// for the stays-put rule. In memory only, bounded like `pending`.
+        private var lastRead: [Int: [Sighting]] = [:]
+        private var chatOrder: [Int] = []
+        /// Most chats whose last read is kept per app.
+        public static let maxChats = 100
+
+        struct Sighting: Sendable, Equatable {
+            var line: String
+            var beyond: String?
+        }
+
+        /// Counts one read's zone for `chat`. Returns the units learned by this read.
+        ///
+        /// Lines that read as interface or other count on every read, as before. The zone's line of
+        /// writing ("stays put", crunch job 46) counts only when the previous read of the same chat had
+        /// it too, unchanged, and the line beyond it (the newest message above it) changed since: a
+        /// status line under the newest message passes on each new message, a sign-off the writer sent
+        /// is pushed out of the zone by the next message and never passes.
         @discardableResult
-        public mutating func observe(zoneLines: [String], chat: String) -> [Unit] {
+        public mutating func observe(zone: [FooterZoneLine], chat: String) -> [Unit] {
             let chatHash = chat.hashValue
+            let previous = lastRead[chatHash] ?? []
+            var counted: [String] = []
+            var sightings: [Sighting] = []
+            for line in zone {
+                guard line.writing else { counted.append(line.text); continue }
+                let sighting = Sighting(line: LearnedFooters.key(LearnedFooters.template(line.text)),
+                                        beyond: line.beyond.map { LearnedFooters.key(LearnedFooters.template($0)) })
+                sightings.append(sighting)
+                if previous.contains(where: { Self.staysPut(sighting, after: $0) }) { counted.append(line.text) }
+            }
+            remember(sightings, chat: chatHash)
+            return count(lines: counted, chatHash: chatHash)
+        }
+
+        /// The writing line is `before`'s (same or OCR-close) and the line beyond it isn't.
+        static func staysPut(_ now: Sighting, after before: Sighting) -> Bool {
+            guard !now.line.isEmpty, now.line == before.line || LearnedFooters.similar(now.line, before.line)
+            else { return false }
+            switch (now.beyond, before.beyond) {
+            case (nil, nil): return false
+            case let (a?, b?): return !(a == b || LearnedFooters.similar(a, b))
+            default: return true
+            }
+        }
+
+        private mutating func remember(_ sightings: [Sighting], chat: Int) {
+            lastRead[chat] = sightings
+            chatOrder.removeAll { $0 == chat }
+            chatOrder.append(chat)
+            while chatOrder.count > Self.maxChats { lastRead[chatOrder.removeFirst()] = nil }
+        }
+
+        /// Counts zone lines for `chat` with no stays-put check (every line counts). Tests of the
+        /// unit logic.
+        @discardableResult
+        mutating func observe(zoneLines: [String], chat: String) -> [Unit] {
+            count(lines: zoneLines, chatHash: chat.hashValue)
+        }
+
+        private mutating func count(lines zoneLines: [String], chatHash: Int) -> [Unit] {
             var newly: [Unit] = []
             for line in zoneLines where !LearnedFooters.matchesAny(line, learned) {
                 // Longest first, so a longer unit is learned before the shorter ones it covers.

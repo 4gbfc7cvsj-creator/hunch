@@ -31,6 +31,19 @@ import Testing
         #expect(ScreenStickyLines.apply(previous: previous, new: jitter)[1] == previous[1])
     }
 
+    @Test func digitEditsStayWhenAsked() {
+        let prev = ["Meeting at 3:00 pm tomorrow", "Ran 3 commands, finished a background command",
+                    "to teach you this lesson old man", "x", "y"]
+        let new = ["Meeting at 5:00 pm tomorrow", "Ran 6 commands, finished a background command",
+                   "to teach you this lesson oid man", "x", "y"]
+        // Today: both digit edits are hidden behind the old read.
+        #expect(ScreenStickyLines.apply(previous: prev, new: new) == prev)
+        let guarded = ScreenStickyLines.apply(previous: prev, new: new, keepsDigitEdits: true)
+        #expect(guarded[0] == new[0])
+        #expect(guarded[1] == new[1])
+        #expect(guarded[2] == prev[2])   // OCR letter noise is still replaced
+    }
+
     @Test func similarity() {
         #expect(ScreenStickyLines.similarity("old man", "oid man") > 0.85)
         #expect(ScreenStickyLines.similarity("", "") == 1)

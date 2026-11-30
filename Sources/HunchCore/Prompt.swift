@@ -221,6 +221,20 @@ public protocol FramerRegistry: Sendable {
 
 /// Text recognized on screen near the focused field (M2 track S). The screenshot itself is
 /// discarded immediately after OCR and never stored or logged.
+/// One line of the field's zone on a screen read (learned footers, crunch jobs 28 and 46).
+public struct FooterZoneLine: Sendable, Equatable {
+    public var text: String
+    /// The zone's line of writing (where the interface scan stopped), which is learned only when it
+    /// stays put while the messages beyond it change ("stays put", job 46).
+    public var writing: Bool
+    /// For the writing line: the next line beyond it, away from the field (the newest message above a
+    /// status line), nil when there is none.
+    public var beyond: String?
+    public init(text: String, writing: Bool = false, beyond: String? = nil) {
+        self.text = text; self.writing = writing; self.beyond = beyond
+    }
+}
+
 public struct ScreenExcerpt: Sendable, Equatable {
     public var text: String
     public var capturedAt: ContinuousClock.Instant
@@ -237,7 +251,7 @@ public struct ScreenExcerpt: Sendable, Equatable {
     public var learnedAvatars: [MyAvatar] = []
     /// Lines in the field's zone on this read (learned footers, crunch job 28): candidates to count,
     /// kept in memory only.
-    public var footerZone: [String] = []
+    public var footerZone: [FooterZoneLine] = []
     /// Lines dropped on this read because they match a learned footer.
     public var learnedFootersDropped = 0
     public init(text: String, capturedAt: ContinuousClock.Instant, signature: UInt64) {

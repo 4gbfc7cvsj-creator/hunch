@@ -32,6 +32,7 @@ struct GeneralPane: View {
                 }
             }
             LoginItemSection()
+            UpdatesSection()
             Section {
                 Toggle("Suggestions", isOn: model.bind(\.enabled))
                 .searchAnchor("general.suggestions")

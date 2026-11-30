@@ -13,4 +13,6 @@ app.delegate = delegate
 app.setActivationPolicy(.accessory)
 EditMenu.install()
 AutocorrectPageSnapshot.writeIfRequested()
+AppsGridSnapshot.writeIfRequested()
+EffectsGridSnapshot.writeIfRequested()
 app.run()

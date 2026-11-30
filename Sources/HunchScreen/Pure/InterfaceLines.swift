@@ -62,11 +62,19 @@ public enum InterfaceLines {
     /// lines met before the first line that reads as writing.
     static func run(_ lines: [String]) -> [Int] { scan(lines, learned: []).dropped }
 
+    /// `scan`'s result: the dropped run, the zone, and which zone index is the line of writing that
+    /// ended the scan (nil when the scan ran out, or the writing line came after the zone was full).
+    struct Scan: Equatable {
+        var dropped: [Int]
+        var zone: [Int]
+        var writing: Int?
+    }
+
     /// `run`, with lines matching a learned footer (`LearnedFooters`) counted as interface, plus the
     /// zone: the indices of the first `LearnedFooters.zoneLines` lines scanned, up to and including the
     /// first line of writing, that aren't interface already (the lines a footer can be learned from).
     /// Chat headers are never in the zone.
-    static func scan(_ lines: [String], learned: [LearnedFooters.Unit]) -> (dropped: [Int], zone: [Int]) {
+    static func scan(_ lines: [String], learned: [LearnedFooters.Unit]) -> Scan {
         var dropped: [Int] = []
         var zone: [Int] = []
         for (index, line) in lines.enumerated() {
@@ -78,11 +86,11 @@ public enum InterfaceLines {
             }
             switch k {
             case .interface: dropped.append(index)
-            case .writing: return (dropped, zone)
+            case .writing: return Scan(dropped: dropped, zone: zone, writing: zone.last == index ? index : nil)
             case .other: continue
             }
         }
-        return (dropped, zone)
+        return Scan(dropped: dropped, zone: zone, writing: nil)
     }
 
     /// For text in reading order with the field below it (eval captures, which keep no positions):

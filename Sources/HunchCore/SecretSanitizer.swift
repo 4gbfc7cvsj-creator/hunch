@@ -82,6 +82,19 @@ public enum SecretSanitizer {
         return rules(for: surface).contains { $0.mayMatch(folded) && $0.regex.firstMatch(in: text, range: range) != nil }
     }
 
+    /// The last `limit` characters of `text` for a log, or nil when `text` holds a secret anywhere. The whole
+    /// text is checked before cutting (a key cut in half no longer looks like one), and a cut that lands
+    /// inside a word starts after it.
+    public static func loggableTail(_ text: String, limit: Int, surface: SurfaceKind = .unknown) -> String? {
+        guard !containsSecret(text, surface: surface) else { return nil }
+        guard text.count > limit else { return text }
+        let tail = text.suffix(limit)
+        guard let first = tail.first, !first.isWhitespace, !text[text.index(before: tail.startIndex)].isWhitespace
+        else { return String(tail.drop(while: \.isWhitespace)) }
+        guard let space = tail.firstIndex(where: \.isWhitespace) else { return "" }
+        return String(tail[space...].drop(while: \.isWhitespace))
+    }
+
     /// `text` with every secret-looking match replaced by `token`. The last `exactSuffix`
     /// characters are left untouched (a match reaching into them is redacted only up to that
     /// point), so text right at the caret stays byte-identical for healing and anchoring.

@@ -148,4 +148,31 @@ import Testing
         let s: [String: [(String, Float)]] = ["": [(" ok", -0.1)], " ok": [(".", -0.1)], " ok.": [(" Then", -0.1)], " ok. Then": [(" red", -0.1)]]
         #expect(try run(s, start: 1, threshold: -0.5) == " ok. Then red")
     }
+
+    // MARK: cutBack on raw spans
+
+    @Test func cutBackNeverSplitsACharacter() throws {
+        // "ok 好": 好 (E5 A5 BD) comes in two tokens, the first ending inside it.
+        let text = "ok \u{597D}"
+        #expect(Array(text.utf8).count == 6)
+        let spans = [TokenSpan(byteCount: 2, logProb: 0), TokenSpan(byteCount: 3, logProb: -5),
+                     TokenSpan(byteCount: 1, logProb: -5)]
+        let r = try #require(ConfidenceTrim.cutBack(text: text, spans: spans, threshold: -1))
+        #expect(r.text == "ok")
+        #expect(!r.text.contains("\u{FFFD}"))
+        #expect(r.spans.count == 1)
+    }
+
+    @Test func cutBackWithNonFiniteScores() {
+        let text = " one two three"
+        let spans = [TokenSpan(byteCount: 4, logProb: -0.1), TokenSpan(byteCount: 4, logProb: -0.1),
+                     TokenSpan(byteCount: 6, logProb: -Float.infinity)]
+        // -inf: the word that scored it goes; the rest stays.
+        #expect(ConfidenceTrim.cutBack(text: text, spans: spans, threshold: -0.5)?.text == " one two")
+        let allInf = spans.map { TokenSpan(byteCount: $0.byteCount, logProb: -Float.infinity) }
+        #expect(ConfidenceTrim.cutBack(text: text, spans: allInf, threshold: -0.5)?.text == " one")
+        // NaN: no comparison holds, so nothing is cut.
+        let nan = [spans[0], spans[1], TokenSpan(byteCount: 6, logProb: .nan)]
+        #expect(ConfidenceTrim.cutBack(text: text, spans: nan, threshold: -0.5) == nil)
+    }
 }
