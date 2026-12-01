@@ -89,6 +89,11 @@ public enum SuggestionRequestBuilder {
         decode.holdEndBelowMinWords = preset.holdsEnd
         decode.allowNewline = false
         decode.wordStartMinFirstLogProb = settings.suggestionConfidence.wordStartMinFirstLogProb
+        // "Start suggesting after: Auto": a stricter floor for the first words of a line.
+        if (policy.minWordsBeforeSuggesting ?? settings.minWordsBeforeSuggesting) == HunchSettings.autoStartWords {
+            EarlyLineFloor.apply(before: context.before, surface: context.metadata.surface,
+                                 tuning: settings.earlyLineTuning, to: &decode)
+        }
         // Dynamic length (here or in General) replaces the length, a style's included.
         if usesDynamicLength(policy: policy, settings: settings) {
             DynamicLength.apply(roomCharacters: env.roomCharacters, to: &decode)

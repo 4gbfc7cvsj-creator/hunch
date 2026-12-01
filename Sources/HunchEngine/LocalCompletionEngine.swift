@@ -256,7 +256,8 @@ public final class LocalCompletionEngine: CompletionEngine {
                     request, outcome: hit.outcome, rawText: hit.rawText, timings: timings, model: profile.displayName))
             }
             return CompletionResult(id: request.id, outcome: hit.outcome, alternatives: hit.alternatives, path: .cache,
-                                    timings: timings, wordScores: hit.wordScores, rawText: hit.rawText)
+                                    timings: timings, wordScores: hit.wordScores, rawText: hit.rawText,
+                                    heldBack: hit.heldBack)
         }
 
         let checker = request.streamsCheckedPartials && !prewarmOnly
@@ -337,12 +338,14 @@ public final class LocalCompletionEngine: CompletionEngine {
                 var firstVisible: Duration?
                 var lastPartial: String?
                 let midWord = ConfidenceFloor.isMidWord(requiredPrefix: Array(framed.requiredPrefix.utf8))
+                let holdsPartials = ConfidenceFloor.holdsPartials(midWord: midWord, config: decode)
                 let onPartial: (Candidate) -> Void = { candidate in
                     lastPartial = candidate.text
                     capture?.set(partial: candidate.text)
                     if firstVisible == nil, TextMeasure.wordCount(candidate.text) >= 1 {
                         firstVisible = clock.now - start
                     }
+                    if holdsPartials { return }
                     if let checker {
                         // A start the word-start floor rejects is never streamed: the finished
                         // result would hide it again (a flash).
@@ -476,12 +479,15 @@ public final class LocalCompletionEngine: CompletionEngine {
         if case .show(let shown) = outcome, let best = scored.first, !best.spans.isEmpty {
             wordScores = WordScoring.scores(shown: shown, for: best)
         }
+        let heldBack = outcome == .suppress(.lowConfidence) ? scored.first.flatMap {
+            Self.heldBackScore($0, decode: decode, floor: floor, requiredPrefix: found.requiredPrefix)
+        } : nil
         // A typo suppression depends on the learned-word set and the dictionaries, which can change
         // without the key changing: never cache it.
         if let key = resultKey, !found.cancelled, outcome != .suppress(.likelyTypo) {
             results.store(CachedCompletion(outcome: outcome, alternatives: alternatives,
                                            wordScores: wordScores, partialText: found.lastPartial,
-                                           rawText: candidates.first?.text ?? ""), for: key)
+                                           rawText: candidates.first?.text ?? "", heldBack: heldBack), for: key)
         }
         if let model {
             DiagnosticRecorder.shared.record(DiagnosticCapture.record(
@@ -490,11 +496,27 @@ public final class LocalCompletionEngine: CompletionEngine {
         }
         return CompletionResult(id: request.id, outcome: outcome, alternatives: alternatives, path: found.path,
                                 timings: timings, wordScores: wordScores,
-                                rawText: candidates.first?.text ?? "", dynamic: found.scored.first?.candidate.dynamic)
+                                rawText: candidates.first?.text ?? "", dynamic: found.scored.first?.candidate.dynamic,
+                                heldBack: heldBack)
     }
 }
 
 extension LocalCompletionEngine {
+    /// The score a low-confidence suppression missed with, and the floor: the same check that hid it.
+    static func heldBackScore(_ best: ScoredCandidate, decode: DecodeConfig, floor: Float?,
+                              requiredPrefix: String) -> HeldBackScore? {
+        let mean = best.candidate.meanLogProb, first = best.spans.first?.logProb
+        switch ConfidenceFloor.check(text: best.candidate.text, mean: mean, firstLogProb: first,
+                                     midWord: ConfidenceFloor.isMidWord(requiredPrefix: Array(requiredPrefix.utf8)),
+                                     config: decode) {
+        case .firstToken(let limit)?: return first.map { HeldBackScore(score: $0, floor: limit) }
+        case .mean(let limit)?: return HeldBackScore(score: mean, floor: limit)
+        case nil:
+            guard let floor, mean.isFinite else { return nil }
+            return HeldBackScore(score: mean, floor: floor)
+        }
+    }
+
     /// Learned words this request names (notes) or boosts (bias entries), for the post-processor.
     static func learnedWords(input: PromptInput, bias: LearnedBias) -> [String] {
         guard bias.strength > 0 || !input.vocabulary.isEmpty else { return input.vocabulary }

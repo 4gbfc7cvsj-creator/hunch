@@ -315,8 +315,8 @@ func loadSettings(_ path: String) throws -> HunchSettings {
 }
 
 enum RealTypistArgs {
-    static let options: Set<String> = ["--typist", "--typist-seeds", "--pause", "--settings", "--min-words"]
-    static let usage = "[--typist perfect|real[=fit.json]] [--typist-seeds 1,2] [--pause ms] [--settings settings.json] [--min-words 2]"
+    static let options: Set<String> = ["--typist", "--typist-seeds", "--pause", "--settings", "--min-words", "--early-line"]
+    static let usage = "[--typist perfect|real[=fit.json]] [--typist-seeds 1,2] [--pause ms] [--settings settings.json] [--min-words 2|auto] [--early-line r1,r2,r3,m1,m2,m3]"
 
     static func apply(_ parsed: ParsedArgs, to options: inout ReplayOptions) throws {
         if let path = parsed.value("--settings") {
@@ -340,8 +340,22 @@ enum RealTypistArgs {
             options.pauseMs = ms
         }
         if let words = parsed.value("--min-words") {
-            guard let n = Int(words), n >= 0 else { throw EvalError("--min-words takes a whole number") }
-            options.minWords = n
+            if words == "auto" {
+                options.minWords = HunchSettings.autoStartWords
+            } else {
+                guard let n = Int(words), n >= 0 else { throw EvalError("--min-words takes a whole number or auto") }
+                options.minWords = n
+            }
+        }
+        // Auto's early-line bars (`EarlyLineTuning`): word-start raises for words 1-3, then mid-word
+        // floors for words 1-3. Turns Auto on; a later `--min-words` in the same args still wins.
+        if let raw = parsed.value("--early-line") {
+            let v = raw.split(separator: ",").compactMap { Double($0.trimmingCharacters(in: .whitespaces)) }
+            guard v.count == 6 else { throw EvalError("--early-line takes six numbers: r1,r2,r3,m1,m2,m3") }
+            var t = EarlyLineTuning()
+            (t.raise1, t.raise2, t.raise3, t.midWord1, t.midWord2, t.midWord3) = (v[0], v[1], v[2], v[3], v[4], v[5])
+            options.earlyLine = t
+            if parsed.value("--min-words") == nil { options.minWords = HunchSettings.autoStartWords }
         }
     }
 }
@@ -400,8 +414,23 @@ func realReplayOne(_ replayCase: ReplayCase, profile: ReplayProfile, model: Stri
     func lastChar(_ t: Typist) -> Character? { t.before.last }
 
     // Shows `text` and decides once whether to take from it.
+    // Words 1-3 of a line (`EarlyLineFloor`): which early word each shown suggestion came at (0 = later).
+    var eventWords: [Int] = []
+    func earlyWord(_ before: String) -> Int {
+        let w = TypedWords.onCurrentLine(before, surface: replayCase.surface)
+        return (1...3).contains(w) ? w : 0
+    }
+    func typeNextCounted() {
+        typist.typeNext()
+        let w = earlyWord(typist.before)
+        if w > 0 { result.earlyTyped[w - 1] += 1 }
+    }
+
     func show(_ text: String, before: String, scores: ConfidenceRecord?) {
         typist.show(text)
+        let w = earlyWord(before)
+        eventWords.append(w)
+        if w > 0 { result.earlyShown[w - 1] += 1 }
         let ai = classifier.isAIVoice(before: before, completion: text)
         if ai { result.aiShown += 1 }
         events.append(ReplayEvent(model: model, profile: profile.name, caseID: replayCase.id,
@@ -418,7 +447,7 @@ func realReplayOne(_ replayCase: ReplayCase, profile: ReplayProfile, model: Stri
 
     while !typist.done {
         if typist.ghost == nil, typist.position != lastRequested,
-           TypedWords.onCurrentLine(typist.before, surface: replayCase.surface) >= minWords {
+           TypedWords.onCurrentLine(typist.before, surface: replayCase.surface) >= HunchSettings.requiredWords(start: minWords) {
             lastRequested = typist.position
             let gap = nextGap ?? clock.gap(after: lastChar(typist))
             nextGap = gap
@@ -456,7 +485,7 @@ func realReplayOne(_ replayCase: ReplayCase, profile: ReplayProfile, model: Stri
                         nextGap = nil
                         while !typist.done {
                             let c = typist.remaining.first!
-                            typist.typeNext()
+                            typeNextCounted()
                             typedMeanwhile.append(c)
                             let g = clock.gap(after: c)
                             if elapsed + g > arrive { nextGap = elapsed + g - arrive; break }
@@ -473,12 +502,13 @@ func realReplayOne(_ replayCase: ReplayCase, profile: ReplayProfile, model: Stri
             }
         }
         if typist.done { break }
-        typist.typeNext()
+        typeNextCounted()
         nextGap = nil
     }
     for index in events.indices where index < typist.eventUnits.count {
         events[index].units = typist.eventUnits[index]
         events[index].chars = typist.eventChars[index]
+        if events[index].units > 0, eventWords[index] > 0 { result.earlyHelped[eventWords[index] - 1] += 1 }
     }
     result.keys = typist.keys
     result.acceptKeys = typist.acceptKeys
@@ -494,6 +524,7 @@ func replayCaseJSONL(_ runs: [ReplayModelRun], cases: [ReplayCase]) -> String {
         var model: String, profile: String, seed: UInt64, id: String, surface: String, tags: [String]
         var characters: Int, keys: Int, acceptKeys: Int, acceptedChars: Int, requests: Int, shown: Int, helped: Int
         var late: Int, cancelled: Int, aiShown: Int
+        var earlyTyped: [Int], earlyShown: [Int], earlyHelped: [Int]
     }
     let encoder = JSONEncoder()
     encoder.outputFormatting = .sortedKeys
@@ -502,7 +533,8 @@ func replayCaseJSONL(_ runs: [ReplayModelRun], cases: [ReplayCase]) -> String {
             let row = Row(model: run.model, profile: r.profile, seed: r.seed, id: r.caseID, surface: r.surface.rawValue,
                           tags: r.tags, characters: r.characters, keys: r.keys, acceptKeys: r.acceptKeys,
                           acceptedChars: r.acceptedChars, requests: r.requests, shown: r.shown, helped: r.helped,
-                          late: r.late, cancelled: r.cancelled, aiShown: r.aiShown)
+                          late: r.late, cancelled: r.cancelled, aiShown: r.aiShown,
+                          earlyTyped: r.earlyTyped, earlyShown: r.earlyShown, earlyHelped: r.earlyHelped)
             return String(decoding: (try? encoder.encode(row)) ?? Data(), as: UTF8.self) + "\n"
         }
     }.joined()

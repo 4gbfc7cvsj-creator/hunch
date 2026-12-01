@@ -29,3 +29,6 @@ eval/reports/
 .build-text/
 .build-alt/
 .build-style/
+
+# Local repowise index (trial)
+.repowise/

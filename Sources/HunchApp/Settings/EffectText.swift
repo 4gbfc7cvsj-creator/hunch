@@ -84,21 +84,23 @@ struct EffectText: View {
     }
 
     /// The overlay's recipe in SwiftUI. SwiftUI's y grows downward and the overlay's upward, so
-    /// vertical offsets are flipped.
+    /// vertical offsets are flipped. Each part jumps to its start and eases out to its end, as the overlay's
+    /// `easeOut` animations do. (A cubic keyframe after a 1 ms jump kept the jump's speed and overshot far
+    /// past the end values: Fade in and Materialize stayed invisible, then popped in at the end.)
     @KeyframesBuilder<Frame> private var keyframes: some Keyframes<Frame> {
         let r = recipe
         KeyframeTrack(\Frame.opacity) {
             if r.fadeOn {
-                LinearKeyframe(0, duration: 0.001)
-                CubicKeyframe(1, duration: r.fadeMs / 1000)
+                MoveKeyframe(0)
+                LinearKeyframe(1, duration: r.fadeMs / 1000, timingCurve: .easeOut)
             } else {
                 LinearKeyframe(1, duration: 0.001)
             }
         }
         KeyframeTrack(\Frame.dx) {
             if r.slideOn {
-                LinearKeyframe(r.slideDistance, duration: 0.001)
-                CubicKeyframe(0, duration: r.slideMs / 1000)
+                MoveKeyframe(r.slideDistance)
+                LinearKeyframe(0, duration: r.slideMs / 1000, timingCurve: .easeOut)
             } else {
                 LinearKeyframe(0, duration: 0.001)
             }
@@ -111,16 +113,16 @@ struct EffectText: View {
         }
         KeyframeTrack(\Frame.blur) {
             if r.blurOn {
-                LinearKeyframe(r.blurRadius, duration: 0.001)
-                CubicKeyframe(0, duration: r.blurMs / 1000)
+                MoveKeyframe(r.blurRadius)
+                LinearKeyframe(0, duration: r.blurMs / 1000, timingCurve: .easeOut)
             } else {
                 LinearKeyframe(0, duration: 0.001)
             }
         }
         KeyframeTrack(\Frame.scale) {
             if r.growOn {
-                LinearKeyframe(max(0.05, r.growFromPercent / 100), duration: 0.001)
-                CubicKeyframe(1, duration: r.growMs / 1000)
+                MoveKeyframe(max(0.05, r.growFromPercent / 100))
+                LinearKeyframe(1, duration: r.growMs / 1000, timingCurve: .easeOut)
             } else {
                 LinearKeyframe(1, duration: 0.001)
             }

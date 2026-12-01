@@ -176,3 +176,122 @@ import Testing
         #expect(ConfidenceTrim.cutBack(text: text, spans: nan, threshold: -0.5) == nil)
     }
 }
+
+/// Dynamic length's word minimum (crunch job 54): the cut-back (v2) and the v1 rule leave at least
+/// `minWords` words, except after a sentence end, past the room, or when the text is shorter.
+@Suite struct DynamicMinWordsTests {
+    private func spans(_ text: String, _ scores: [Float]) -> [TokenSpan] {
+        // One token per space-led word.
+        let words = text.split(separator: " ", omittingEmptySubsequences: true)
+        return zip(words, scores).map { TokenSpan(byteCount: $0.0.utf8.count + 1, logProb: $0.1) }
+    }
+
+    @Test func cutBackKeepsTwoWords() {
+        let text = " one two three"
+        let s = spans(text, [-3, -3, -3])
+        #expect(ConfidenceTrim.cutBack(text: text, spans: s, threshold: -0.5)?.text == " one")
+        #expect(ConfidenceTrim.cutBack(text: text, spans: s, threshold: -0.5, minWords: 2)?.text == " one two")
+    }
+
+    @Test func twoWordTextIsNotCutAtMinimumTwo() {
+        let text = " one two"
+        #expect(ConfidenceTrim.cutBack(text: text, spans: spans(text, [-3, -3]), threshold: -0.5, minWords: 2) == nil)
+    }
+
+    @Test func oneWordTextStaysOneWord() {
+        let text = " one"
+        #expect(ConfidenceTrim.cutBack(text: text, spans: spans(text, [-3]), threshold: -0.5, minWords: 2) == nil)
+    }
+
+    @Test func sentenceEndAllowsOneWord() {
+        let text = " ok. Then red"
+        let s = spans(text, [-3, -3, -3])
+        #expect(ConfidenceTrim.cutBack(text: text, spans: s, threshold: -0.5, minWords: 2)?.text == " ok.")
+        let full = " 好。然後"
+        let cjk = [TokenSpan(byteCount: 7, logProb: -3), TokenSpan(byteCount: 6, logProb: -3)]
+        #expect(Array(full.utf8).count == 13)
+        // CJK counts one word per 3 characters, so "好。然後" is 2 words with no space between.
+        #expect(ConfidenceTrim.cutBack(text: full, spans: cjk, threshold: -0.5, minWords: 2) == nil
+                || ConfidenceTrim.cutBack(text: full, spans: cjk, threshold: -0.5, minWords: 2)?.text == " 好。")
+    }
+
+    @Test func midWordFinishGoesPastASentenceEnd() {
+        // Finishing "co|": "mplete." ends a sentence, but a half-typed word's finish still gets its 2nd word.
+        let text = "mplete. Then red"
+        let s = [TokenSpan(byteCount: 7, logProb: -3), TokenSpan(byteCount: 5, logProb: -3), TokenSpan(byteCount: 4, logProb: -3)]
+        #expect(ConfidenceTrim.cutBack(text: text, spans: s, threshold: -0.5, minWords: 2)?.text == "mplete.")
+        #expect(ConfidenceTrim.cutBack(text: text, spans: s, threshold: -0.5, minWords: 2, midWord: true)?.text == "mplete. Then")
+        // A whole word that ends a sentence still stays alone.
+        #expect(ConfidenceTrim.cutBack(text: " ok. Then red", spans: spans(" ok. Then red", [-3, -3, -3]), threshold: -0.5,
+                                       minWords: 2, midWord: false)?.text == " ok.")
+    }
+
+    @Test func searchMidWordKeepsTheNextSentenceWord() throws {
+        var c = DecodeConfig(minWords: 1, maxWords: 2, minMeanLogProb: -10, wordStartMinFirstLogProb: nil,
+                             midWordMinMeanLogProb: nil, stopAtSentenceEnd: false, trimEnabled: false)
+        c.maxTokens = 48
+        var d = DynamicLength(rule: .mean, threshold: -0.5, ceiling: 15)
+        d.startWords = 4
+        d.minWords = 2
+        c.dynamicLength = d
+        let low: [String: [(String, Float)]] = [
+            "": [(" hearing", -3.0)], " hearing": [(".", -3.0)], " hearing.": [(" Then", -3.0)],
+            " hearing. Then": [(" red", -3.0)], " hearing. Then red": [(" one", -3.0)],
+        ]
+        let out = try #require(try GreedyConstrainedSearch().searchScored(in: FakeSession(script: makeScript(low)),
+                                                                         requiredPrefix: Array(" hea".utf8),
+                                                                         config: c, bias: LearnedBias()) { _ in }.first).candidate.text
+        #expect(out == "ring. Then")
+    }
+
+    @Test func roomAllowsOneWord() {
+        let text = " one twelve three"
+        let s = spans(text, [-3, -3, -3])
+        // "one twelve" is 10 characters: fits a room of 10, not of 9.
+        #expect(ConfidenceTrim.cutBack(text: text, spans: s, threshold: -0.5, minWords: 2, room: 10)?.text == " one twelve")
+        #expect(ConfidenceTrim.cutBack(text: text, spans: s, threshold: -0.5, minWords: 2, room: 9)?.text == " one")
+    }
+
+    @Test func midWordFinishCountsAsWordOne() {
+        // Finishing "hel|lo": "lo" is word 1, so the minimum keeps "lo world".
+        let text = "lo world again"
+        let s = [TokenSpan(byteCount: 2, logProb: -3), TokenSpan(byteCount: 6, logProb: -3), TokenSpan(byteCount: 6, logProb: -3)]
+        #expect(ConfidenceTrim.cutBack(text: text, spans: s, threshold: -0.5, minWords: 2)?.text == "lo world")
+    }
+
+    @Test func searchKeepsTwoWordsWhenUnsure() throws {
+        var c = DecodeConfig(minWords: 1, maxWords: 2, minMeanLogProb: -10, wordStartMinFirstLogProb: nil,
+                             midWordMinMeanLogProb: nil, stopAtSentenceEnd: false, trimEnabled: false)
+        c.maxTokens = 48
+        var d = DynamicLength(rule: .mean, threshold: -0.5, ceiling: 15)
+        d.startWords = 4
+        d.minWords = 2
+        c.dynamicLength = d
+        let low: [String: [(String, Float)]] = [
+            "": [(" one", -3.0)], " one": [(" two", -3.0)], " one two": [(" three", -3.0)], " one two three": [(" four", -3.0)],
+        ]
+        let out = try #require(try GreedyConstrainedSearch().searchScored(in: FakeSession(script: makeScript(low)), requiredPrefix: [],
+                                                                         config: c, bias: LearnedBias()) { _ in }.first).candidate.text
+        #expect(out == " one two")
+    }
+
+    @Test func v1RuleGivesTheSecondWordFree() throws {
+        var c = DecodeConfig(minWords: 1, maxWords: 2, minMeanLogProb: -10, wordStartMinFirstLogProb: nil,
+                             midWordMinMeanLogProb: nil, stopAtSentenceEnd: false, trimEnabled: false)
+        c.maxTokens = 48
+        var d = DynamicLength(rule: .mean, threshold: -0.5)
+        d.minWords = 2
+        c.dynamicLength = d
+        let unsure: [String: [(String, Float)]] = ["": [(" one", -0.9)], " one": [(" two", -0.9)], " one two": [(" three", -0.9)]]
+        let out = try #require(try GreedyConstrainedSearch().searchScored(in: FakeSession(script: makeScript(unsure)), requiredPrefix: [],
+                                                                         config: c, bias: LearnedBias()) { _ in }.first).candidate.text
+        #expect(out == " one two")
+    }
+
+    @Test func oldSettingsDecodeWithoutMinWords() throws {
+        let json = #"{"rule":"mean","threshold":-0.9,"ceiling":15,"freeWords":4,"startWords":7}"#
+        let d = try JSONDecoder().decode(DynamicLength.self, from: Data(json.utf8))
+        #expect(d.minWords == nil)
+        #expect(DynamicLength.app.minWords == DynamicLength.appMinWords)
+    }
+}

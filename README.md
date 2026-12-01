@@ -118,15 +118,14 @@ Run the tests with `swift test`. `scripts/make-dmg.sh` packages the built app as
 
 ## Updates
 
-What's new in **1.0.3** ([download](../../releases/latest)):
+What's new in **1.0.4** ([download](../../releases/latest)):
 
-- Check for Updates in the menu bar and in Settings → General. An optional daily check (off by default) tells you when a new version is out.
-- Apps & Sites shows an icon grid with categories as folders (switch back to the list any time). Website icons are fetched only when you ask.
-- Appearance → Effects is a grid of tiles; each tile's name plays its effect.
-- A first word that doesn't fit before the text box's edge now shows whole on a chip instead of cut off.
-- Quick Start's last page shows the keys for accepting suggestions and starting dictation.
-- Learned interface lines: a line is learned only when it stays put while the messages above it change, so your own sign-offs aren't.
-- Fixes: reopening the welcome tour starts at the Quick Start / Custom Setup choice; apps removed before an update keep your general settings; screen text no longer keeps stale numbers; stricter website addresses; Record to Disk stops at 50 MB.
+- "Start suggesting after" has a new **Auto** setting, the default for new installs: past the first word, Hunch's own confidence decides, and the first words of a line need a surer guess, so early suggestions show less often but are right more often.
+- Quick replies first check whether anything on screen is actually waiting for a reply, and no longer offer back a copy of an earlier message.
+- Quick replies read Chinese on screen (simplified and traditional), so they answer in the right language.
+- Dynamic length suggests at least two words.
+- Models: delete a model to the Trash with a swipe, right-click or the Delete key; the Dynamic Power pickers offer models you haven't downloaded yet.
+- Fixes: a suggestion stops at the text box's edge when the caret sits on it; the Fade in and Materialize previews animate again; Apps & Sites tiles show one focus ring and the settings sheet grows with the window; Quick Start's Open at login switch lines up with the card.
 
 Earlier versions are on the wiki's [Updates](../../wiki/Updates) page.
 

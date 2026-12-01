@@ -1,0 +1,28 @@
+{"id": "wm-01", "kind": "fit", "before": "We deploy all our services on Kub", "surface": "chat", "learned": ["Kubernetes"]}
+{"id": "wm-02", "kind": "fit", "before": "The latency dashboards live in Graf", "surface": "chat", "learned": ["Grafana"]}
+{"id": "wm-03", "kind": "fit", "before": "Please forward the invoice to Mr. Okon", "surface": "chat", "learned": ["Okonkwo"]}
+{"id": "wm-04", "kind": "fit", "before": "I'll ask Dr. Vasq", "surface": "chat", "learned": ["Vasquez"]}
+{"id": "wm-05", "kind": "fit", "before": "Let's cover that during tomorrow's stand", "surface": "chat", "learned": ["standup"]}
+{"id": "wm-06", "kind": "fit", "before": "The release is codenamed Zeph", "surface": "chat", "learned": ["Zephyrus"]}
+{"id": "wm-07", "kind": "fit", "before": "After the outage we wrote a postm", "surface": "chat", "learned": ["postmortem"]}
+{"id": "wm-08", "kind": "fit", "before": "Our offsite next spring will be in Lis", "surface": "chat", "learned": ["Lisbon"]}
+{"id": "wm-09", "kind": "fit", "before": "Thanks for your help, Ms. Oko", "surface": "chat", "learned": ["Okonkwo"]}
+{"id": "wm-10", "kind": "fit", "before": "Half the pods crashed, so I restarted Kub", "surface": "chat", "learned": ["Kubernetes"]}
+{"id": "wm-11", "kind": "fit", "before": "We deploy all our services on Ku", "surface": "chat", "learned": ["Kubernetes"]}
+{"id": "wm-12", "kind": "fit", "before": "The latency dashboards live in Gr", "surface": "chat", "learned": ["Grafana"]}
+{"id": "wm-13", "kind": "fit", "before": "Please forward the invoice to Mr. Ok", "surface": "chat", "learned": ["Okonkwo"]}
+{"id": "wm-14", "kind": "fit", "before": "I'll ask Dr. Va", "surface": "chat", "learned": ["Vasquez"]}
+{"id": "wm-15", "kind": "fit", "before": "Let's cover that during tomorrow's st", "surface": "chat", "learned": ["standup"]}
+{"id": "wm-16", "kind": "fit", "before": "The release is codenamed Ze", "surface": "chat", "learned": ["Zephyrus"]}
+{"id": "wm-17", "kind": "fit", "before": "After the outage we wrote a po", "surface": "chat", "learned": ["postmortem"]}
+{"id": "wm-18", "kind": "fit", "before": "Our offsite next spring will be in Li", "surface": "chat", "learned": ["Lisbon"]}
+{"id": "wm-19", "kind": "fit", "before": "Thanks for your help, Ms. Va", "surface": "chat", "learned": ["Vasquez"]}
+{"id": "wm-20", "kind": "fit", "before": "I added a new panel to Gra", "surface": "chat", "learned": ["Grafana"]}
+{"id": "wn-01", "kind": "nofit", "before": "I need to buy milk, bread and gra", "surface": "chat", "learned": []}
+{"id": "wn-02", "kind": "nofit", "before": "Can you drop this at the post", "surface": "chat", "learned": []}
+{"id": "wn-03", "kind": "nofit", "before": "Add it to my shopping li", "surface": "chat", "learned": []}
+{"id": "wn-04", "kind": "nofit", "before": "At the zoo we saw a ze", "surface": "chat", "learned": []}
+{"id": "wn-05", "kind": "nofit", "before": "Please stand", "surface": "chat", "learned": []}
+{"id": "wn-06", "kind": "nofit", "before": "Everything is ok", "surface": "chat", "learned": []}
+{"id": "wn-07", "kind": "nofit", "before": "She has a great sense of hu", "surface": "chat", "learned": []}
+{"id": "wn-08", "kind": "nofit", "before": "I'll see you on Satur", "surface": "chat", "learned": []}

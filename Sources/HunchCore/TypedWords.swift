@@ -1,5 +1,4 @@
 import Foundation
-import HunchCore
 
 /// How much the user has written on the caret's line, for the "complete, don't propose" gate.
 public enum TypedWords {

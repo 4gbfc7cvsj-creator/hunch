@@ -216,6 +216,37 @@ func ratingPoints(_ cases: [ReplayCase], count: Int, seed: UInt64) -> [(caseInde
     return points.sorted { $0.0 != $1.0 ? $0.0 < $1.0 : $0.1 < $1.1 }
 }
 
+/// Probe points early in a line (`--early-probes`), where Auto's raised bars act (`EarlyLineFloor`):
+/// cuts with 1-3 words on the caret's line, half mid-word and half at a word start, spread over words
+/// 1, 2 and 3. One point per case; never the end of the text. English (space-separated) cases only.
+func earlyPoints(_ cases: [ReplayCase], count: Int, seed: UInt64) -> [(caseIndex: Int, cut: Int)] {
+    guard count > 0 else { return [] }
+    var rng = SplitMix64(seed: seed &+ 77)
+    var order = cases.indices.filter { i in
+        let c = cases[i]
+        return c.surface != .code && c.text.contains(" ")
+            && !c.text.unicodeScalars.contains { (0x3400...0x9FFF).contains($0.value) || (0xF900...0xFAFF).contains($0.value) }
+    }
+    for i in stride(from: order.count - 1, to: 0, by: -1) { order.swapAt(i, Int(rng.next() % UInt64(i + 1))) }
+    // Six kinds: words 1-3, mid-word or word start; taken in turn so each gets its share.
+    var points: [(Int, Int)] = []
+    var kind = 0
+    for index in order where points.count < count {
+        let c = cases[index]
+        let chars = Array(c.text)
+        let words = kind / 2 + 1, midWord = kind % 2 == 0
+        let cuts = (1..<chars.count).filter { cut in
+            let last = chars[cut - 1]
+            guard midWord ? !last.isWhitespace && !chars[cut].isWhitespace : last == " " else { return false }
+            return TypedWords.onCurrentLine((c.prefix ?? "") + String(chars[..<cut]), surface: c.surface) == words
+        }
+        guard !cuts.isEmpty else { continue }
+        points.append((index, cuts[Int(rng.next() % UInt64(cuts.count))]))
+        kind = (kind + 1) % 6
+    }
+    return points.sorted { $0.0 != $1.0 ? $0.0 < $1.0 : $0.1 < $1.1 }
+}
+
 /// The moments of an earlier rating page, so new models are rated (and judged) on exactly the same
 /// moments as earlier ones. Each item's `before` is the case's prefix plus the typed part. A case
 /// whose text was edited since the page was made is matched by app and screen, and its text is
@@ -387,6 +418,11 @@ struct ReplayCaseResult: Sendable {
     var late = 0
     var cancelled = 0
     var seed: UInt64 = 0
+    /// Realistic typist only, for words 1, 2 and 3 of a line (`EarlyLineFloor`): characters typed that
+    /// left the line at that word, suggestions shown there, and those taken from.
+    var earlyTyped = [0, 0, 0]
+    var earlyShown = [0, 0, 0]
+    var earlyHelped = [0, 0, 0]
 }
 
 struct ReplayProbe: Sendable {
@@ -414,6 +450,8 @@ struct ReplayOptions {
     var outDir = ""
     var limit: Int?
     var probes = 40
+    /// Extra probe points early in a line (`earlyPoints`), for judging Auto's early-line bars.
+    var earlyProbes = 0
     var seed: UInt64 = 2
     var minWords = 2
     /// Framer id for every model (as the app's per-model override), e.g. `chat-prefill-v5` for a chat
@@ -432,6 +470,8 @@ struct ReplayOptions {
     var pauseMs = 0
     /// `--settings <settings.json>`: decode, length, pause and min words as the app's settings have them.
     var settings: HunchSettings?
+    /// `--early-line`: Auto's early-line bars, overriding the settings file's.
+    var earlyLine: EarlyLineTuning?
     /// `--points`: probe only these points (`[{"caseID", "cut"}]`) under the last profile, without typing.
     var pointsPath: String?
 
@@ -448,7 +488,7 @@ struct ReplayOptions {
 }
 
 func runReplayCommand(_ args: [String]) async -> Int32 {
-    let parsed = ParsedArgs(args, valueOptions: Set(["--models", "--cases", "--profiles", "--out", "--limit", "--probes", "--seed",
+    let parsed = ParsedArgs(args, valueOptions: Set(["--models", "--cases", "--profiles", "--out", "--limit", "--probes", "--early-probes", "--seed",
                                                      "--framer", "--points", "--app-screen-tag", "--length", "--phrases", "--phrase-strength", "--phrase-curve"])
         .union(ConfidenceOverrides.options).union(RealTypistArgs.options))
     var options = ReplayOptions()
@@ -465,6 +505,9 @@ func runReplayCommand(_ args: [String]) async -> Int32 {
     options.length = length
     evalRequestSettings = options.settings ?? HunchSettings()
     evalRequestSettings.length = length
+    // "auto" (`--min-words auto`) also raises the word-start floor early in a line (`EarlyLineFloor`).
+    evalRequestSettings.minWordsBeforeSuggesting = options.minWords
+    if let earlyLine = options.earlyLine { evalRequestSettings.earlyLineTuning = earlyLine }
     options.framer = parsed.value("--framer")
     options.models = parsed.values("--models")
     if let cases = parsed.value("--cases") { options.casesPath = cases }
@@ -472,6 +515,7 @@ func runReplayCommand(_ args: [String]) async -> Int32 {
     options.outDir = parsed.value("--out") ?? ""
     options.limit = parsed.value("--limit").flatMap(Int.init)
     if let probes = parsed.value("--probes").flatMap(Int.init) { options.probes = probes }
+    if let early = parsed.value("--early-probes").flatMap(Int.init) { options.earlyProbes = early }
     if let seed = parsed.value("--seed").flatMap(UInt64.init) { options.seed = seed }
     options.dropInterface = parsed.flags.contains("--drop-interface")
     evalAppScreen = parsed.flags.contains("--app-screen") || parsed.value("--app-screen-tag") != nil
@@ -537,6 +581,9 @@ private func replay(_ options: ReplayOptions) async throws {
     try FileManager.default.createDirectory(atPath: outDir, withIntermediateDirectories: true)
 
     var points = ratingPoints(cases, count: options.probes, seed: options.seed)
+    // Early-line points the ordinary ones never reach (they sit at word starts after 3+ words).
+    let ordinary = Set(points.map { "\($0.caseIndex):\($0.cut)" })
+    points += earlyPoints(cases, count: options.earlyProbes, seed: options.seed).filter { !ordinary.contains("\($0.caseIndex):\($0.cut)") }
     if let path = options.pointsPath {
         struct Point: Decodable { var caseID: String; var cut: Int }
         guard let data = FileManager.default.contents(atPath: path) else { throw EvalError("cannot read points \(path)") }
@@ -646,7 +693,9 @@ private func replayModel(entry: ModelEntry, cases: [ReplayCase], profiles: [Repl
             var text: String?
             _ = recorder.take()
             if let result = try? await engine.complete(request, partial: { _ in }), case .show(let shown) = result.outcome,
-               shown.contains(where: { !$0.isWhitespace }) {
+               shown.contains(where: { !$0.isWhitespace }),
+               // The app asks only once the line has enough words; below that the text counts as hidden.
+               TypedWords.onCurrentLine(before, surface: replayCase.surface) >= HunchSettings.requiredWords(start: options.minWords) {
                 text = shown
             }
             probes.append(ReplayProbe(caseID: replayCase.id, before: before, suggestion: text,
@@ -758,6 +807,10 @@ func replayRequest(_ replayCase: ReplayCase, profile: ReplayProfile, before: Str
     request.input.styleExamples = style
     // The run's decode (the same builder's, plus its confidence options).
     request.decode = decode
+    if settings.minWordsBeforeSuggesting == HunchSettings.autoStartWords {
+        EarlyLineFloor.apply(before: before, surface: replayCase.surface, tuning: settings.earlyLineTuning,
+                             to: &request.decode)
+    }
     if let room = decode.dynamicLength?.ceilingChars, room == fieldRoomSentinel || room == fieldRoomTwoLinesSentinel {
         request.decode.dynamicLength?.ceilingChars = fieldRoom(caseID: replayCase.id, before: before,
                                                                nextLine: room == fieldRoomTwoLinesSentinel)
@@ -784,7 +837,7 @@ private func replayOne(_ replayCase: ReplayCase, profile: ReplayProfile, model: 
     var lastRequested = -1
     while !typist.done {
         if typist.ghost == nil, typist.position != lastRequested,
-           TypedWords.onCurrentLine(typist.before, surface: replayCase.surface) >= minWords {
+           TypedWords.onCurrentLine(typist.before, surface: replayCase.surface) >= HunchSettings.requiredWords(start: minWords) {
             lastRequested = typist.position
             if pinnedStyle.isEmpty, profile.persona == nil {
                 pinnedStyle = styleFor(profile: profile, before: typist.before, pool: pool)
@@ -851,6 +904,9 @@ func runRateCommand(_ args: [String]) async -> Int32 {
     options.length = length
     evalRequestSettings = options.settings ?? HunchSettings()
     evalRequestSettings.length = length
+    // "auto" (`--min-words auto`) also raises the word-start floor early in a line (`EarlyLineFloor`).
+    evalRequestSettings.minWordsBeforeSuggesting = options.minWords
+    if let earlyLine = options.earlyLine { evalRequestSettings.earlyLineTuning = earlyLine }
     options.framer = parsed.value("--framer")
     options.models = parsed.values("--models")
     if let cases = parsed.value("--cases") { options.casesPath = cases }

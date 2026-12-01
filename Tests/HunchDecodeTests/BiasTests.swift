@@ -73,6 +73,36 @@ private func bias(_ pairs: [(String, Float)], strength: Float = 1) -> LearnedBia
         #expect(best.candidate.text.hasPrefix("pple"))
     }
 
+    /// Crunch job 51: a mid-word entry is written without a leading space ("apple" finishing "a"), but the
+    /// healed stream starts with the space (" a", tokens carry their space). With the fix it still matches.
+    @Test func midWordEntryWithoutSpaceMatchesAfterTheHealedSpace() throws {
+        let script = makeScript(["": [(" an", -1.0), (" apple", -1.3), (" a", -5.0)]])
+        let entry = bias([("apple", 1)], strength: 0.6)
+        let before = try CompiledBias.$midWordSpaceFixOverride.withValue(false) {
+            try #require(try scored(FakeSession(script: script), required: " a", bias: entry).first)
+        }
+        #expect(before.candidate.tokens.first == v.id(" an"))   // without the fix: never matches
+        let after = try CompiledBias.$midWordSpaceFixOverride.withValue(true) {
+            try #require(try scored(FakeSession(script: script), required: " a", bias: entry).first)
+        }
+        #expect(after.candidate.tokens.first == v.id(" apple"))
+    }
+
+    /// Review fixes: only entries finishing the healed partial get the space; a caret after a space, CJK and
+    /// other entries are untouched.
+    @Test func healedMidWordEntriesAreScoped() {
+        let e = { (t: String) in LearnedBias.Entry(text: t, weight: 1) }
+        let req = { (s: String) in ArraySlice(Array(s.utf8)) }
+        #expect(SearchRun.healedMidWordEntries([e("Vasquez"), e("Lisbon"), e(" Grafana")], required: req(" Va"))
+                == [e(" Vasquez"), e("Lisbon"), e(" Grafana")])
+        // Caret after a space: nothing healed beyond the space, no change (no double space).
+        #expect(SearchRun.healedMidWordEntries([e("Vasquez")], required: req(" ")) == [e("Vasquez")])
+        // Partial at the start of the text (no space): unchanged.
+        #expect(SearchRun.healedMidWordEntries([e("Vasquez")], required: req("Va")) == [e("Vasquez")])
+        // CJK entries: never a space added.
+        #expect(SearchRun.healedMidWordEntries([e("張偉")], required: req(" 張")) == [e("張偉")])
+    }
+
     @Test func biasAppliesInsideTheAdmissibleSet() throws {
         let script = makeScript(["": [(" an", -1.0), (" apple", -1.3), (" a", -5.0)]])
         let plain = try #require(try scored(FakeSession(script: script), required: " a").first)

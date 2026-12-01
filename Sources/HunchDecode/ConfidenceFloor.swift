@@ -36,6 +36,14 @@ public enum ConfidenceFloor {
         return firstTokenFailure(text: text, firstLogProb: firstLogProb, midWord: midWord, config: config)
     }
 
+    /// Mid-word under "Start suggesting after: Auto"'s raised average floor (`EarlyLineFloor`): nothing
+    /// may be streamed, since only the finished suggestion's average can be checked against it (a
+    /// streamed start the finished result then hides would flash, then turn into the placeholder).
+    public static func holdsPartials(midWord: Bool, config: DecodeConfig) -> Bool {
+        midWord && config.earlyLineWords != nil
+            && (config.midWordMinMeanLogProb ?? config.minMeanLogProb) > DecodeConfig.defaultMidWordMinMeanLogProb
+    }
+
     /// The word-start first-token part alone. It is known as soon as the first token is, so a
     /// streamed partial that fails it is never shown (the finished result would hide it).
     public static func firstTokenFailure(text: String, firstLogProb: Float?, midWord: Bool,

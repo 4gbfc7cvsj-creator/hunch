@@ -141,6 +141,9 @@ public struct DecodeConfig: Codable, Sendable, Equatable {
     /// token below this suppresses the suggestion, on top of `minMeanLogProb`. Not for suggestions
     /// with CJK text. nil = off. See `ConfidenceFloor` in HunchDecode.
     public var wordStartMinFirstLogProb: Float?
+    /// Set when "Start suggesting after: Auto" raised `wordStartMinFirstLogProb` for an early word on
+    /// the line (`EarlyLineFloor`): how many words were on it. For diagnostics; never saved.
+    public var earlyLineWords: Int?
     /// Split floor: mid-word (the caret ends a partial word), this replaces `minMeanLogProb`, only
     /// as a safety net against garbage. Not for suggestions with CJK text. nil = `minMeanLogProb`.
     public var midWordMinMeanLogProb: Float?
@@ -366,6 +369,12 @@ public struct DynamicLength: Codable, Sendable, Equatable {
     /// else cut words off the end until the mean is at or above `threshold` (one word at least).
     /// nil = v1 (every word past the first checked by `rule`). Sentence ends don't stop a v2 suggestion.
     public var startWords: Int?
+    /// The fewest words the cut-back (v2) or the confidence rule (v1) may leave (crunch job 54). nil = 1
+    /// (today). A word past the first is still left off when the words before it end a sentence (unless the
+    /// first word finishes a half-typed word: `mplete.` goes on to the next sentence's first word) or it
+    /// would run past the room (`ceilingChars`), and of course when the text has fewer words. A mid-word
+    /// suggestion's finished word is word 1.
+    public var minWords: Int?
 
     public init(rule: Rule = .mean, threshold: Float = -0.5, ceiling: Int = 15, ceilingChars: Int? = nil,
                 budgetMs: Int? = nil, freeWords: Int = 4) {
@@ -385,7 +394,17 @@ public struct DynamicLength: Codable, Sendable, Equatable {
     public static let app: DynamicLength = {
         var d = DynamicLength(rule: .mean, threshold: -0.9, ceiling: 15)
         d.startWords = 7
+        if appMinWords > 1 { d.minWords = appMinWords }
         return d
+    }()
+
+    /// The word minimum (crunch job 54): 2 by default (the user, 2026-11-30: a lone word barely feels like
+    /// autocomplete; a 2nd word shows where it's going). Where the model ends the text after one word, it stays
+    /// one word: no word is forced. Back to 1 with `defaults write <bundle id> HunchDynamicMinWords -int 1` or
+    /// `HUNCH_DYNAMIC_MIN_WORDS=1`. Read once.
+    public static let appMinWords: Int = {
+        if let env = ProcessInfo.processInfo.environment["HUNCH_DYNAMIC_MIN_WORDS"], let n = Int(env) { return max(1, n) }
+        return max(1, UserDefaults.standard.object(forKey: "HunchDynamicMinWords") as? Int ?? 2)
     }()
 
     /// The decode settings dynamic length needs on top of `decode` (as the eval's `--dynamic` with a start

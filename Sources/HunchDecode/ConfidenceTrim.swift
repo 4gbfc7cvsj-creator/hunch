@@ -70,8 +70,12 @@ public enum ConfidenceTrim {
     }
 
     /// Dynamic length v2's cut-back: drops whole words off the end while the mean log-prob of what's left
-    /// is below `threshold`, keeping at least one word. nil when nothing is cut.
-    public static func cutBack(text: String, spans: [TokenSpan], threshold: Float) -> Result? {
+    /// is below `threshold`, keeping at least one word, or `minWords` (crunch job 54) where the text has them,
+    /// the words before them don't end a sentence and they fit in `room` characters. nil when nothing is cut.
+    /// `midWord`: the suggestion finishes a half-typed word, so a sentence end right after that word doesn't stop
+    /// the 2nd word from counting (the user, 2026-11-30: a lone word finish barely feels like autocomplete).
+    public static func cutBack(text: String, spans: [TokenSpan], threshold: Float, minWords: Int = 1,
+                               room: Int? = nil, midWord: Bool = false) -> Result? {
         let bytes = Array(text.utf8)
         // Word starts: the byte offset of each token that raises the word count, and the spans before it.
         var starts: [(byte: Int, spans: Int)] = []
@@ -97,9 +101,21 @@ public enum ConfidenceTrim {
             let kept = spans[..<n]
             return kept.reduce(0) { $0 + $1.logProb } / Float(max(kept.count, 1))
         }
+        // The floor: word k (k ≥ 2) counts toward it only after a word k − 1 that doesn't end a sentence and
+        // when the text through word k fits the room.
+        func through(_ words: Int) -> String {
+            let end = words < starts.count ? starts[words].byte : bytes.count
+            return String(decoding: bytes[..<end], as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        var floor = 1
+        while floor < min(minWords, starts.count) {
+            if !(midWord && floor == 1), TextRules.sentenceState(through(floor)) != .none { break }
+            if let room, through(floor + 1).count > room { break }
+            floor += 1
+        }
         var keptWords = starts.count
         var keptSpans = spans.count
-        while keptWords > 1, mean(keptSpans) < threshold {
+        while keptWords > floor, mean(keptSpans) < threshold {
             keptWords -= 1
             keptSpans = starts[keptWords].spans
         }

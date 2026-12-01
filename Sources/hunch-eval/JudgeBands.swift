@@ -11,6 +11,7 @@
 // count where the arm really showed the suggestion. Both arms answer the same moments; identical
 // texts are merged so judges score them once. A few planted generic continuations check leniency.
 import Foundation
+import HunchCore
 
 struct BandProbe: Decodable {
     var kind: String
@@ -128,29 +129,39 @@ private func line<T: Encodable>(_ value: T) throws -> String { String(decoding: 
 /// Returns moments per band.
 /// `differOnly`: only moments where the two arms' suggestions differ (a change that touches few
 /// suggestions gets judged where it acts; rows then describe those moments, not all of them).
+/// `early`: moments early in a line (words 1-3 on the caret's line, mid-word or at a word start; the
+/// replay's `--early-probes`), drawn as a band of their own, "early", so the four confidence bands
+/// stay as they were. They judge Auto's early-line bars (`EarlyLineFloor`).
 func selectBandMoments(baseline: String, candidate: String, cases: [ReplayCase], out: String, perBand: Int,
-                       finished: Int = 0, seed: UInt64 = 300, differOnly: Bool = false) throws -> [String: Int] {
+                       finished: Int = 0, early: Int = 0, seed: UInt64 = 300, differOnly: Bool = false) throws -> [String: Int] {
     let a = try readProbes(baseline), b = try readProbes(candidate)
     let byCase = Dictionary(cases.map { ($0.id, $0) }, uniquingKeysWith: { x, _ in x })
     var bIndex: [String: BandProbe] = [:]
     for p in b { bIndex[p.caseID + "\u{1}" + p.before] = p }
     var pools: [ConfidenceBand: [(BandProbe, BandProbe)]] = [:]
+    var earlyPool: [(BandProbe, BandProbe)] = []
     for p in a {
         guard let q = bIndex[p.caseID + "\u{1}" + p.before], judgedText(p) != nil || judgedText(q) != nil,
               let c = byCase[p.caseID], c.surface != .code else { continue }
         if differOnly, judgedText(p) == judgedText(q) { continue }
+        if early > 0, isEarlyLine(p.before, surface: c.surface) {
+            earlyPool.append((p, q))
+            continue
+        }
         pools[ConfidenceBand.of(mean: p.confidence?.mean, shown: p.shown != nil), default: []].append((p, q))
     }
     var rng = SplitMix64(seed: seed)
     var moments: [BandMoment] = []
     var counts: [String: Int] = [:]
     var points: [[String: AnyEncodable]] = []
-    for band in ConfidenceBand.allCases {
-        var pool = pools[band] ?? []
+    let bands: [(name: String, quota: Int, pool: [(BandProbe, BandProbe)])] =
+        ConfidenceBand.allCases.map { ($0.rawValue, perBand, pools[$0] ?? []) } + (early > 0 ? [(earlyBand, early, earlyPool)] : [])
+    for band in bands {
+        var pool = band.pool
         for i in stride(from: pool.count - 1, to: 0, by: -1) { pool.swapAt(i, Int(rng.next() % UInt64(i + 1))) }
         // One moment per case per band, so a long case can't fill a band.
         var seen = Set<String>()
-        for (p, q) in pool where seen.count < perBand && !seen.contains(p.caseID) {
+        for (p, q) in pool where seen.count < band.quota && !seen.contains(p.caseID) {
             guard let c = byCase[p.caseID] else { continue }
             seen.insert(p.caseID)
             let n = moments.count
@@ -169,10 +180,10 @@ func selectBandMoments(baseline: String, candidate: String, cases: [ReplayCase],
                 steer.append(.init(step: step, cut: s, before: before, texts: [:], shown: [:]))
                 points.append(["caseID": AnyEncodable(c.id), "cut": AnyEncodable(s)])
             }
-            moments.append(BandMoment(moment: n + 1, caseID: c.id, cut: cut, before: p.before, band: band.rawValue,
+            moments.append(BandMoment(moment: n + 1, caseID: c.id, cut: cut, before: p.before, band: band.name,
                                       texts: texts, shown: shown, steer: steer))
         }
-        counts[band.rawValue] = seen.count
+        counts[band.name] = seen.count
     }
     // Finished messages: asked at the very end of the text, where the writer would send it as it is.
     // Text cut before an accepted suggestion isn't the end of the message, so those cases are left out.
@@ -192,6 +203,14 @@ func selectBandMoments(baseline: String, candidate: String, cases: [ReplayCase],
     try judgeEncoder.encode(moments).write(to: URL(fileURLWithPath: out + "/moments.json"))
     try judgeEncoder.encode(points).write(to: URL(fileURLWithPath: out + "/steer-points.json"))
     return counts
+}
+
+/// The judged band of early-line moments (`selectBandMoments(early:)`).
+let earlyBand = "early line"
+
+/// Words 1-3 on the caret's line, where Auto raises its bars.
+func isEarlyLine(_ before: String, surface: SurfaceKind) -> Bool {
+    (1...3).contains(TypedWords.onCurrentLine(before, surface: surface))
 }
 
 /// Step 2 of the export: adds each arm's steering suggestions (probes at `steer-points.json`) and writes

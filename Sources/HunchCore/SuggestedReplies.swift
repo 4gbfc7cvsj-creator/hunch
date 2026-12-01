@@ -218,10 +218,14 @@ public struct ReplyStep: Sendable, Equatable {
     public var bytes: [UInt8]
     public var logProb: Float
     public var stopLogProb: Float
-    public init(bytes: [UInt8], logProb: Float, stopLogProb: Float) {
+    /// First step only: the log-probability the model gave to starting `ReplyRequest.noneMarker`
+    /// ("nothing to reply to") instead (job 57, reply-confidence).
+    public var noneLogProb: Float?
+    public init(bytes: [UInt8], logProb: Float, stopLogProb: Float, noneLogProb: Float? = nil) {
         self.bytes = bytes
         self.logProb = logProb
         self.stopLogProb = stopLogProb
+        self.noneLogProb = noneLogProb
     }
 }
 
@@ -323,18 +327,50 @@ public enum ReplyGuard {
         #"参考材料|參考(資料|材料)|请提供|請提供|根据您的指示|根據您的指示|建议(的)?回[复覆]|建議(的)?回[復覆]"#,
     ]
 
-    /// `replies` without task talk and without parrots of `screen`'s newest lines.
-    public static func filter(_ replies: [String], screen: String?) -> (kept: [String], dropped: [String]) {
+    /// Which of their lines a parrot is checked against (job 59, reply-parrot).
+    public enum ParrotCheck: String, Sendable {
+        /// The newest speaker's last three lines (before 2026-12-01): misses the question when an app's
+        /// status lines sit below it (Claude desktop's "cache / Idle / 283k tokens").
+        case newestLines
+        /// Their whole newest message: up to `messageLines` lines back to my last message or a change of speaker.
+        case newestMessage
+        /// `newestMessage`, and also a reply of 5+ words copied out of one longer line.
+        case newestMessageContained
+    }
+
+    /// Lines kept for `newestMessage`: room for a message's last paragraph plus an app's footer.
+    static let messageLines = 12
+
+    /// `replies` without task talk and without parrots of their newest message.
+    public static func filter(_ replies: [String], screen: String?,
+                              parrot check: ParrotCheck = .newestMessage) -> (kept: [String], dropped: [String]) {
         let recent = newestLines(screen ?? "")
+        // Further up their newest message, only sentence-length lines count: the short lines there are
+        // usually options, buttons or list items a reply may well copy ("Sheet over grid (Recommended)").
+        let older = check == .newestLines ? [] : newestMessage(screen ?? "").filter {
+            !recent.contains($0) && words($0) >= 8
+        }
+        // Earlier messages of theirs that start with a speaker label, for exact copies (option lines of a
+        // question card carry no label, and copying one is a fine reply).
+        let earlier = labeledLines(screen ?? "").dropFirst()
         let choice = recent.contains { ($0.contains("?") || $0.contains("？"))
             && ($0.lowercased().contains(" or ") || $0.contains("還是") || $0.contains("还是")) }
         var kept: [String] = [], dropped: [String] = []
         for r in replies {
             let lower = r.lowercased()
             let talk = taskTalk.contains { lower.range(of: $0, options: .regularExpression) != nil }
-            let parrot = !choice && bigrams(r).count >= 3 && recent.contains {
-                $0.split(whereSeparator: \.isWhitespace).count >= 3 && jaccard(r, $0) >= 0.6
+            let asks = r.hasSuffix("?") || r.hasSuffix("？")
+            // A yes/no question restated without the question mark is an answer ("Turn both on by default?"
+            // → "Turn both on by default."), not a parrot.
+            let echoes: (String) -> Bool = { line in
+                words(line) >= 3 && (check == .newestLines || asks || !isQuestion(line))
+                    && (jaccard(r, line) >= 0.6 || (check == .newestMessageContained && copied(r, from: line)))
             }
+            // An exact copy of an earlier short line of theirs ("gottt ittty" back, under their newer question):
+            // a stale echo. Echoing their newest line ("hahaha" → "hahaha") stays a fine reply.
+            let stale = bigrams(r).count >= 3 && earlier.contains { letters($0) == letters(r) }
+            let parrot = !choice && bigrams(r).count >= 3 && (recent.contains(where: echoes) || older.contains(where: echoes))
+                || stale
             if talk || parrot { dropped.append(r) } else { kept.append(r) }
         }
         return (kept, dropped)
@@ -361,6 +397,79 @@ public enum ReplyGuard {
         return out
     }
 
+    /// Their newest message, newest line first, speaker label taken off: lines back to my last message
+    /// (my own lines at the very end are skipped, like `newestLines`) or to a different speaker, at most
+    /// `messageLines`. Status lines under the message (an app's footer) come along and never match a reply.
+    static func newestMessage(_ screen: String) -> [String] {
+        var out: [String] = []
+        var speaker: String?
+        for raw in screen.split(separator: "\n").reversed() where out.count < messageLines {
+            var line = raw.trimmingCharacters(in: .whitespaces)
+            if line.hasPrefix("Me:") || line.hasPrefix("»") {
+                if out.isEmpty { continue } else { break }
+            }
+            if let colon = line.firstIndex(of: ":"), line.distance(from: line.startIndex, to: colon) <= 30,
+               line[..<colon].first?.isUppercase == true, !line[..<colon].contains(where: \.isNumber) {
+                let name = String(line[..<colon])
+                if let speaker, speaker != name, !out.isEmpty { break }
+                speaker = speaker ?? name
+                line = line[line.index(after: colon)...].trimmingCharacters(in: .whitespaces)
+            }
+            if line.contains(where: \.isLetter) { out.append(line) }
+        }
+        return out
+    }
+
+    /// The newest speaker's lines that start a message with a speaker label ("Them: …", "Alex: …"), label taken
+    /// off, newest first, back to my last message or another speaker, skipping my own lines at the very end. The newest line on screen comes first
+    /// whether or not it carries a label, so it is never treated as an earlier message.
+    static func labeledLines(_ screen: String) -> [String] {
+        var out: [String] = []
+        var speaker: String?
+        for raw in screen.split(separator: "\n").reversed() where out.count < messageLines {
+            let line = raw.trimmingCharacters(in: .whitespaces)
+            if line.hasPrefix("Me:") || line.hasPrefix("»") {
+                if out.isEmpty { continue } else { break }
+            }
+            guard line.contains(where: \.isLetter) else { continue }
+            if let colon = line.firstIndex(of: ":"), line.distance(from: line.startIndex, to: colon) <= 30,
+               line[..<colon].first?.isUppercase == true, !line[..<colon].contains(where: \.isNumber) {
+                // Only the newest speaker's own messages: agreeing with someone else's is fine.
+                let name = String(line[..<colon])
+                if let speaker, speaker != name { break }
+                speaker = name
+                out.append(line[line.index(after: colon)...].trimmingCharacters(in: .whitespaces))
+            } else if out.isEmpty {
+                out.append(line)
+            }
+        }
+        return out
+    }
+
+    /// Lowercased letters and digits only.
+    static func letters(_ s: String) -> String { String(s.lowercased().filter { $0.isLetter || $0.isNumber }) }
+
+    /// Words in a line, list bullets ("•", "*", "-", "O") not counted.
+    static func words(_ line: String) -> Int {
+        let w = line.split(whereSeparator: \.isWhitespace)
+        let bullets: Set<String> = ["•", "*", "-", "–", "O", "o", "\"", ":", "C", "›"]
+        return w.count - (w.first.map { bullets.contains(String($0)) } == true ? 1 : 0)
+    }
+
+    /// A line ending in a question mark (a trailing "›" or "v" of a chip or menu ignored).
+    static func isQuestion(_ line: String) -> Bool {
+        var t = line.trimmingCharacters(in: .whitespaces)
+        for tail in ["›", " v", ">"] where t.hasSuffix(tail) { t = String(t.dropLast(tail.count)).trimmingCharacters(in: .whitespaces) }
+        return t.hasSuffix("?") || t.hasSuffix("？")
+    }
+
+    /// A reply of 5+ words nearly all of whose letter pairs come from `line` (a sentence lifted out of it).
+    static func copied(_ reply: String, from line: String) -> Bool {
+        guard reply.split(whereSeparator: \.isWhitespace).count >= 5 else { return false }
+        let x = bigrams(reply)
+        return !x.isEmpty && Double(x.intersection(bigrams(line)).count) / Double(x.count) >= 0.9
+    }
+
     static func bigrams(_ s: String) -> Set<String> {
         let c = Array(s.lowercased().filter { $0.isLetter || $0.isNumber })
         guard c.count >= 2 else { return [] }
@@ -371,5 +480,56 @@ public enum ReplyGuard {
         let x = bigrams(a), y = bigrams(b)
         let union = x.union(y).count
         return union == 0 ? 0 : Double(x.intersection(y).count) / Double(union)
+    }
+}
+
+/// Job 57 (reply-confidence): before writing replies, one short yes/no question to the same model, "is a
+/// message on this screen waiting for my reply?", read as the chance of "yes" at the answer's first token
+/// (nothing is generated). Below `floor`, no bubble. On by default since 2026-12-01 (`HunchReplyGate`); the floor is
+/// `HunchReplyGateFloor` (default 0.1). Results: docs/features/reply-confidence-results-20261201.md.
+public enum ReplyGate {
+    /// On unless `HunchReplyGate` is set to false (the user, 2026-12-01).
+    public static var enabled: Bool { UserDefaults.standard.object(forKey: "HunchReplyGate") as? Bool ?? true }
+    public static var floor: Double {
+        let v = UserDefaults.standard.double(forKey: "HunchReplyGateFloor")
+        return v > 0 ? v : defaultFloor
+    }
+    public static let defaultFloor = 0.1
+    /// The screen's newest part the question sees (characters).
+    public static let screenCharacters = 3000
+
+    public static let question = """
+        Below is text read off my screen by text recognition, ending at the empty box where I am about to type. \
+        In a chat, lines starting with "Me:" are messages I sent and lines starting with "Them:" or a person's \
+        name are the other side's. In an AI assistant app, the assistant's newest message is near the bottom, \
+        above the app's status text.
+        Is a message on this screen waiting for me to reply right now: a question or a choice put to me, a \
+        request, or news or an invitation that calls for a quick answer? It is not when my own message is the \
+        newest one, when the exchange is already finished (thanks, ok, bye, a reaction), when the newest thing \
+        is a status line, a progress report or a notification that asks nothing, when the assistant is still \
+        working, or when the screen is not a conversation.
+        Answer with one word: yes or no.
+        """
+
+    /// The prompt for an instruct model with these chat markers.
+    public static func segments(screen: String, markers: ChatMarkers) -> [PromptSegment] {
+        var out = [PromptSegment(text: markers.userOpen + question + "\n\nScreen:\n", kind: .control, stability: .stable),
+                   PromptSegment(text: String(screen.suffix(screenCharacters)), kind: .content, stability: .perKeystroke),
+                   PromptSegment(text: markers.turnClose + markers.assistantOpen, kind: .control, stability: .perKeystroke)]
+        if let off = markers.reasoningOff { out.append(PromptSegment(text: off, kind: .control, stability: .perKeystroke)) }
+        return out
+    }
+
+    /// P(yes) / (P(yes) + P(no)) from first-token log-probabilities; `tokenText` gives each token's text.
+    /// 0.5 when neither word is in the vocabulary.
+    public static func yesChance(logProbs: [Float], tokenText: (Int) -> String) -> Double {
+        var yes = -Float.infinity, no = -Float.infinity
+        func add(_ a: Float, _ b: Float) -> Float { a == -.infinity ? b : max(a, b) + log(1 + exp(-abs(a - b))) }
+        for i in logProbs.indices {
+            let t = tokenText(i).trimmingCharacters(in: .whitespaces).lowercased()
+            if t == "yes" { yes = add(yes, logProbs[i]) } else if t == "no" { no = add(no, logProbs[i]) }
+        }
+        let y = Double(exp(yes)), n = Double(exp(no))
+        return y + n > 0 ? y / (y + n) : 0.5
     }
 }

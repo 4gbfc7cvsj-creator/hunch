@@ -1,0 +1,1 @@
+{ "name": "as-start", "model": "$M/gemma-4-E4B-it.i1-Q5_K_M.gguf", "seeds": "1,2", "replies": false, "args": ["--early-line", "0.75,0.5,0.25,-2.5,-4,-6"] }

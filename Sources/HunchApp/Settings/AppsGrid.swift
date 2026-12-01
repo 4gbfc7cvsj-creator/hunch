@@ -143,6 +143,8 @@ struct AppsGrid: View {
             Text(name)
         }
         .focusable()
+        // The squircle in TileFrame is the focus ring; without this the system draws its own square box too.
+        .focusEffectDisabled()
         .focused($focus, equals: Tile.folder(name).id)
         .onTapGesture { openFolder = name }
         .onKeyPress(.return) { openFolder = name; return .handled }
@@ -194,6 +196,8 @@ struct AppsGrid: View {
             Text(model.shortTitle(key))
         }
         .focusable()
+        // The squircle in TileFrame is the focus ring; without this the system draws its own square box too.
+        .focusEffectDisabled()
         .focused($focus, equals: Tile.place(key).id)
         .onTapGesture { model.selection = key }
         .onKeyPress(.return) { model.selection = key; return .handled }

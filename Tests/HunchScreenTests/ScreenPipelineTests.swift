@@ -19,6 +19,19 @@ private let caret = CGPoint(x: 10, y: 500)
     #expect(out?.text == "Meeting notes for Monday")
 }
 
+/// Vision rates Chinese lines 0.3 with language detection on: a line with 4+ CJK characters passes at that
+/// (simplified and traditional), while short CJK junk read off icons and Latin lines at 0.3 still don't.
+@Test func keepsChineseLinesAtVisionsLowerConfidence() {
+    let out = ScreenTextPipeline.process(lines: [
+        line("还是你自己订了？", y: 450, conf: 0.3),
+        line("還是你自己訂的？", y: 460, conf: 0.3),
+        line("合括口", y: 470, conf: 0.3),
+        line("fuel shaed", y: 480, conf: 0.3),
+        line("上次 candy cane 你是从Alex 拿的么？", y: 490, conf: 0.5),
+    ], caret: caret, maxCharacters: 500)
+    #expect(out?.text == "还是你自己订了？\n還是你自己訂的？\n上次 candy cane 你是从Alex 拿的么？")
+}
+
 @Test func ordersByProximitySelectionThenReadingOrder() {
     let lines = [line("Far above line", y: 0), line("Near below line", y: 520), line("Near above line", y: 470)]
     let out = ScreenTextPipeline.process(lines: lines, caret: caret, maxCharacters: 33)

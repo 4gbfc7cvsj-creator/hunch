@@ -100,6 +100,8 @@ struct CachedCompletion: Sendable {
     let partialText: String?
     /// Raw text of the winning candidate (eval reporting).
     var rawText: String = ""
+    /// A low-confidence suppression's score (`CompletionResult.heldBack`).
+    var heldBack: HeldBackScore?
 }
 
 /// Thread-safe LRU with a time-to-live (the post-processor's spell checker and dictionaries can

@@ -275,3 +275,49 @@ import Testing
     #expect(ReplyGuard.filter(["What about you, Alex?"], screen: screen).kept.isEmpty)
     #expect(ReplyGuard.newestLines("Nora: hi\nSam: one\nSam: two") == ["two", "one"])
 }
+
+/// Job 59 (2026-12-01): in Claude desktop the assistant's closing request sits above status lines, so it was
+/// past the newest three lines and its repeat got through.
+@Test func replyGuardCatchesAParrotAboveAnAppsStatusLines() {
+    let screen = """
+    Hunch is now the test build: current master plus the reply gate, switched on. Tests pass
+    and the app is running. I haven't seen the gate decide on a real bubble yet; that needs
+    your hand test.
+    Tell me how the gate feels once you've used it for a while.
+    Done testing Skip testing
+    cache
+    Idle
+    139.2M J283k tokens
+    """
+    let replies = ["Tell me how the gate feels once you've used it.", "I will use it for a while and report back."]
+    #expect(ReplyGuard.filter(replies, screen: screen).kept == ["I will use it for a while and report back."])
+    #expect(ReplyGuard.filter(replies, screen: screen, parrot: .newestLines).kept.count == 2)
+}
+
+@Test func replyGuardKeepsOptionsAndAnswersFurtherUp() {
+    // Short option lines further up are choices a reply may copy.
+    let options = "Which layout?\nSheet over grid (Recommended)\nSplit view, grid left\nOther\nSubmit\ncache\nIdle\n12k tokens"
+    #expect(ReplyGuard.filter(["Sheet over grid (Recommended)"], screen: options).kept.count == 1)
+    // A yes/no question restated as an instruction answers it; repeating the question doesn't.
+    let ask = "Should I turn on both screen-stability switches by default?\nDone\ncache\nIdle\n12k tokens"
+    #expect(ReplyGuard.filter(["Turn on both screen-stability switches by default."], screen: ask).kept.count == 1)
+    #expect(ReplyGuard.filter(["Should I turn on both screen-stability switches by default?"], screen: ask).kept.isEmpty)
+    // My own message ends their newest message.
+    #expect(ReplyGuard.newestMessage("Them: one\nMe: ok\nThem: two\nThem: three\nMe: hm") == ["three", "two"])
+}
+
+/// Messages, 2026-12-01: under their new question the bubble offered their older "gottt ittty" back.
+@Test func replyGuardDropsAnExactCopyOfAnEarlierShortLine() {
+    let screen = """
+    Me: yeah no, the shop doesn't take that card anyway
+    I'll just pay cash when I pick it up.
+    Them: gottt ittty
+    Today 9:48 AM
+    hey, the book club asked if we could host next friday
+    and what snacks we might bring?
+    """
+    #expect(ReplyGuard.filter(["gottt ittty", "Sure, how many people?"], screen: screen).kept == ["Sure, how many people?"])
+    // Echoing their newest line, and short replies, stay.
+    #expect(ReplyGuard.filter(["hahaha"], screen: "Me: and then it fell over\nThem: hahaha").kept == ["hahaha"])
+    #expect(ReplyGuard.filter(["ok"], screen: "Them: ok\nThem: see you at 5").kept == ["ok"])
+}

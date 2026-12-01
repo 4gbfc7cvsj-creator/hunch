@@ -141,6 +141,9 @@ final class SuggestionCoordinator {
     private var dismissedCorrections: (field: FieldID, words: Set<String>)?
     /// Latest before-caret text per field, to re-check before a replacement deletes anything.
     private var latestBefore: (field: FieldID, before: String)?
+    /// The held-back placeholder on screen (Settings → General → Experimental): the field and text it
+    /// was shown for. Any change there takes it away.
+    private var heldBackHint: (field: FieldID, before: String)?
     /// A fetch for the ghost built from this text came back with no alternatives: Option+Up/Down
     /// then pass through to the app instead of being swallowed.
     private var noAlternativesFor: (field: FieldID, before: String)?
@@ -361,7 +364,8 @@ final class SuggestionCoordinator {
             prewarmIfNewField(context, policy: policy)
             locateTypedTextIfNeeded(context, geometry: rawGeometry, policy: policy)
             send(.context(context, geometry, midLineEnabled: policy.midLineEnabled,
-                          minWords: shell ? 0 : policy.minWordsBeforeSuggesting ?? settings().minWordsBeforeSuggesting))
+                          minWords: shell ? 0 : HunchSettings.requiredWords(
+                              start: policy.minWordsBeforeSuggesting ?? settings().minWordsBeforeSuggesting)))
         case .blocked(let reason, let app):
             latestContext = nil
             latestBlock = (reason, app)
@@ -1026,6 +1030,7 @@ final class SuggestionCoordinator {
     private func learningWordsSnapshot() -> Set<String> { learnedWords?() ?? [] }
 
     private func showReplacement(_ ghost: ReplacementGhost, context: TextContext, policy: AppPolicy) {
+        heldBackHint = nil   // drawn over by the replacement
         emojiGhost = ghost
         dismissStyleTag()
         // Corrections draw over the host's word, so they need the inline position.
@@ -1095,7 +1100,10 @@ final class SuggestionCoordinator {
     // MARK: Session plumbing
 
     private func send(_ event: SessionEvent) {
+        if let hint = heldBackHint, !Self.keepsHeldBackHint(event, hint) { clearHeldBackHint() }
         let commands = session.handle(event, now: .now)
+        // A suggestion drawn over the placeholder replaced it.
+        if commands.contains(where: { if case .present = $0 { true } else { false } }) { heldBackHint = nil }
         if DrawDebugLog.isEnabled, case .accept = event {
             DrawDebugLog.note("session accept -> \(commands.map { String(describing: $0).prefix(24) })")
         }
@@ -1106,6 +1114,50 @@ final class SuggestionCoordinator {
         }
         commands.forEach(execute)
         updateRepublisher()
+    }
+
+    // MARK: Held-back placeholder
+
+    /// After request `context`'s suggestion was hidden for low confidence: a blurred placeholder at
+    /// the caret, if switched on and the field still holds what the request was made from.
+    /// `shortfall`: how far below the floor the hidden guess was; the further, the blurrier.
+    private func showHeldBackHint(for context: TextContext, shortfall: Float?) {
+        guard settings().experimentalHeldBackHint, context.metadata.surface != .shell,
+              !HeldBackFit.afterSentenceEnd(context.before),
+              session.visibleGhost == nil, emojiGhost == nil,
+              let latest = latestContext, latest.context.field == context.field, latest.context.before == context.before,
+              let placed = latestPlacedGeometry, placed.field == context.field else { return }
+        // Already up for this text: drawing it again would restart its fade.
+        if let hint = heldBackHint, hint.field == context.field, hint.before == context.before { return }
+        let policy = policy(bundleID: context.app.bundleID, urlHost: context.urlHost)
+        var presentation = effectPresentation(HunchSettings.heldBackPlaceholders[0], context: context,
+                                              geometry: placed.geometry)
+        // The presenter picks one that fits the room left on the line.
+        presentation.heldBackChoices = HunchSettings.heldBackPlaceholders
+        // Where the suggestion would go; mirror mode redraws real text, so the line below instead.
+        if chooseMode(placed.geometry, field: context.field, caretAtLineEnd: context.caretAtLineEnd, policy: policy) != .inline {
+            presentation.mode = .card
+            presentation.measuredBaseline = nil
+        }
+        presentation.heldBack = settings().heldBackHintLook.forShortfall(shortfall)
+        presenter.present(presentation)
+        heldBackHint = (context.field, context.before)
+    }
+
+    /// The placeholder stays while the field holds the same text (a re-read, a tick, a result
+    /// that draws over it anyway); anything else takes it away.
+    private static func keepsHeldBackHint(_ event: SessionEvent, _ hint: (field: FieldID, before: String)) -> Bool {
+        switch event {
+        case .context(let context, _, _, _): context.field == hint.field && context.before == hint.before
+        case .result, .partial, .republishTick, .alternatives: true
+        default: false
+        }
+    }
+
+    private func clearHeldBackHint() {
+        guard heldBackHint != nil else { return }
+        heldBackHint = nil
+        if session.visibleGhost == nil, emojiGhost == nil { presenter.hide() }
     }
 
     /// The event's case name only (never its text).
@@ -1656,6 +1708,9 @@ final class SuggestionCoordinator {
                 let text: String? = if case .show(let text) = result.outcome { text } else { nil }
                 let late = id != self.session.latestRequestID
                 self.send(.result(id: result.id, text: text, requestContext: context))
+                if case .suppress(.lowConfidence) = result.outcome, !late {
+                    self.showHeldBackHint(for: context, shortfall: result.heldBack?.shortfall)
+                }
                 // A late result shows only the part not typed yet, so compare the ghost's end.
                 let displayed = text.map { text in
                     self.session.visibleGhost.map { !$0.remaining.isEmpty && text.hasSuffix($0.remaining) } ?? false
@@ -1830,7 +1885,7 @@ final class SuggestionCoordinator {
             let x = OverlayLayout.inlineX(caretRect: caret)
             let width = OverlayLayout.availableWidth(fromX: x, visibleFrame: screen.visibleFrame,
                                                      fieldFrame: geometry.fieldFrame, caretRect: caret)
-            let edge = geometry.fieldFrame.map { caret.maxX >= $0.minX && caret.maxX < $0.maxX ? "field" : "screen(caret outside field)" } ?? "screen(no field frame)"
+            let edge = geometry.fieldFrame.map { OverlayLayout.caretInField(caret, field: $0) ? "field" : "screen(caret outside field)" } ?? "screen(no field frame)"
             Self.perf("dynamic-room app=\(context.urlHost ?? context.app.bundleID) room=\(room.map(String.init) ?? "none") "
                       + "quality=\(geometry.quality) caretX=\(Int(caret.minX)) caretH=\(String(format: "%.1f", caret.height)) "
                       + "fieldMaxX=\(geometry.fieldFrame.map { String(Int($0.maxX)) } ?? "-") width=\(Int(width)) edge=\(edge) "

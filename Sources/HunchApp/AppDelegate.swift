@@ -558,7 +558,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         modelsPane.rescan = { [weak self] in self?.models.rescan() }
         modelsPane.download = { [weak self] fileName in self?.startDownload(fileName) }
-        modelsPane.cancelDownload = { [weak self] fileName in self?.downloads.cancel(fileName) }
+        modelsPane.cancelDownload = { [weak self] fileName in
+            self?.modelsPane.pickAfterDownload[fileName] = nil
+            self?.downloads.cancel(fileName)
+        }
         modelsPane.downloadPicked = { [weak self] repo, file, use in
             self?.withModelsFolder { [weak self] root in
                 guard let self else { return }
@@ -571,9 +574,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         modelsPane.removeAdded = { [weak self] id in
             self?.update { $0.addedModels.removeAll { $0.path == id.relativePath } }
         }
+        modelsPane.deletionDecision = { [weak self] id in
+            self?.deletionDecision(id) ?? .blocked("Hunch isn\u{2019}t ready yet.")
+        }
+        modelsPane.deleteModel = { [weak self] id, trash in self?.deleteModel(id, trashFile: trash) }
+        modelsPane.deleteSpeechModel = { [weak self] name in self?.deleteSpeechModel(name) }
         downloads.onChange = { [weak self] in self?.refreshCatalogRows() }
         downloads.onCompleted = { [weak self] id in
             guard let self else { return }
+            // Started from Dynamic Power Mode's pickers: it becomes that picker's choice.
+            if let efficiency = modelsPane.pickAfterDownload.removeValue(forKey: id.relativePath) {
+                pickDownloaded(id, efficiency: efficiency)
+                return
+            }
             // A whisper model is dictation's, never the Language Model.
             if ModelCatalog.entry(forFileName: id.relativePath)?.use == .speechToText {
                 if settings.dictation.speechModel == nil {
@@ -711,6 +724,113 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // With no folder chosen yet, a download adopts the default one (`withModelsFolder`).
         if case .notConfigured = snapshot.state { modelsPane.canDownload = true } else { modelsPane.canDownload = root != nil }
         modelsPane.downloadStates = downloads.paneStates
+        // A download started from Dynamic Power Mode's picker that failed no longer picks anything when retried.
+        for (name, state) in downloads.paneStates { if case .failed = state { modelsPane.pickAfterDownload[name] = nil } }
+    }
+
+    /// A model downloaded from Dynamic Power Mode's Performance or Efficiency picker becomes its choice.
+    private func pickDownloaded(_ id: ModelEntryID, efficiency: Bool) {
+        let name = id.relativePath
+        if ModelCatalog.entry(forFileName: name)?.use == .speechToText {
+            if efficiency {
+                update { $0.dynamicPower.speechEfficiencyModel = name }
+            } else {
+                modelsPane.speechSelected = name
+                update { $0.dictation.speechModel = name }
+            }
+            refreshCatalogRows()
+            return
+        }
+        _ = models.downloadCompleted(id)
+        if efficiency {
+            update { $0.dynamicPower.languageEfficiencyModel = name }
+        } else {
+            modelsPane.selected = id
+            selectModel(id)
+        }
+    }
+
+    // MARK: Deleting models (crunch job 50)
+
+    /// Installed models as the deletion logic sees them: every usable model can be the Language Model
+    /// (as `ModelController.handPickedEntry` falls back), only instruct ones the writing model.
+    private func deletionCandidates(instructOnly: Bool) -> [ModelDeletion.Candidate] {
+        modelsPane.rows.filter { !instructOnly || $0.use == .writing }.map {
+            ModelDeletion.Candidate(id: $0.id, byteSize: $0.byteSize, usable: $0.usable, isRecommended: $0.isRecommended)
+        }
+    }
+
+    private func deletionDecision(_ id: ModelEntryID) -> ModelDeletion.Decision {
+        // The model actually in use: the pick, or the fallback Hunch loads when none is picked; none with an endpoint.
+        let inUse = settings.engine == .local ? models.handPickedEntry()?.id : nil
+        return ModelDeletion.decide(deleting: id, languageModel: inUse, writingModel: settings.writeModel,
+                                    usesWritingModel: settings.useWritingModel,
+                                    efficiencyModel: settings.dynamicPower.languageEfficiencyModel,
+                                    installed: deletionCandidates(instructOnly: false),
+                                    writingCandidates: deletionCandidates(instructOnly: true))
+    }
+
+    /// Moves `id`'s file (and a split model's other parts) to the Trash, or with `trashFile` false only takes an
+    /// added file off the list; then switches away from it where it was in use. If the Trash fails, nothing
+    /// else changes. Never a hard delete.
+    private func deleteModel(_ id: ModelEntryID, trashFile: Bool) {
+        guard case .allowed(let plan) = deletionDecision(id) else { return }
+        if trashFile {
+            guard let url = modelURL(id) else { return }
+            let folder = url.deletingLastPathComponent()
+            let siblings = (try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? []
+            let names = ModelDeletion.files(for: url.lastPathComponent, siblings: siblings)
+            var failures: [String] = []
+            for name in names {
+                do { try FileManager.default.trashItem(at: folder.appendingPathComponent(name), resultingItemURL: nil) }
+                catch { failures.append("\(name): \(error.localizedDescription)") }
+            }
+            if !failures.isEmpty {
+                modelsPane.addMessage = failures.count == names.count
+                    ? "Couldn\u{2019}t move \(url.lastPathComponent) to the Trash. " + failures.joined(separator: " ")
+                    : "Moved \(names.count - failures.count) of \(names.count) parts to the Trash; the rest stayed: "
+                        + failures.joined(separator: " ")
+                models.rescan()
+                // Nothing moved: keep every setting. Some parts moved: the model can't load any more, so switch away.
+                guard failures.count < names.count else { return }
+            } else {
+                modelsPane.addMessage = nil
+            }
+        }
+        if let next = plan.languageModel { selectModel(next) }
+        if let next = plan.writingModel { update { $0.writeModel = next } }
+        if plan.writingModelOff { update { $0.useWritingModel = false } }
+        if plan.efficiencyToAutomatic { update { $0.dynamicPower.languageEfficiencyModel = nil } }
+        let path = id.relativePath
+        update { $0.addedModels.removeAll { $0.path == path } }
+        models.rescan()
+    }
+
+    /// A model's file: its absolute path when added from outside the folder, else in the models folder.
+    private func modelURL(_ id: ModelEntryID) -> URL? {
+        if let entry = models.snapshot.models.first(where: { $0.id == id }) { return entry.url }
+        if id.isOutsideFolder { return URL(fileURLWithPath: id.relativePath) }
+        guard case .available(let root) = models.snapshot.state else { return nil }
+        return root.appendingPathComponent(id.relativePath)
+    }
+
+    /// Moves a downloaded whisper model to the Trash; dictation then uses the best one left.
+    private func deleteSpeechModel(_ name: String) {
+        guard case .available(let root) = models.snapshot.state else { return }
+        do {
+            try FileManager.default.trashItem(at: root.appendingPathComponent(name), resultingItemURL: nil)
+            modelsPane.addMessage = nil
+        } catch {
+            modelsPane.addMessage = "Couldn\u{2019}t move \(name) to the Trash: \(error.localizedDescription)"
+            return
+        }
+        if settings.dictation.speechModel == name {
+            modelsPane.speechSelected = nil
+            update { $0.dictation.speechModel = nil }
+        }
+        if settings.dynamicPower.speechEfficiencyModel == name { update { $0.dynamicPower.speechEfficiencyModel = nil } }
+        models.rescan()
+        refreshCatalogRows()
     }
 
     private func selectModel(_ id: ModelEntryID) {

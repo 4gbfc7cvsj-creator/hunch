@@ -59,13 +59,13 @@ struct SuiteDecision: Codable {
     var note: String?
 }
 
-private func expandModel(_ path: String) -> String {
+func expandModel(_ path: String) -> String {
     guard path.hasPrefix("$M/") else { return path }
     let root = ProcessInfo.processInfo.environment["HUNCH_MODELS"] ?? "/Volumes/Samsung 1TB/LLM/GhostType"
     return root + "/" + path.dropFirst(3)
 }
 
-private func runSelf(_ args: [String], log: String, binary: String? = nil) throws -> Int32 {
+func runSelf(_ args: [String], log: String, binary: String? = nil) throws -> Int32 {
     let process = Process()
     process.executableURL = URL(fileURLWithPath: binary ?? CommandLine.arguments[0])
     process.arguments = args
@@ -86,7 +86,7 @@ private func decodeFile<T: Decodable>(_ type: T.Type, _ path: String) throws -> 
 
 func runSuiteCommand(_ args: [String]) async -> Int32 {
     let parsed = ParsedArgs(args, valueOptions: ["--baseline", "--candidate", "--decision", "--split", "--out", "--report",
-                                                 "--cases-dir", "--fit", "--per-band", "--finished", "--judges", "--probes", "--settings"])
+                                                 "--cases-dir", "--fit", "--per-band", "--finished", "--early", "--judges", "--probes", "--settings"])
     if let dir = parsed.value("--report") {
         do {
             let report = try suiteReport(dir: dir)
@@ -100,7 +100,7 @@ func runSuiteCommand(_ args: [String]) async -> Int32 {
     guard let basePath = parsed.value("--baseline"), let candPath = parsed.value("--candidate"),
           let decisionPath = parsed.value("--decision") else {
         printErr("usage: hunch-eval suite --baseline a.json --candidate b.json --decision d.json [--split dev|test] "
-            + "[--out dir] [--fit typist-fit.json] [--probes 160] [--per-band 10] [--finished 6] [--judges 3] [--settings settings.json] [--differ-only]\n"
+            + "[--out dir] [--fit typist-fit.json] [--probes 160] [--per-band 10] [--finished 6] [--early 0] [--judges 3] [--settings settings.json] [--differ-only]\n"
             + "       hunch-eval suite --report <dir>")
         return ExitCode.usage
     }
@@ -141,6 +141,8 @@ func runSuiteCommand(_ args: [String]) async -> Int32 {
         }
         let settings = try loadSettings(settingsPath)
         let probes = parsed.value("--probes") ?? "160"
+        // `--early N`: N judged moments at words 1-3 of a line (Auto's early-line bars), from 3N early probes.
+        let early = parsed.value("--early").flatMap(Int.init) ?? 0
         func profilePath(_ arm: String, _ config: SuiteConfig) throws -> String {
             if let p = config.profile { return p }
             let off = Set(config.contextOff ?? [])
@@ -161,6 +163,7 @@ func runSuiteCommand(_ args: [String]) async -> Int32 {
                 printErr("suite: replay \(arm) (\(config.name))")
                 let args = try replayArgs(arm, config) + ["--typist", "real=" + fit, "--typist-seeds", config.seeds ?? "1,2",
                                                           "--probes", probes, "--seed", "4", "--out", dir]
+                    + (early > 0 ? ["--early-probes", String(early * 3)] : [])
                 guard try runSelf(args, log: "\(out)/\(arm)-replay.log", binary: config.evalBinary) == 0 else { throw EvalError("replay \(arm) failed; see \(out)/\(arm)-replay.log") }
             }
             if config.replies ?? true, !FileManager.default.fileExists(atPath: "\(out)/replies-\(arm)/replies-results.jsonl") {
@@ -184,7 +187,7 @@ func runSuiteCommand(_ args: [String]) async -> Int32 {
         if !FileManager.default.fileExists(atPath: judging + "/moments.json") {
             counts = try selectBandMoments(baseline: "\(out)/baseline/confidence.jsonl", candidate: "\(out)/candidate/confidence.jsonl",
                                            cases: caseList, out: judging, perBand: parsed.value("--per-band").flatMap(Int.init) ?? 10,
-                                           finished: parsed.value("--finished").flatMap(Int.init) ?? 6,
+                                           finished: parsed.value("--finished").flatMap(Int.init) ?? 6, early: early,
                                            differOnly: parsed.flags.contains("--differ-only"))
         }
         for (arm, config) in [("baseline", baseline), ("candidate", candidate)] {
@@ -250,6 +253,19 @@ func suiteReport(dir: String) throws -> String {
     add("shownPer100", "shown per 100 typed", scale: 100, { RatioParts(num: Double($0.shown), den: Double($0.typed)) })
     add("lateShare", "late (dropped) per request", { RatioParts(num: Double($0.late), den: Double($0.requests)) })
     add("keystrokesSaved", "keystrokes saved", scale: 100, digits: 1, { RatioParts(num: Double($0.characters - $0.keys), den: Double($0.characters)) })
+    // Early in a line (words 1-3, where Auto raises its bars), and word 1 alone. Runs from before
+    // 2026-11-30 have no early counts and skip these rows.
+    if a.allSatisfy({ $0.earlyTyped != nil }), b.allSatisfy({ $0.earlyTyped != nil }), !a.isEmpty {
+        func sum(_ v: [Int]?, _ words: [Int]) -> Double { Double(words.reduce(0) { $0 + (v?[$1 - 1] ?? 0) }) }
+        for (tag, words, label) in [("early", [1, 2, 3], "words 1–3 of a line"), ("word1", [1], "word 1 of a line")] {
+            add("shownPer100[\(tag)]", "  \(label): shown per 100 typed", scale: 100,
+                { RatioParts(num: sum($0.earlyShown, words), den: sum($0.earlyTyped, words)) })
+            add("takenPerShown[\(tag)]", "  \(label): taken per shown",
+                { RatioParts(num: sum($0.earlyHelped, words), den: sum($0.earlyShown, words)) })
+            add("shownUnusedPer100[\(tag)]", "  \(label): shown and not taken, per 100 typed (lower is better)", scale: 100,
+                { RatioParts(num: sum($0.earlyShown, words) - sum($0.earlyHelped, words), den: sum($0.earlyTyped, words)) })
+        }
+    }
     // Your own messages with the screen the app really sent (captured), against those missing it.
     if let caseList = try? loadReplayCases(meta["cases"] ?? "") {
         let own = caseList.filter { ($0.tags ?? []).contains("src:typing") || ($0.tags ?? []).contains("src:history") }
@@ -289,11 +305,31 @@ func suiteReport(dir: String) throws -> String {
         if !(judging.finishedWords["baseline"] ?? [:]).isEmpty {
             tables.append(("judgeFinishedWords", "judges: words added to a finished message", judging.finishedWords))
         }
+        let earlyIDs = Set(judging.bands.filter { $0.value == earlyBand }.keys)
+        var word1IDs = Set<String>()
+        if !earlyIDs.isEmpty, let data = FileManager.default.contents(atPath: dir + "/judging/moments.json"),
+           let moments = try? JSONDecoder().decode([BandMoment].self, from: data) {
+            let surfaces = Dictionary(((try? loadReplayCases(meta["cases"] ?? "")) ?? []).map { ($0.id, $0.surface) }) { x, _ in x }
+            word1IDs = Set(moments.filter { m in
+                earlyIDs.contains(String(m.moment))
+                    && TypedWords.onCurrentLine(m.before, surface: surfaces[m.caseID] ?? .unknown) == 1
+            }.map { String($0.moment) })
+        }
         for (metric, label, table) in tables {
             let pa = table["baseline"] ?? [:], pb = table["candidate"] ?? [:]
             rows.append(SuiteRow(metric: metric, label: label, scale: 1, digits: 2,
                                  baseline: Bootstrap.interval(Array(pa.values)), candidate: Bootstrap.interval(Array(pb.values)),
                                  diff: Bootstrap.paired(baseline: pa, candidate: pb), n: Set(pa.keys).intersection(pb.keys).count))
+            // The early-line band (`--early`), and word 1 alone within it, for every judge table.
+            if !earlyIDs.isEmpty {
+                for (tag, ids, label) in [("early", earlyIDs, "early-line moments (words 1–3)"), ("word1", word1IDs, "  … word 1 only")] {
+                    let fa = pa.filter { ids.contains($0.key) }, fb = pb.filter { ids.contains($0.key) }
+                    rows.append(SuiteRow(metric: "\(metric)[\(tag)]", label: "  \(label)",
+                                         scale: 1, digits: 2, baseline: Bootstrap.interval(Array(fa.values)),
+                                         candidate: Bootstrap.interval(Array(fb.values)),
+                                         diff: Bootstrap.paired(baseline: fa, candidate: fb), n: Set(fa.keys).intersection(fb.keys).count))
+                }
+            }
             if metric == tables[0].0 {
                 for band in ConfidenceBand.allCases {
                     let ids = Set(judging.bands.filter { $0.value == band.rawValue }.keys)

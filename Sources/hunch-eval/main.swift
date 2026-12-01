@@ -1,5 +1,6 @@
 // hunch-eval: prompt/decoding evaluation harness (design §8).
 import Foundation
+import HunchDecode
 
 let usageText = """
 usage: hunch-eval <command> [options]
@@ -78,8 +79,11 @@ func entry() async -> Int32 {
     case "fit-typist": return runFitTypistCommand(rest)
     case "sim-live": return await runSimLiveCommand(rest)
     case "suite": return await runSuiteCommand(rest)
+    case "early-sweep": return await runEarlySweepCommand(rest)
     case "real-cases": return await runRealCasesCommand(rest)
     case "replies-check": return await runRepliesCheckCommand(rest)
+    case "reply-moments": return runReplyMomentsCommand(rest)
+    case "reply-guard": return runReplyGuardCommand(rest)
     case "learned-check": return await runLearnedCheckCommand(rest)
     case "selftest": return runSelfTest()
     case "-h", "--help", "help":
@@ -91,4 +95,5 @@ func entry() async -> Int32 {
     }
 }
 
+MidWordBiasFix.enabled = ProcessInfo.processInfo.environment["HUNCH_MIDWORD_BIAS_FIX"] == "1"
 exit(await entry())

@@ -716,6 +716,22 @@ public struct AppearanceSettings: Codable, Sendable, Equatable {
         return r.finalColorOn ? r.finalColor : nil
     }
 
+    /// The color that marks the effect, for the held-back placeholder (drawn without the effect's
+    /// animation): Follow effect's final color, else Color fade's, else Glow's; nil when it has none
+    /// (the placeholder then takes the ordinary suggestion color).
+    public var signatureColor: StoredColor? {
+        let r = currentRecipe
+        if r.finalColorOn { return r.finalColor }
+        if r.colorFadeOn {
+            switch r.colorFadeColor {
+            case .green: return StoredColor(red: 0.2, green: 0.95, blue: 0.4)
+            case .custom: return r.colorFadeCustom
+            case .bright: break
+            }
+        }
+        return r.glowOn ? r.glowColor : nil
+    }
+
     /// `opacity` kept in range; a non-finite value (a hand-edited file) is the default.
     public var clampedOpacity: Double {
         opacity.isFinite ? min(max(opacity, Self.opacityRange.lowerBound), Self.opacityRange.upperBound) : 0.5

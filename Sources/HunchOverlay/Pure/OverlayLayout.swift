@@ -94,9 +94,19 @@ public enum OverlayLayout {
     public static func availableWidth(fromX x: CGFloat, visibleFrame: CGRect, fieldFrame: CGRect?,
                                       caretRect: CGRect) -> CGFloat {
         let screen = availableWidth(fromX: x, visibleFrame: visibleFrame)
-        guard let field = fieldFrame, field.width > 0, field.height > 0,
-              caretRect.maxX >= field.minX, caretRect.maxX < field.maxX else { return screen }
+        guard let field = fieldFrame, caretInField(caretRect, field: field) else { return screen }
         return min(screen, max(0, field.maxX - x))
+    }
+
+    /// Whether the caret is in the field, for stopping the ghost at the field's edge. A caret right at the
+    /// field's right edge counts (crunch job 49): at the end of a full line web fields put the caret's
+    /// right side on the edge itself or a few points past it (Claude desktop: caret x = field maxX − 1,
+    /// 1 pt wide), and treating that as "outside" let the whole suggestion run on to the screen's edge,
+    /// over the field's buttons. A caret well past the edge (more than a line height) still means a
+    /// misreported frame.
+    public static func caretInField(_ caret: CGRect, field: CGRect) -> Bool {
+        guard field.width > 0, field.height > 0 else { return false }
+        return caret.maxX >= field.minX && caret.minX <= field.maxX + max(4, caret.height)
     }
 
     /// The system font's average character width per point of caret height (measured 2026-11-28 for

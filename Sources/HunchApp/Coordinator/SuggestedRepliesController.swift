@@ -276,6 +276,23 @@ final class SuggestedRepliesController {
             request.replies?.learned = learnedReplies
             let modelStarted = ContinuousClock.now
             do {
+                // Off by default (`ReplyGate`, job 57): ask first whether anything waits for a reply.
+                if ReplyGate.enabled, learnedReplies.isEmpty, let local = writer as? LocalWriter,
+                   let chance = try await local.replyWaitingChance(screen: text) {
+                    guard !Task.isCancelled, self.generation == number, self.target?.context.field == field else { return }
+                    if chance < ReplyGate.floor {
+                        self.asking = nil
+                        let model = SuggestionCoordinator.ms(since: modelStarted)
+                        Self.log("replies: gate \(Int((chance * 100).rounded()))% < \(Int((ReplyGate.floor * 100).rounded()))%, "
+                                 + "no bubble (\(model) ms)")
+                        self.end("replaced", "closed: nothing on screen seemed to wait for a reply")
+                        self.hideBubble()
+                        Self.noteFate(id, .replies(summary: "no bubble",
+                                                   detail: "no bubble: the model said nothing waits for a reply "
+                                                       + "(\(Int((chance * 100).rounded()))% yes)"))
+                        return
+                    }
+                }
                 let raw = try await writer.write(request) { _ in }
                 guard !Task.isCancelled, self.generation == number, let now = self.target,
                       now.context.field == field else { return }

@@ -156,6 +156,8 @@ struct CaseResultRow: Decodable {
     var model: String, profile: String, seed: UInt64, id: String, surface: String, tags: [String]
     var characters: Int, keys: Int, acceptKeys: Int, acceptedChars: Int, requests: Int, shown: Int, helped: Int
     var late: Int, cancelled: Int, aiShown: Int
+    /// Words 1, 2, 3 of a line (realistic typist; nil in runs from before 2026-11-30).
+    var earlyTyped: [Int]?, earlyShown: [Int]?, earlyHelped: [Int]?
     var typed: Int { characters - acceptedChars }
 }
 

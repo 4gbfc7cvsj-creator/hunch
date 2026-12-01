@@ -1,0 +1,160 @@
+import Foundation
+import Testing
+@testable import HunchCore
+
+/// "Start suggesting after: Auto": a one-word minimum at the gate, and a word-start floor raised for
+/// the first words of a line (`EarlyLineFloor`), easing back to "Suggestion confidence".
+@Suite struct AutoStartTests {
+    let app = AppIdentity(bundleID: "com.example.notes", pid: 7, localizedName: "Notes")
+    let field = FieldID(pid: 7, elementHash: 1, generation: 1)
+
+    func decode(_ before: String, start: Int, appStart: Int? = nil,
+                confidence: SuggestionConfidence = .standard) -> DecodeConfig {
+        var s = HunchSettings()
+        s.minWordsBeforeSuggesting = start
+        s.suggestionConfidence = confidence
+        var policy = AppPolicy()
+        policy.minWordsBeforeSuggesting = appStart
+        let context = TextContext(app: app, field: field, before: before, after: "",
+                                  metadata: FieldMetadata(surface: .note), contentSignature: 0)
+        return SuggestionRequestBuilder.make(id: RequestID(1), context: context, policy: policy, settings: s,
+                                             environment: RequestEnvironment()).decode
+    }
+
+    @Test func gateWords() {
+        #expect(HunchSettings.requiredWords(start: HunchSettings.autoStartWords) == 1)
+        #expect(HunchSettings.requiredWords(start: 0) == 0)
+        #expect(HunchSettings.requiredWords(start: 3) == 3)
+    }
+
+    @Test func newInstallsStartOnAutoPlainDefaultsKeepTwoWords() {
+        #expect(HunchSettings.firstLaunch.minWordsBeforeSuggesting == HunchSettings.autoStartWords)
+        #expect(HunchSettings().minWordsBeforeSuggesting == 2)
+        #expect(HunchSettings().experimentalHeldBackHint == false)
+    }
+
+    @Test func floorRisesEarlyAndEasesBack() {
+        let auto = HunchSettings.autoStartWords
+        #expect(near(decode("Thanks ", start: auto).wordStartMinFirstLogProb, -0.05))
+        #expect(near(decode("Thanks for ", start: auto).wordStartMinFirstLogProb, -0.25))
+        #expect(near(decode("Thanks for the ", start: auto).wordStartMinFirstLogProb, -0.75))
+        #expect(decode("Thanks for the notes ", start: auto).wordStartMinFirstLogProb == -1.5)
+        #expect(decode("Thanks for the notes ", start: auto).earlyLineWords == nil)
+        #expect(decode("Thanks ", start: auto).earlyLineWords == 1)
+    }
+
+    @Test func countsTheCaretLineOnly() {
+        let d = decode("A long first line of text here.\nOk ", start: HunchSettings.autoStartWords)
+        #expect(near(d.wordStartMinFirstLogProb, -0.05))
+    }
+
+    @Test func fixedStartKeepsTheSetting() {
+        #expect(decode("Thanks ", start: 1).wordStartMinFirstLogProb == -1.5)
+        #expect(decode("Thanks ", start: 1).earlyLineWords == nil)
+    }
+
+    @Test func appChoiceWins() {
+        #expect(near(decode("Thanks ", start: 2, appStart: HunchSettings.autoStartWords).wordStartMinFirstLogProb, -0.05))
+        #expect(decode("Thanks ", start: HunchSettings.autoStartWords, appStart: 2).wordStartMinFirstLogProb == -1.5)
+    }
+
+    @Test func confidenceOffStaysOff() {
+        #expect(decode("Thanks ", start: HunchSettings.autoStartWords, confidence: .off).wordStartMinFirstLogProb == nil)
+    }
+
+    @Test func followsAStricterSetting() {
+        #expect(near(decode("Thanks ", start: HunchSettings.autoStartWords, confidence: .minus1_0).wordStartMinFirstLogProb, 0.45))
+    }
+
+    @Test func earlyLineWordsIsNotSaved() throws {
+        var d = DecodeConfig()
+        d.earlyLineWords = 2
+        let back = try JSONDecoder().decode(DecodeConfig.self, from: JSONEncoder().encode(d))
+        #expect(back.earlyLineWords == nil)
+    }
+
+    @Test func placeholderColorFollowsTheEffect() {
+        var a = AppearanceSettings()
+        a.animation = .neon
+        #expect(a.signatureColor == StoredColor(hex: 0xFF3FD2))
+        a.animation = .decode   // "Matrix"
+        #expect(a.signatureColor == StoredColor(red: 0.2, green: 0.95, blue: 0.4))
+    }
+
+    @Test func placeholdersVaryAndTrailOff() {
+        let texts = HunchSettings.heldBackPlaceholders
+        #expect(Set(texts.map(\.count)).count >= 5)
+        #expect(texts.allSatisfy { $0.hasSuffix("...") })
+    }
+
+    @Test func oldFilesGetTheDefaultLook() throws {
+        let s = try JSONDecoder().decode(HeldBackHintLook.self, from: Data(#"{"fadeMs": 1200}"#.utf8))
+        #expect(s.fadeMs == 1200)
+    }
+
+    @Test func blurFollowsTheShortfall() {
+        var look = HeldBackHintLook()
+        look.blur = 3
+        look.maxBlur = 9
+        #expect(look.finalBlur(shortfall: nil) == 3)
+        #expect(look.finalBlur(shortfall: 0) == 3)
+        #expect(look.finalBlur(shortfall: 1) == 6)
+        #expect(look.finalBlur(shortfall: 5) == 9)
+        #expect(look.forShortfall(2).blur == 9)
+        #expect(HeldBackScore(score: -2, floor: -1.5).shortfall == 0.5)
+        #expect(HeldBackScore(score: -1, floor: -1.5).shortfall == 0)
+    }
+
+    @Test func midWordFloorRisesEarly() {
+        let auto = HunchSettings.autoStartWords
+        #expect(near(decode("Than", start: auto).midWordMinMeanLogProb, -0.35))
+        #expect(decode("Than", start: auto).earlyLineWords == 1)
+        #expect(decode("Thanks fo", start: auto).midWordMinMeanLogProb == -0.5)
+        #expect(decode("Thanks for th", start: auto).midWordMinMeanLogProb == -0.5)
+        #expect(decode("Thanks for the no", start: auto).midWordMinMeanLogProb == -8)
+        #expect(decode("Than", start: 1).midWordMinMeanLogProb == -8)
+        // Off still gets the mid-word floors.
+        #expect(near(decode("Than", start: auto, confidence: .off).midWordMinMeanLogProb, -0.35))
+    }
+
+    @Test func tuningComesFromSettings() {
+        var s = HunchSettings()
+        s.minWordsBeforeSuggesting = HunchSettings.autoStartWords
+        s.earlyLineTuning.raise1 = 1.25
+        s.earlyLineTuning.midWord1 = -1.5
+        let context = TextContext(app: app, field: field, before: "Thanks ", after: "",
+                                  metadata: FieldMetadata(surface: .note), contentSignature: 0)
+        let d = SuggestionRequestBuilder.make(id: RequestID(1), context: context, policy: AppPolicy(), settings: s,
+                                              environment: RequestEnvironment()).decode
+        #expect(d.wordStartMinFirstLogProb == -0.25)
+        #expect(d.midWordMinMeanLogProb == -1.5)
+    }
+
+    @Test func tuningDecodesTolerantly() throws {
+        let t = try JSONDecoder().decode(EarlyLineTuning.self, from: Data(#"{"raise1": 1}"#.utf8))
+        #expect(t.raise1 == 1 && t.midWord1 == -0.35)
+    }
+
+    @Test func placeholderFitsTheRoomOrNothing() {
+        let choices = ["hmm...", "still thinking...", "thinking about what comes next..."]
+        let width: (String) -> CGFloat = { CGFloat($0.count * 7) }
+        #expect(HeldBackFit.pick(choices, room: 1000, width: width, random: { $0 - 1 }) == choices[2])
+        #expect(HeldBackFit.pick(choices, room: 150, width: width, random: { $0 - 1 }) == "still thinking...")
+        #expect(HeldBackFit.pick(choices, room: 50, width: width, random: { _ in 0 }) == "hmm...")
+        #expect(HeldBackFit.pick(choices, room: 30, width: width) == nil)
+    }
+
+    @Test func noPlaceholderAfterSentenceEnd() {
+        for s in ["Done.", "Done. ", "Really?", "Wow! ", "He said \"hi.\" ", "(see above.) ", "好。", "真的嗎？", "Wait... "] {
+            #expect(HeldBackFit.afterSentenceEnd(s), "\(s)")
+        }
+        for s in ["", " ", "Done. Next", "Hello, ", "I think", "e.g", "\"quote\" "] {
+            #expect(!HeldBackFit.afterSentenceEnd(s), "\(s)")
+        }
+    }
+}
+
+private func near(_ value: Float?, _ expected: Float) -> Bool {
+    guard let value else { return false }
+    return abs(value - expected) < 0.0001
+}

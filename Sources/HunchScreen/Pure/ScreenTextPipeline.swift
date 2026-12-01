@@ -41,6 +41,17 @@ public struct ScreenPipelineResult: Sendable, Equatable {
 /// capping.
 public enum ScreenTextPipeline {
     public static let minConfidence: Float = 0.4
+    /// Vision rates Chinese lines lower with language detection on (0.3 for "還是你自己訂的？"), so a line
+    /// with at least `cjkLineCharacters` CJK characters needs only this. Icons read as CJK junk stay shorter
+    /// ("合括口").
+    public static let minCJKConfidence: Float = 0.3
+    static let cjkLineCharacters = 4
+
+    static func confident(_ line: OCRLine) -> Bool {
+        line.confidence >= minConfidence
+            || (line.confidence >= minCJKConfidence
+                && line.text.filter(InterfaceLines.isCJKCharacter).count >= cjkLineCharacters)
+    }
     /// A line is in the field's column when at least this share of its width lies within the
     /// field's horizontal span (sidebars and channel lists beside the conversation are not).
     public static let columnOverlap: CGFloat = 0.5
@@ -87,7 +98,7 @@ public enum ScreenTextPipeline {
         var outsideColumn = 0
         var belowField = 0
         for line in lines {
-            guard line.confidence >= minConfidence, line.rect.height >= minLineHeight else { continue }
+            guard confident(line), line.rect.height >= minLineHeight else { continue }
             let collapsed = collapseWhitespace(line.text)
             guard collapsed.count >= minLineCharacters, hasLetterOrDigit(collapsed) else { continue }
             // Outside the field's column (sidebars), or inside the field itself (its placeholder;

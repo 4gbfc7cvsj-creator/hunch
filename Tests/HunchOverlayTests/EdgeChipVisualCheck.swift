@@ -21,14 +21,18 @@ import Testing
         for dark in [false, true] {
             for (name, text, struck) in [("presses", " presses the button", nil as String?),
                                          ("struck", " presses the button", "pres" as String?),
-                                         ("chinese", "我們明天見面吧", nil as String?)] {
-                try render(dir: dir, visible: visible, dark: dark, name: name, text: text, struck: struck)
+                                         ("chinese", "我們明天見面吧", nil as String?),
+                                         // Job 49: caret right on the field's edge (as Claude desktop reports it).
+                                         ("on-edge", " some apps don't fade in or materialize correctly", nil as String?)] {
+                try render(dir: dir, visible: visible, dark: dark, name: name, text: text, struck: struck,
+                           caretInset: name == "on-edge" ? 1 : 14)
             }
         }
     }
 
     @MainActor
-    private func render(dir: URL, visible: CGRect, dark: Bool, name: String, text: String, struck: String?) throws {
+    private func render(dir: URL, visible: CGRect, dark: Bool, name: String, text: String, struck: String?,
+                        caretInset: CGFloat = 14) throws {
         let size: CGFloat = 14
         let font = NSFont.systemFont(ofSize: size)
         let ink = dark ? NSColor(white: 0.93, alpha: 1) : NSColor(white: 0.1, alpha: 1)
@@ -38,7 +42,7 @@ import Testing
         let box = CGRect(x: visible.midX - 220, y: visible.midY - 22, width: 440, height: 44)
         let field = CGRect(x: box.minX + 12, y: box.minY + 6, width: box.width - 12 - 64, height: 32)
         let typedWidth = ceil((typed as NSString).size(withAttributes: [.font: font]).width)
-        let caretX = field.maxX - 14
+        let caretX = field.maxX - caretInset
         let typedX = caretX - typedWidth
         let caret = CGRect(x: caretX, y: field.midY - 9, width: 1, height: 18)
         let rgba = { (c: NSColor) -> RGBAColor in

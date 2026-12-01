@@ -90,6 +90,25 @@ final class SearchRun {
     /// When the search began (dynamic length's time budget).
     let started = ContinuousClock.now
 
+    /// Crunch job 51: mid-word entries are written without a space ("Vasquez" finishing "Va"), but the healed
+    /// stream starts with the space before the partial word, inside the first token (" Vas"), and an entry
+    /// only starts at a token's first byte, so they never matched. Entries that finish the healed partial word
+    /// get the healed space in front. Nothing changes without a healed space and partial word (a caret after a
+    /// space, CJK, punctuation) or for entries that don't finish the partial.
+    static func healedMidWordEntries(_ entries: [LearnedBias.Entry], required: ArraySlice<UInt8>) -> [LearnedBias.Entry] {
+        let text = String(decoding: required, as: UTF8.self)
+        let lead = String(text.prefix { $0 == " " || $0 == "\t" })
+        let partial = String(text.dropFirst(lead.count)).lowercased()
+        // Scripts written without spaces (Han, kana…) never take a space before a word.
+        guard !lead.isEmpty, !partial.isEmpty, !partial.contains(where: { $0.isWhitespace }),
+              !partial.unicodeScalars.contains(where: { $0.value >= 0x2E80 }) else { return entries }
+        return entries.map { e in
+            guard let first = e.text.first, !first.isWhitespace,
+                  e.text.lowercased().hasPrefix(partial), e.text.count > partial.count else { return e }
+            return LearnedBias.Entry(text: lead + e.text, weight: e.weight)
+        }
+    }
+
     init(session: any LanguageModelSession, config: DecodeConfig, required: ArraySlice<UInt8>,
          bias learned: LearnedBias = LearnedBias()) {
         self.session = session
@@ -100,7 +119,9 @@ final class SearchRun {
         if learned.entries.isEmpty || learned.strength <= 0 {
             self.bias = nil
         } else {
-            self.bias = CompiledBias.make(vocabulary: session.vocabulary, classes: classes, entries: learned.entries)
+            let entries = CompiledBias.midWordSpaceFixOn ? Self.healedMidWordEntries(learned.entries, required: required)
+                : learned.entries
+            self.bias = CompiledBias.make(vocabulary: session.vocabulary, classes: classes, entries: entries)
         }
         self.biasStrength = learned.strength
         if learned.avoid.isEmpty || learned.avoidPenalty <= 0 {
@@ -284,7 +305,9 @@ final class SearchRun {
         // Dynamic length v2: an unsure suggestion is cut back toward one word until it's confident.
         if let dynamic = config.dynamicLength, dynamic.startWords != nil,
            let cut = ConfidenceTrim.cutBack(text: result?.text ?? branch.text, spans: result?.spans ?? branch.spans,
-                                            threshold: dynamic.threshold) {
+                                            threshold: dynamic.threshold, minWords: dynamic.minWords ?? 1,
+                                            room: dynamic.ceilingChars,
+                                            midWord: ConfidenceFloor.isMidWord(requiredPrefix: required)) {
             result = cut
         }
         return result
@@ -528,6 +551,12 @@ final class SearchRun {
         if words <= 1 || words <= before { return (words, .wordBudget) }
         if words > dynamic.ceiling { return (dynamic.ceiling, .wordBudget) }
         if let room = dynamic.ceilingChars, branch.text.trimmingCharacters(in: .whitespaces).count >= room { return (before, .room) }
+        // The word minimum (job 54) comes free unless the words so far end a sentence.
+        if words <= (dynamic.minWords ?? 1),
+           (before == 1 && ConfidenceFloor.isMidWord(requiredPrefix: required))
+            || TextRules.sentenceState(branch.text.trimmingCharacters(in: .whitespacesAndNewlines)) == .none {
+            return (words, .wordBudget)
+        }
         // v2: the start length comes whole; past it, words come only while the running mean holds
         // (an unsure start is cut back after the search, see `trim`).
         if let start = dynamic.startWords {

@@ -94,3 +94,19 @@ private let v = FakeVocabulary.standard
         #expect(round == split)
     }
 }
+
+/// Auto's raised mid-word floor is on the average, known only when the suggestion is finished: no
+/// partials may stream there (they would show, then be hidden).
+@Suite struct HoldsPartialsTests {
+    @Test func onlyMidWordUnderARaisedEarlyFloor() {
+        var raised = DecodeConfig()
+        raised.midWordMinMeanLogProb = -2.5
+        raised.earlyLineWords = 1
+        #expect(ConfidenceFloor.holdsPartials(midWord: true, config: raised))
+        #expect(!ConfidenceFloor.holdsPartials(midWord: false, config: raised))
+        #expect(!ConfidenceFloor.holdsPartials(midWord: true, config: DecodeConfig()))
+        var wordStartOnly = DecodeConfig()
+        wordStartOnly.earlyLineWords = 1
+        #expect(!ConfidenceFloor.holdsPartials(midWord: true, config: wordStartOnly))
+    }
+}

@@ -47,6 +47,9 @@ struct Moment: Codable, Equatable {
     /// What the writer really sent, when known.
     var real: String?
     var expect: MomentExpect
+    /// The screen is already the app's pipeline output ("Me:"/"Them:" labels; `reply-moments`), so it
+    /// goes to the model as is instead of through `pipelineScreen` again.
+    var framed: Bool?
 
     private struct Raw: Decodable {
         var id: String
@@ -61,6 +64,7 @@ struct Moment: Codable, Equatable {
         var screenTokens: Int?
         var real: String?
         var expect: MomentExpect?
+        var framed: Bool?
         // write-case fields, so a replies case file works as a moments file
         var text: String?
         var minReplies: Int?
@@ -78,7 +82,7 @@ struct Moment: Codable, Equatable {
         }
         return Moment(id: raw.id, source: raw.source ?? file, app: raw.app, surface: raw.surface, screen: screen,
                       windowTitle: raw.windowTitle, writerHan: raw.writerHan, about: raw.about, length: raw.length, screenTokens: raw.screenTokens,
-                      real: raw.real ?? raw.text, expect: expect)
+                      real: raw.real ?? raw.text, expect: expect, framed: raw.framed)
     }
 }
 
@@ -358,6 +362,18 @@ struct RepliesRunResult: Codable {
     var firstUsable: Double
     var ms: Int
     var notes: [String]
+    /// The model's score for each parsed reply, before `ReplyScoring.keep` and `ReplyGuard` (job 57).
+    var scores: [RepliesScoreRow]?
+    /// The chance the model gave to "NONE" at its first token (`LocalWriter.lastNoneChance`).
+    var noneChance: Double?
+    /// `--gate-probe`: the chance of "yes" to "is a message waiting for my reply?" (`ReplyGateProbe`).
+    var gateYes: Double?
+}
+
+struct RepliesScoreRow: Codable {
+    var reply: String
+    var confidence: Double
+    var stopChance: Double?
 }
 
 func scoreMoment(_ moment: Moment, run: Int, raw: String, shown: [String], ms: Int) -> RepliesRunResult {
@@ -468,6 +484,7 @@ func runRepliesCheckCommand(_ args: [String]) async -> Int32 {
     var out = "eval/reports/replies-check"
     var configPath: String?
     var hanPreference: HanVariant? = .traditional
+    var gateProbe = false
     var i = 0
     func value() -> String? { i += 1; return i < args.count ? args[i] : nil }
     while i < args.count {
@@ -482,6 +499,7 @@ func runRepliesCheckCommand(_ args: [String]) async -> Int32 {
         case "--out": out = value() ?? out
         case "--config": configPath = value()
         case "--han": let v = value(); hanPreference = v.flatMap(HanVariant.init(rawValue:))
+        case "--gate-probe": gateProbe = true
         default:
             printErr("unknown option \(args[i])")
             return ExitCode.usage
@@ -542,7 +560,7 @@ func runRepliesCheckCommand(_ args: [String]) async -> Int32 {
         request.context.appName = m.app
         request.context.windowTitle = m.windowTitle
         // As `write --app-screen`: the layout markers become the "Me:"/"Them:" labels the app sends.
-        request.context.screenContext = pipelineScreen(m.screen, before: "", surface: surface, app: m.app)
+        request.context.screenContext = m.framed == true ? m.screen : pipelineScreen(m.screen, before: "", surface: surface, app: m.app)
         request.replies = ReplyRequest(length: m.length.flatMap(LengthPreset.init(rawValue:)) ?? length)
         request.context.screenTokenLimit = m.screenTokens ?? 1000
         let start = ContinuousClock.now
@@ -552,7 +570,12 @@ func runRepliesCheckCommand(_ args: [String]) async -> Int32 {
             let parsed = SuggestedReplies.parse(raw)
             let shown = ReplyGuard.filter(ReplyScoring.keep(parsed, scores: writer.lastReplyScores).replies,
                                           screen: request.context.screenContext).kept
-            let result = scoreMoment(m, run: 1, raw: raw, shown: shown, ms: ms)
+            var result = scoreMoment(m, run: 1, raw: raw, shown: shown, ms: ms)
+            result.noneChance = writer.lastNoneChance
+            if gateProbe, let screen = request.context.screenContext {
+                result.gateYes = try? await writer.replyWaitingChance(screen: screen)
+            }
+            result.scores = writer.lastReplyScores.map { RepliesScoreRow(reply: $0.reply, confidence: $0.confidence, stopChance: $0.stopChance) }
             results.append(result)
             let flagged = Set(result.flags.flatMap { $0.script + $0.side + $0.meta }).sorted()
             printOut("\(m.id): \(shown.count) replies, usable \(Int(result.usable)), \(ms) ms" + (flagged.isEmpty ? "" : " [\(flagged.joined(separator: ", "))]"))

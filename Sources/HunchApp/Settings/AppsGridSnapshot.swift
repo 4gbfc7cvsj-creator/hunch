@@ -48,9 +48,13 @@ enum AppsGridSnapshot {
             }
         }
         model.selection = .app(bundleID: "com.apple.Notes")
-        for dark in [false, true] {
-            render(AppsPane(model: model, sheetOnly: true), size: CGSize(width: 580, height: 600),
-                   to: dir.appendingPathComponent("grid-sheet-\(dark ? "dark" : "light").png"), dark: dark)
+        // The sheet in the default-size window and in a big one (it grows with the pane).
+        for (name, pane) in [("", pane), ("-tall", CGSize(width: 900, height: 1000))] {
+            let size = AppsPane.sheetSize(pane: pane)
+            for dark in [false, true] {
+                render(AppsPane(model: model, sheetOnly: true, sheetPane: pane), size: size,
+                       to: dir.appendingPathComponent("grid-sheet\(name)-\(dark ? "dark" : "light").png"), dark: dark)
+            }
         }
         exit(0)
     }

@@ -198,6 +198,10 @@ public actor ScreenContextProvider: ScreenContextProviding {
         request.recognitionLevel = .accurate
         request.usesLanguageCorrection = true
         request.recognitionLanguages = recognitionLanguages
+        // With English first and no detection, a Chinese line came back as English guesses ("上次 candy
+        // cane 你是从 Alex 拿的么？" → "candy cane 1EM Alex ·4?") or not at all (2026-12-01). Detection
+        // reads it right and leaves English as it was.
+        request.automaticallyDetectsLanguage = true
         let strips = OCRStrips.plan(width: image.width, height: image.height)
         var lines: [OCRLine] = []
         for strip in strips {

@@ -265,11 +265,12 @@ struct LoginItemToggle: View {
                         Text("Open Hunch at login")
                         Text("You can change this in Settings \u{2192} General.").font(.caption).foregroundStyle(.secondary)
                     }
+                    // The label takes the row, so the switch sits at the card's right edge (as the
+                    // feature switches on the next page).
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 }
                 .toggleStyle(.switch)
                 .padding(.horizontal, 14).padding(.vertical, 10)
-                // Full width: the card spans the page (the label stays left, the switch right).
-                .frame(maxWidth: maxWidth == nil ? .infinity : nil, alignment: .leading)
             }
             .frame(maxWidth: maxWidth ?? .infinity)
             if model.needsApproval {

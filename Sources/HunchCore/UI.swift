@@ -306,6 +306,13 @@ public struct GhostPresentation: Sendable, Equatable {
     public var tweaks: GhostTweaks
     /// Mirror mode only: the line to redraw under the ghost. Nil in the other modes.
     public var mirror: MirrorContent?
+    /// The held-back placeholder (`HunchSettings.experimentalHeldBackHint`): drawn blurred past
+    /// reading, in the effect's color, with its own slow fade instead of the pop-in. Nil = a suggestion.
+    public var heldBack: HeldBackHintLook?
+    public var blurred: Bool { heldBack != nil }
+    /// The placeholder texts to pick from: the presenter takes one that fits before the field's edge
+    /// (`HeldBackFit`), else shows nothing. Empty = `text`.
+    public var heldBackChoices: [String] = []
     public init(text: String, geometry: CaretGeometry, mode: GhostMode, measuredBaseline: CGFloat? = nil,
                 measuredXHeight: CGFloat? = nil, struckText: String? = nil, tweaks: GhostTweaks = GhostTweaks(),
                 mirror: MirrorContent? = nil) {
@@ -318,6 +325,81 @@ public struct GhostPresentation: Sendable, Equatable {
         self.measuredBaseline = measuredBaseline
         self.measuredXHeight = measuredXHeight
     }
+}
+
+/// Which placeholder text to draw: one of those that fit whole in `room` points, at random (so it
+/// doesn't look the same every time). Nil when none fits: no placeholder then, never one on a chip.
+public enum HeldBackFit {
+    public static func pick(_ choices: [String], room: CGFloat, width: (String) -> CGFloat,
+                            random: (Int) -> Int = { Int.random(in: 0..<$0) }) -> String? {
+        let fitting = choices.filter { width($0) <= room }
+        return fitting.isEmpty ? nil : fitting[random(fitting.count)]
+    }
+
+    /// True when the text before the caret ends a sentence (`.`, `?`, `!`, `…` or `。？！`, then
+    /// maybe closing quotes or brackets and whitespace): no placeholder there. The placeholder
+    /// nudges the user to keep typing so Hunch gets more context; after a full stop they may be
+    /// done, so it would only be noise. Real suggestions there are unaffected.
+    public static func afterSentenceEnd(_ before: String) -> Bool {
+        let closers: Set<Character> = ["\"", "'", "\u{201D}", "\u{2019}", ")", "]", "」", "』", "）"]
+        let ends: Set<Character> = [".", "?", "!", "\u{2026}", "。", "？", "！"]
+        guard let last = before.last(where: { !$0.isWhitespace && !closers.contains($0) }) else { return false }
+        return ends.contains(last)
+    }
+}
+
+/// How the held-back placeholder appears: after `delayMs` it fades in over `fadeMs` while its blur
+/// settles from `startBlur` to `blur` (radii in points at 13 pt text, scaled with the text). Tuned
+/// with the Experimental sliders.
+public struct HeldBackHintLook: Codable, Sendable, Equatable {
+    public var delayMs: Double = 150
+    public var fadeMs: Double = 700
+    public var startBlur: Double = 8
+    public var blur: Double = 3.5
+    /// The final blur for a guess far below the confidence floor; `blur` is for one that only just
+    /// missed it, and the ones between are in between (`finalBlur(shortfall:)`).
+    public var maxBlur: Double = 8
+
+    /// How far below the floor (log-probability) counts as very unsure: at the standard -1.5, a first
+    /// word under -3.5 (3 %) gets `maxBlur`.
+    public static let shortfallSpan: Float = 2
+
+    public static let delayRange: ClosedRange<Double> = 0...1500
+    public static let fadeRange: ClosedRange<Double> = 0...3000
+    public static let blurRange: ClosedRange<Double> = 0...12
+
+    public init() {}
+
+    private enum CodingKeys: String, CodingKey { case delayMs, fadeMs, startBlur, blur, maxBlur }
+
+    /// Missing keys keep their defaults.
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let d = HeldBackHintLook()
+        delayMs = try c.decodeIfPresent(Double.self, forKey: .delayMs) ?? d.delayMs
+        fadeMs = try c.decodeIfPresent(Double.self, forKey: .fadeMs) ?? d.fadeMs
+        startBlur = try c.decodeIfPresent(Double.self, forKey: .startBlur) ?? d.startBlur
+        blur = try c.decodeIfPresent(Double.self, forKey: .blur) ?? d.blur
+        maxBlur = try c.decodeIfPresent(Double.self, forKey: .maxBlur) ?? d.maxBlur
+    }
+
+    /// The final blur for a guess `shortfall` below the floor: `blur` at 0 (just missed), `maxBlur`
+    /// from `shortfallSpan` on, straight in between. Unknown (nil) gets `blur`.
+    public func finalBlur(shortfall: Float?) -> Double {
+        guard let shortfall, shortfall.isFinite else { return blur }
+        let t = Double(min(max(shortfall / Self.shortfallSpan, 0), 1))
+        return blur + (maxBlur - blur) * t
+    }
+
+    /// This look with its final blur set for `shortfall`.
+    public func forShortfall(_ shortfall: Float?) -> HeldBackHintLook {
+        var look = self
+        look.blur = finalBlur(shortfall: shortfall)
+        return look
+    }
+
+    /// The radius the panel needs room for: the larger of the two.
+    public var widestBlur: Double { max(startBlur, blur, maxBlur) }
 }
 
 /// Per-app manual nudges for the ghost, a fallback for hosts whose reported font size or baseline
@@ -561,7 +643,33 @@ public struct HunchSettings: Codable, Sendable, Equatable {
     public var midLineByDefault: Bool
     /// Hunch completes what you're writing; it doesn't propose what to say. No suggestion
     /// until the current line has at least this many words (0 = suggest on empty lines too).
+    /// `autoStartWords` = Auto: at least `autoStartMinWords`, then the model's confidence decides
+    /// (a stricter floor early in the line, `EarlyLineFloor`).
     public var minWordsBeforeSuggesting: Int
+    /// The stored value of "Start suggesting after: Auto" (here and in per-app overrides).
+    public static let autoStartWords = -1
+    /// Auto's hard minimum: never on an empty line.
+    public static let autoStartMinWords = 1
+    /// Words the gate requires for a stored start value (Auto's minimum for Auto).
+    public static func requiredWords(start: Int) -> Int {
+        start == autoStartWords ? autoStartMinWords : max(start, 0)
+    }
+    /// The held-back placeholder's texts: fixed, so showing one costs no decoding. Only their length
+    /// and shape show through the blur, so they vary in length; each ends in "..." for an uncertain,
+    /// unfinished tail.
+    public static let heldBackPlaceholders = [
+        "hmm...", "maybe...", "one sec...", "let me see...", "not sure yet...", "still thinking...",
+        "working on it...", "where is this going...", "waiting for a little more...",
+        "thinking about what comes next...",
+    ]
+    /// How the placeholder appears (Settings → General → Experimental sliders).
+    public var heldBackHintLook = HeldBackHintLook()
+    /// "Start suggesting after: Auto"'s early-line floors (Settings → General → Experimental sliders).
+    public var earlyLineTuning = EarlyLineTuning()
+    /// EXPERIMENTAL (Settings → General → Experimental): when a suggestion is held back for low
+    /// confidence, a fixed placeholder shows at the caret, blurred past reading, in the effect's
+    /// color and without its animation. Off by default.
+    public var experimentalHeldBackHint: Bool = false
     /// How long typing must pause before the model is asked for a new suggestion, in ms (0 = ask
     /// right away). Keys typed within this time of each other start no generation (a suggestion
     /// that still matches what's typed is kept without one): short waits save GPU while typing

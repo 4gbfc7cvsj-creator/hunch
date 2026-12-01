@@ -85,9 +85,15 @@ enum DiagnosticCapture {
                     let f = first ?? 0
                     detail = "first word starts at \(CutReason.log(f)) (\(CutReason.percent(f))), "
                         + "word-start floor \(CutReason.log(limit)) (\(CutReason.percent(limit)))"
+                        + (decode.earlyLineWords.map {
+                            ", raised early in the line (\($0) word\($0 == 1 ? "" : "s") on it; Start suggesting after: Auto)"
+                        } ?? "")
                 case .mean(let limit)?:
                     detail = "average \(CutReason.log(mean)) (\(CutReason.percent(mean))) "
                         + "per token, floor \(CutReason.log(limit)) (\(CutReason.percent(limit)))"
+                        + (decode.earlyLineWords.map {
+                            ", raised early in the line (\($0) word\($0 == 1 ? "" : "s") on it; Start suggesting after: Auto)"
+                        } ?? "")
                 case nil:
                     let limit = floor ?? decode.minMeanLogProb
                     detail = "average \(CutReason.log(mean)) (\(CutReason.percent(mean))) "

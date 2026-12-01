@@ -15,6 +15,8 @@ extension HunchSettings {
         s.escapeBehavior = .dismiss
         s.midLineByDefault = true
         s.suggestionPauseMs = 50
+        // Start suggesting: Auto, the model decides once a word is typed (the user, 2026-11-30).
+        s.minWordsBeforeSuggesting = HunchSettings.autoStartWords
         s.runtime.contextTokens = 2048
         s.bindings.full = nil
         s.bindings.writeForMe = KeyChord(keyCode: 48, modifiers: 0x20000)  // ⇧Tab

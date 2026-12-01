@@ -108,6 +108,20 @@ final class ModelsPaneModel {
     @ObservationIgnored var addFile: ((ModelUse) -> Void)?
     /// Takes an added file off the list (by its path or ID); the file itself stays.
     @ObservationIgnored var removeAdded: (ModelEntryID) -> Void = { _ in }
+    /// Whether a model can be deleted and what replaces it where it's in use (crunch job 50).
+    @ObservationIgnored var deletionDecision: (ModelEntryID) -> ModelDeletion.Decision = { _ in .allowed(.init()) }
+    /// Deletes a model: switches away where it's in use, then moves its file to the Trash (`trashFile`)
+    /// or, for a file added from outside the folder, can just take it off the list.
+    @ObservationIgnored var deleteModel: (_ id: ModelEntryID, _ trashFile: Bool) -> Void = { _, _ in }
+    /// Moves a downloaded speech model (file name) to the Trash.
+    @ObservationIgnored var deleteSpeechModel: (String) -> Void = { _ in }
+    /// The model whose Delete confirmation is up.
+    var confirmingDelete: PendingDelete?
+    /// Downloads started from Dynamic Power Mode's pickers, by file name: true = for Efficiency. When
+    /// one finishes it becomes that picker's choice.
+    var pickAfterDownload: [String: Bool] = [:]
+    /// Opens Hugging Face search for a category (set by the pane).
+    @ObservationIgnored var searchHuggingFace: (ModelUse) -> Void = { _ in }
     /// A copy into the models folder in progress or its failure, shown under the folder.
     var addMessage: String?
     @ObservationIgnored var selectModel: (ModelEntryID) -> Void
@@ -248,6 +262,8 @@ struct ModelsPane: View {
         .sheet(item: $searching) { search in
             HuggingFaceSheet(search: search, model: model)
         }
+        .modifier(ModelDeleteDialog(model: model))
+        .onAppear { model.searchHuggingFace = { use in searching = HuggingFaceSearchModel(use: use) } }
     }
 
     /// The category's models in the folder (pick one), then its catalog models not downloaded yet.
@@ -383,6 +399,7 @@ struct ModelsPane: View {
                 Button("Remove from list") { model.removeAdded(row.id) }
             }
         }
+        .modelDeleteActions { model.askToDelete(row) }
     }
 }
 
@@ -447,7 +464,9 @@ struct CatalogRowView: View {
                 Spacer()
                 switch row.state {
                 case .available:
-                    Button("Download") { model.download(row.id) }.disabled(!model.canDownload)
+                    // From the list: not a Dynamic Power Mode pick.
+                    Button("Download") { model.pickAfterDownload[row.id] = nil; model.download(row.id) }
+                        .disabled(!model.canDownload)
                 case .downloaded:
                     Text("Downloaded ✓").foregroundStyle(.secondary)
                 case .downloading, .failed:
@@ -509,9 +528,116 @@ struct SpeechModelRows: View {
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .modelDeleteActions { model.askToDeleteSpeech(row) }
             } else {
                 CatalogRowView(row: row, model: model)
             }
         }
+    }
+}
+
+/// A model waiting for its Delete confirmation (crunch job 50).
+struct PendingDelete: Identifiable, Equatable {
+    enum Kind: Equatable {
+        case language(ModelEntryID, outside: Bool)
+        case speech(String)
+    }
+    var kind: Kind
+    var name: String
+    /// What changes when it goes (the model that takes its place), or why it can't.
+    var note: String?
+    var blocked: Bool
+    var id: String {
+        switch kind {
+        case .language(let id, _): "language:" + id.relativePath
+        case .speech(let name): "speech:" + name
+        }
+    }
+}
+
+extension ModelsPaneModel {
+    /// Asks to delete a language model's row: works out the dialog's text first.
+    func askToDelete(_ row: ModelRow) {
+        let display = { (id: ModelEntryID) in self.rows.first { $0.id == id }?.name ?? id.relativePath }
+        switch deletionDecision(row.id) {
+        case .blocked(let why):
+            confirmingDelete = PendingDelete(kind: .language(row.id, outside: row.location != nil), name: row.name,
+                                             note: why, blocked: true)
+        case .allowed(let plan):
+            var notes: [String] = []
+            if let next = plan.languageModel { notes.append("The Language Model switches to \(display(next)).") }
+            if let next = plan.writingModel { notes.append("Write for me switches to \(display(next)).") }
+            if plan.writingModelOff { notes.append("Write for me goes back to using the Language Model.") }
+            if plan.efficiencyToAutomatic { notes.append("Dynamic Power Mode\u{2019}s Efficiency model goes back to Automatic.") }
+            confirmingDelete = PendingDelete(kind: .language(row.id, outside: row.location != nil), name: row.name,
+                                             note: notes.isEmpty ? nil : notes.joined(separator: " "), blocked: false)
+        }
+    }
+
+    func askToDeleteSpeech(_ row: CatalogRow) {
+        let inUse = effectiveSpeechModel == row.id
+        confirmingDelete = PendingDelete(kind: .speech(row.id), name: row.name,
+                                         note: inUse ? "Dictation switches to the best speech model left." : nil,
+                                         blocked: false)
+    }
+}
+
+/// The Delete confirmation: the file goes to the Trash (never deleted outright). A file added from
+/// outside the models folder can instead just come off the list.
+struct ModelDeleteDialog: ViewModifier {
+    @Bindable var model: ModelsPaneModel
+
+    func body(content: Content) -> some View {
+        let pending = model.confirmingDelete
+        content.confirmationDialog(title(pending), isPresented: Binding(get: { pending != nil },
+                                                                         set: { if !$0 { model.confirmingDelete = nil } }),
+                                   presenting: pending) { p in
+            if !p.blocked {
+                Button("Move to Trash", role: .destructive) { perform(p, trash: true) }
+                if case .language(_, outside: true) = p.kind {
+                    Button("Remove from List") { perform(p, trash: false) }
+                }
+            }
+            Button(p.blocked ? "OK" : "Cancel", role: .cancel) { model.confirmingDelete = nil }
+        } message: { p in
+            Text(message(p))
+        }
+    }
+
+    private func title(_ p: PendingDelete?) -> String {
+        guard let p else { return "" }
+        return p.blocked ? "Can\u{2019}t delete \u{201C}\(p.name)\u{201D}" : "Delete \u{201C}\(p.name)\u{201D}?"
+    }
+
+    private func message(_ p: PendingDelete) -> String {
+        if p.blocked { return p.note ?? "" }
+        let what: String = switch p.kind {
+        case .language(_, outside: true):
+            "This file is outside the models folder. Move it to the Trash, or just remove it from this list and keep the file where it is."
+        default:
+            "The model file is removed from the models folder and moved to the Trash. You can download it again later."
+        }
+        return [what, p.note].compactMap { $0 }.joined(separator: "\n\n")
+    }
+
+    private func perform(_ p: PendingDelete, trash: Bool) {
+        model.confirmingDelete = nil
+        switch p.kind {
+        case .language(let id, _): model.deleteModel(id, trash)
+        case .speech(let name): model.deleteSpeechModel(name)
+        }
+    }
+}
+
+extension View {
+    /// Delete for a model's row: swipe left for a red Delete button, right-click > Delete…, or the Delete
+    /// key while the row has keyboard focus. Each asks first (`ModelDeleteDialog`).
+    func modelDeleteActions(_ ask: @escaping () -> Void) -> some View {
+        self
+            .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                Button("Delete", role: .destructive, action: ask)
+            }
+            .contextMenu { Button("Delete\u{2026}", role: .destructive, action: ask) }
+            .onDeleteCommand(perform: ask)
     }
 }

@@ -59,6 +59,37 @@ final class OverlayLayoutTests: XCTestCase {
         XCTAssertEqual(OverlayLayout.availableWidth(fromX: 701, visibleFrame: vis, fieldFrame: field, caretRect: off), 299)
         XCTAssertEqual(OverlayLayout.availableWidth(fromX: 401, visibleFrame: vis, fieldFrame: nil, caretRect: caret), 599)
     }
+    /// Job 49 (perf.log, Claude desktop): caret x = field maxX − 1, 1 pt wide, so its right side is on the
+    /// field's edge. That's in the field: no room, not the screen's 400 pt.
+    func testCaretOnFieldEdgeStopsAtField() {
+        let field = CGRect(x: 100, y: 0, width: 500, height: 40)
+        let onEdge = CGRect(x: 599, y: 10, width: 1, height: 17)
+        XCTAssertTrue(OverlayLayout.caretInField(onEdge, field: field))
+        XCTAssertEqual(OverlayLayout.availableWidth(fromX: OverlayLayout.inlineX(caretRect: onEdge), visibleFrame: vis,
+                                                    fieldFrame: field, caretRect: onEdge), 0)
+        // A few points past the edge (a trailing space): still the field's.
+        let past = CGRect(x: 604, y: 10, width: 1, height: 17)
+        XCTAssertEqual(OverlayLayout.availableWidth(fromX: 605, visibleFrame: vis, fieldFrame: field, caretRect: past), 0)
+        // Dynamic length gets 1 character of room (one word, which wraps), not the screen's.
+        XCTAssertEqual(OverlayLayout.roomCharacters(caretRect: onEdge, fieldFrame: field, visibleFrame: vis,
+                                                    characterWidth: 6), 1)
+        // Well past the edge is still a bad frame, ignored; so is an empty one.
+        XCTAssertFalse(OverlayLayout.caretInField(CGRect(x: 640, y: 10, width: 1, height: 17), field: field))
+        XCTAssertFalse(OverlayLayout.caretInField(onEdge, field: .zero))
+    }
+    /// The screenshot's case: whole multi-word suggestion at the edge becomes the first word on a chip.
+    func testSuggestionAtFieldEdgeShowsFirstWordOnly() {
+        let field = CGRect(x: 100, y: 0, width: 500, height: 40)
+        let caret = CGRect(x: 599, y: 10, width: 1, height: 17)
+        let x = OverlayLayout.inlineX(caretRect: caret)
+        let avail = OverlayLayout.availableWidth(fromX: x, visibleFrame: vis, fieldFrame: field, caretRect: caret)
+        let fit = OverlayLayout.fitAtEdge(" some apps don't fade in or materialize correctly", maxWidth: avail,
+                                          screenWidth: OverlayLayout.availableWidth(fromX: x, visibleFrame: vis)) {
+            CGFloat($0.count) * 7
+        }
+        XCTAssertEqual(fit.text, " some")
+        XCTAssertTrue(fit.chip)
+    }
     func testFitWholeWords() {
         let m: (String) -> CGFloat = { CGFloat($0.count) * 10 }
         XCTAssertEqual(OverlayLayout.fitWholeWords(" it just cuts off", maxWidth: 100, measure: m), " it just")

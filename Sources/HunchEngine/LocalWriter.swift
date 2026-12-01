@@ -25,6 +25,10 @@ public final class LocalWriter: WriteGenerating {
     fileprivate let lastReplyScoresBox = Mutex<[ReplyScore]>([])
     /// The scores of the replies the last suggested-replies request wrote (`ReplyScoring`).
     public var lastReplyScores: [ReplyScore] { lastReplyScoresBox.withLock { $0 } }
+    fileprivate let lastNoneChanceBox = Mutex<Double?>(nil)
+    /// The chance the last suggested-replies request gave, at its first token, to answering "nothing to
+    /// reply to" (`ReplyRequest.noneMarker`), whatever it then wrote; nil without a first step.
+    public var lastNoneChance: Double? { lastNoneChanceBox.withLock { $0 } }
 
     public init(host: any ModelHosting, promptTokenBudget: Int, maxTokens: Int = 900,
                 nextID: @escaping @Sendable () -> RequestID) {
@@ -96,7 +100,10 @@ public final class LocalWriter: WriteGenerating {
                 partial(clean(text))
             }, finished: { reason, count in capture?.set(stop: reason, tokens: count) },
                                        trace: isReplies ? { steps.append($0) } : nil)
-            if isReplies { self.lastReplyScoresBox.withLock { $0 = ReplyScoring.score(steps) } }
+            if isReplies {
+                self.lastReplyScoresBox.withLock { $0 = ReplyScoring.score(steps) }
+                self.lastNoneChanceBox.withLock { $0 = steps.first?.noneLogProb.map { Double(exp($0)) } }
+            }
             return text
         }
         try Task.checkCancellation()
@@ -164,6 +171,41 @@ public final class LocalWriter: WriteGenerating {
                                 "\nThe full message", "\nThe same text after", "\nThe finished", "\nAbout the writer",
                                 "\nHow they write", "\nForm:"]
 
+    private static let noneIDCache = Mutex<(count: Int, ids: [Int])?>(nil)
+
+    /// Token ids whose text (leading space allowed) starts the "nothing to reply to" marker with at least
+    /// two of its letters, case as written ("NO", "NON", "NONE"), found once per vocabulary size.
+    static func noneTokenIDs(_ vocab: any VocabularyTable, count: Int) -> [Int] {
+        if let cached = noneIDCache.withLock({ $0 }), cached.count == count { return cached.ids }
+        let marker = ReplyRequest.noneMarker
+        var ids: [Int] = []
+        for i in 0..<count {
+            let text = String(decoding: vocab.bytes(TokenID(i)), as: UTF8.self)
+            let core = text.hasPrefix(" ") ? String(text.dropFirst()) : text
+            if core.count >= 2, marker.hasPrefix(core) { ids.append(i) }
+        }
+        noneIDCache.withLock { $0 = (count, ids) }
+        return ids
+    }
+
+    /// `ReplyGate`: the chance the model answers "yes" to "is a message on this screen waiting for my reply?"
+    /// (one prefill, nothing generated). Nil for a base model (no chat markers).
+    public func replyWaitingChance(screen: String) async throws -> Double? {
+        var known = lastProfile.withLock { $0 }
+        if known == nil, case .ready(_, let loaded) = await host.state() { known = loaded }
+        guard let profile = known, let markers = profile.markers else { return nil }
+        let segments = ReplyGate.segments(screen: screen, markers: markers)
+        let addBOS = profile.addsBOS
+        return try await host.withSession(nextID()) { session in
+            let tokens = try session.tokenize(segments, addBOS: addBOS)
+            _ = try session.syncPrompt(tokens, plan: ReusePlan(action: .coldPrefill, tokensToDecode: tokens.count))
+            var lp: [Float] = []
+            try session.logProbs(.primary, into: &lp)
+            let vocab = session.vocabulary
+            return ReplyGate.yesChance(logProbs: lp) { String(decoding: vocab.bytes(TokenID($0)), as: UTF8.self) }
+        }
+    }
+
     /// Greedy decode with a repetition penalty; `progress` gets the text so far every few tokens.
     static func decode(_ session: any LanguageModelSession, maxTokens: Int, stops: [String],
                        penalty: Float = LocalWriter.penalty, progress: (String) -> Void, finished: ((StopCause, Int) -> Void)? = nil,
@@ -200,7 +242,14 @@ public final class LocalWriter: WriteGenerating {
             }
             if let trace {
                 let stop = stopIDs.lazy.filter { $0 < logProbs.count }.map { logProbs[$0] }.max() ?? -.infinity
-                trace(ReplyStep(bytes: Array(vocab.bytes(best)), logProb: bestScore, stopLogProb: stop))
+                // First step: how much the model leaned to "NONE" (any token that starts it: "NO", "NON", "NONE").
+                var none: Float?
+                if generated == 0 {
+                    let ids = noneTokenIDs(vocab, count: logProbs.count)
+                    let top = ids.map { logProbs[$0] }.max() ?? -.infinity
+                    none = top == -.infinity ? -.infinity : top + log(ids.map { exp(logProbs[$0] - top) }.reduce(0, +))
+                }
+                trace(ReplyStep(bytes: Array(vocab.bytes(best)), logProb: bestScore, stopLogProb: stop, noneLogProb: none))
             }
             bytes.append(contentsOf: vocab.bytes(best))
             recent.append(best)

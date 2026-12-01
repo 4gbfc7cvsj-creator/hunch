@@ -1,4 +1,5 @@
 import HunchCore
+import HunchModels
 import SwiftUI
 
 /// "Dynamic Power Mode" at the top of Settings → Performance & Models: the switch, then (only
@@ -75,27 +76,99 @@ struct DynamicPowerSection: View {
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    /// The last dropdown item: opens "Add a model file…" instead of picking.
+    /// Dropdown items that act instead of picking (crunch job 50).
     private static let addFileTag = "\u{0}add-file"
+    private static let huggingFaceTag = "\u{0}hugging-face"
+    private static let downloadPrefix = "\u{0}download:"
+
+    /// Catalog models of `use` not downloaded yet, smallest last like the installed ones, with their progress.
+    private func toDownload(_ use: ModelUse) -> [CatalogRow] {
+        (model.catalog[use] ?? []).filter { $0.state != .downloaded }.sorted { $0.byteSize > $1.byteSize }
+    }
+
+    private static func progress(_ row: CatalogRow) -> Double? {
+        if case .downloading(let f, _) = row.state { return f }
+        return nil
+    }
+
+    /// One item of a picker, from its `DynamicPickerItems.Item`.
+    @ViewBuilder private func itemView(_ item: DynamicPickerItems.Item, label: (String) -> String,
+                                       catalog: [CatalogRow]) -> some View {
+        switch item {
+        case .installed(let tag):
+            Text(label(tag)).tag(tag)
+        case .download(let file, let progress):
+            let row = catalog.first { $0.id == file }
+            let name = row?.name ?? file
+            if let progress {
+                Text("Downloading \(name)\u{2026} \(Int((progress * 100).rounded()))%").tag(Self.downloadPrefix + file)
+            } else {
+                Text("Download \(name) (\(row?.size ?? ""))").tag(Self.downloadPrefix + file)
+            }
+        case .addFile:
+            Text("Add Model File\u{2026}").tag(Self.addFileTag)
+        case .huggingFace:
+            Text("Download from Hugging Face\u{2026}").tag(Self.huggingFaceTag)
+        }
+    }
+
+    /// The item tags that act rather than pick: true when `tag` was one of them (and it's been handled).
+    private func handleAction(_ tag: String, use: ModelUse, efficiency: Bool) -> Bool {
+        if tag == Self.addFileTag {
+            // After the menu closes, so the open panel isn't started from inside it.
+            DispatchQueue.main.async { model.addFile?(use == .speechToText ? .speechToText : .autocomplete) }
+            return true
+        }
+        if tag == Self.huggingFaceTag {
+            DispatchQueue.main.async { model.searchHuggingFace(.autocomplete) }
+            return true
+        }
+        if tag.hasPrefix(Self.downloadPrefix) {
+            let file = String(tag.dropFirst(Self.downloadPrefix.count))
+            // Already downloading: picking it again does nothing (its progress shows under the picker).
+            if let row = model.catalog[use]?.first(where: { $0.id == file }), Self.progress(row) == nil {
+                model.pickAfterDownload[file] = efficiency
+                model.download(file)
+            }
+            return true
+        }
+        return false
+    }
+
+    /// A line under a picker while one of its downloads runs.
+    @ViewBuilder private func downloadingLine(_ catalog: [CatalogRow], efficiency: Bool) -> some View {
+        ForEach(catalog.filter { Self.progress($0) != nil && model.pickAfterDownload[$0.id] == efficiency }) { row in
+            if case .downloading(let f, _) = row.state {
+                HStack(spacing: 6) {
+                    ProgressView(value: f).frame(width: 60)
+                    Text("\(row.name) \(Int((f * 100).rounded()))%").font(.caption).monospacedDigit()
+                        .foregroundStyle(.secondary)
+                }
+            }
+        }
+    }
 
     @ViewBuilder private func languagePicker(efficiency: Bool) -> some View {
         if !model.dynamicLanguageActive {
             Text("Uses an endpoint").foregroundStyle(.secondary)
-        } else if model.dynamicLanguageOptions.isEmpty {
-            Button("Add a model file\u{2026}") { model.addFile?(.autocomplete) }.disabled(!model.canDownload)
         } else {
             let sizes = Dictionary(model.rows.map { ($0.id, $0.byteSize) }, uniquingKeysWith: { a, _ in a })
             let options = model.dynamicLanguageOptions.sorted { (sizes[$0] ?? 0) > (sizes[$1] ?? 0) }
-            let label = { (id: ModelEntryID) in Self.label(Self.languageName(id), sizes[id]) }
+            let label = { (tag: String) in
+                let id = ModelEntryID(relativePath: tag)
+                return Self.label(Self.languageName(id), sizes[id])
+            }
+            let catalog = toDownload(.autocomplete)
+            let items = DynamicPickerItems.items(installed: options.map(\.relativePath),
+                                                 recommended: catalog.map { ($0.id, Self.progress($0)) },
+                                                 canAddFiles: model.canDownload)
             Picker("", selection: Binding<String>(
                 get: {
                     efficiency ? (dynamic.languageEfficiencyModel ?? "") : (model.selected?.relativePath ?? "")
                 },
                 set: { tag in
-                    if tag == Self.addFileTag {
-                        // After the menu closes, so the open panel isn't started from inside it.
-                        DispatchQueue.main.async { model.addFile?(.autocomplete) }
-                    } else if efficiency {
+                    if handleAction(tag, use: .autocomplete, efficiency: efficiency) { return }
+                    if efficiency {
                         settings.set(\.dynamicPower.languageEfficiencyModel, to: tag.isEmpty ? nil : tag)
                     } else if let id = options.first(where: { $0.relativePath == tag }) {
                         model.selected = id
@@ -103,45 +176,68 @@ struct DynamicPowerSection: View {
                     }
                 })) {
                 if efficiency {
-                    Text("Automatic (smallest): " + (model.dynamicLanguageEfficiency.map(label) ?? "none")).tag("")
+                    Text("Automatic (smallest): " + (model.dynamicLanguageEfficiency.map { label($0.relativePath) } ?? "none")).tag("")
+                } else if options.isEmpty {
+                    Text("None installed").tag("")
                 }
-                ForEach(options, id: \.self) { Text(label($0)).tag($0.relativePath) }
-                if model.canDownload {
-                    Divider()
-                    Text("Add a model file\u{2026}").tag(Self.addFileTag)
-                }
+                pickerSections(items, label: label, catalog: catalog)
             }
             .labelsHidden()
+            downloadingLine(catalog, efficiency: efficiency)
+        }
+    }
+
+    /// Installed models, then a divider and the models to download, then a divider and the add items.
+    @ViewBuilder private func pickerSections(_ items: [DynamicPickerItems.Item], label: @escaping (String) -> String,
+                                             catalog: [CatalogRow]) -> some View {
+        let installed = items.filter { if case .installed = $0 { true } else { false } }
+        let downloads = items.filter { if case .download = $0 { true } else { false } }
+        let adds = items.filter { $0 == .addFile || $0 == .huggingFace }
+        ForEach(Array(installed.enumerated()), id: \.offset) { itemView($0.element, label: label, catalog: catalog) }
+        if !downloads.isEmpty {
+            Divider()
+            ForEach(Array(downloads.enumerated()), id: \.offset) { itemView($0.element, label: label, catalog: catalog) }
+        }
+        if !adds.isEmpty {
+            Divider()
+            ForEach(Array(adds.enumerated()), id: \.offset) { itemView($0.element, label: label, catalog: catalog) }
         }
     }
 
     @ViewBuilder private func speechPicker(efficiency: Bool) -> some View {
         let downloaded = (model.catalog[.speechToText] ?? []).filter { $0.state == .downloaded }
             .sorted { $0.byteSize > $1.byteSize }
-        if downloaded.isEmpty {
-            Text("None downloaded").foregroundStyle(.secondary)
-        } else {
-            let label = { (id: String) -> String in
-                let row = downloaded.first { $0.id == id }
-                return Self.label(row?.name ?? id, row?.byteSize)
-            }
-            Picker("", selection: Binding<String>(
-                get: { efficiency ? (dynamic.speechEfficiencyModel ?? "") : (model.effectiveSpeechModel ?? "") },
-                set: { id in
-                    if efficiency {
-                        settings.set(\.dynamicPower.speechEfficiencyModel, to: id.isEmpty ? nil : id)
-                    } else if !id.isEmpty {
-                        model.speechSelected = id
-                        model.selectSpeechModel(id)
-                    }
-                })) {
-                if efficiency {
-                    Text("Automatic (smallest): " + (model.dynamicSpeechEfficiency.map(label) ?? "none")).tag("")
-                }
-                ForEach(downloaded) { Text(label($0.id)).tag($0.id) }
-            }
-            .labelsHidden()
+        let catalog = toDownload(.speechToText)
+        let label = { (id: String) -> String in
+            let row = downloaded.first { $0.id == id }
+            return Self.label(row?.name ?? id, row?.byteSize)
         }
+        // Speech models are whisper files: Hugging Face search (GGUF language models) doesn't list them,
+        // and "Add Model File…" isn't offered for speech elsewhere either, so neither shows here.
+        let items = DynamicPickerItems.items(installed: downloaded.map(\.id),
+                                             recommended: catalog.map { ($0.id, Self.progress($0)) },
+                                             canAddFiles: false, huggingFace: false)
+        Picker("", selection: Binding<String>(
+            get: { efficiency ? (dynamic.speechEfficiencyModel ?? "") : (model.effectiveSpeechModel ?? "") },
+            set: { id in
+                if handleAction(id, use: .speechToText, efficiency: efficiency) { return }
+                if efficiency {
+                    settings.set(\.dynamicPower.speechEfficiencyModel, to: id.isEmpty ? nil : id)
+                } else if !id.isEmpty {
+                    model.speechSelected = id
+                    model.selectSpeechModel(id)
+                }
+            })) {
+            if efficiency {
+                Text("Automatic (smallest): " + (model.dynamicSpeechEfficiency.map(label) ?? "none")).tag("")
+            } else if downloaded.isEmpty {
+                Text("None downloaded").tag("")
+            }
+            pickerSections(items, label: label, catalog: catalog)
+        }
+        .labelsHidden()
+        .disabled(downloaded.isEmpty && !model.canDownload)
+        downloadingLine(catalog, efficiency: efficiency)
     }
 
     /// "Qwen3-1.7B: 1.1 GB".

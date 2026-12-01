@@ -489,9 +489,11 @@ struct AppsPane: View {
     }
 
     /// Snapshot tool only: opens in the grid, with this folder open and this search typed.
-    init(model: AppsModel, snapshot: (folder: String?, search: String)? = nil, sheetOnly: Bool = false) {
+    init(model: AppsModel, snapshot: (folder: String?, search: String)? = nil, sheetOnly: Bool = false,
+         sheetPane: CGSize = .zero) {
         self.model = model
         self.sheetOnly = sheetOnly
+        _paneSize = State(initialValue: sheetPane)
         if let snapshot {
             _openFolder = State(initialValue: snapshot.folder)
             _search = State(initialValue: snapshot.search)
@@ -502,6 +504,15 @@ struct AppsPane: View {
     /// Snapshot tool only: just the grid's settings sheet, for the selected app.
     private let sheetOnly: Bool
 
+    /// The pane's size, which the grid's settings sheet grows with (zero until measured).
+    @State private var paneSize: CGSize = .zero
+
+    /// The grid's settings sheet: as tall as the pane less a margin and at least 600 high;
+    /// a little wider in a wide pane, up to 720.
+    static func sheetSize(pane: CGSize) -> CGSize {
+        CGSize(width: min(720, max(580, pane.width - 120)), height: max(600, pane.height - 40))
+    }
+
     var body: some View {
         if sheetOnly { settingsSheet } else { pane }
     }
@@ -510,6 +521,8 @@ struct AppsPane: View {
         Group {
             if style == .grid { gridBody } else { listBody }
         }
+        // The grid's settings sheet sizes itself from the pane, so a tall window gets a tall sheet.
+        .onGeometryChange(for: CGSize.self) { $0.size } action: { paneSize = $0 }
         .onAppear { model.reloadApps(); if style == .list { reveal(model.selection) } }
         .onChange(of: model.selection) { _, key in if style == .list { reveal(key) } }
         .onChange(of: style) { _, _ in model.selection = nil; openFolder = nil }
@@ -593,7 +606,7 @@ struct AppsPane: View {
             }
             .padding(12)
         }
-        .frame(width: 580, height: 600)
+        .frame(width: Self.sheetSize(pane: paneSize).width, height: Self.sheetSize(pane: paneSize).height)
         .sheet(item: $model.naming) { mode in namingSheet(mode) }
         .sheet(isPresented: Binding(get: { addingSite != nil }, set: { if !$0 { addingSite = nil } })) {
             addSiteSheet
@@ -1526,18 +1539,17 @@ private struct PatchEditor: View {
                 }
             })) {
             Text("Custom suggestion start")
-            if p.minWordsBeforeSuggesting == nil { Text("Default: \(start.map(GeneralPane.wordsLabel) ?? "browser")") }
+            if p.minWordsBeforeSuggesting == nil { Text("Default: \(start.map(GeneralPane.startLabel) ?? "browser")") }
         }
         .searchAnchor("apps.start")
         if let chosen = p.minWordsBeforeSuggesting {
             StopSlider(title: "Start suggesting after",
-                       detail: "Words typed on the line before suggestions appear.",
-                       count: GeneralPane.minWordsRange.count,
+                       detail: GeneralPane.startDetail(chosen),
+                       count: GeneralPane.startStopCount,
                        index: Binding(
-                           get: { GeneralPane.minWordsIndex(chosen) },
-                           set: { i in model.edit(key) { $0.minWordsBeforeSuggesting = GeneralPane.minWordsRange.lowerBound + i } }),
-                       value: GeneralPane.minWordsLabel(chosen),
-                       detailAsInfo: true)
+                           get: { GeneralPane.startIndex(chosen) },
+                           set: { i in model.edit(key) { $0.minWordsBeforeSuggesting = GeneralPane.startValue(i) } }),
+                       value: GeneralPane.startLabel(chosen))
         }
     }
 

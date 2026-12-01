@@ -121,6 +121,19 @@ public struct CompletionTimings: Sendable, Equatable {
     }
 }
 
+/// Why a suggestion was hidden for low confidence, in log-probabilities: `score` (the first word's,
+/// or the average per token where the floor is on the average) fell below `floor`.
+public struct HeldBackScore: Sendable, Equatable {
+    public var score: Float
+    public var floor: Float
+    public init(score: Float, floor: Float) {
+        self.score = score
+        self.floor = floor
+    }
+    /// How far below the floor, never negative.
+    public var shortfall: Float { max(0, floor - score) }
+}
+
 public struct CompletionResult: Sendable, Equatable {
     public var id: RequestID
     public var outcome: PostOutcome
@@ -136,9 +149,13 @@ public struct CompletionResult: Sendable, Equatable {
     /// Dynamic length only: how the winning suggestion got its length (debug log and console). nil for
     /// fixed lengths and cache hits.
     public var dynamic: DynamicLengthTrace?
+    /// Hidden for low confidence: the score that missed and the floor it missed (the held-back
+    /// placeholder's blur). nil otherwise, and when unknown (endpoint engines).
+    public var heldBack: HeldBackScore?
     public init(id: RequestID, outcome: PostOutcome, alternatives: [String] = [], path: ServePath,
                 timings: CompletionTimings, wordScores: [WordScore] = [], rawText: String = "",
-                dynamic: DynamicLengthTrace? = nil) {
+                dynamic: DynamicLengthTrace? = nil, heldBack: HeldBackScore? = nil) {
+        self.heldBack = heldBack
         self.dynamic = dynamic
         self.rawText = rawText
         self.id = id

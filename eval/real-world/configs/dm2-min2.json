@@ -1,0 +1,1 @@
+{ "name": "dm2-min2", "model": "$M/gemma-4-E4B-it.i1-Q5_K_M.gguf", "seeds": "1,2", "replies": false, "evalBinary": "/Volumes/T7/GhostType/.claude/worktrees/crunch-dynamic-min-2/.build/debug/hunch-eval", "args": ["--dynamic-min", "2"] }

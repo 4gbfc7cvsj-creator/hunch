@@ -452,7 +452,7 @@ public final class GhostOverlayPresenter: GhostPresenting {
     private var isOnScreen: Bool { embedded ? !container.isHidden : panel.isVisible }
 
     public func present(_ presentation: GhostPresentation) {
-        let text = presentation.text.replacingOccurrences(of: "\n", with: " ")
+        var text = presentation.text.replacingOccurrences(of: "\n", with: " ")
         let caret = presentation.geometry.caretRect
         guard !text.isEmpty else { hide(); return }
 
@@ -469,7 +469,7 @@ public final class GhostOverlayPresenter: GhostPresenting {
         // Mirror: the line is redrawn with the ghost in it, so this panel hides (after the mirror is
         // up, so the host's line never shows through in between). A line that can't be mirrored
         // gets the card below.
-        if !embedded, presentation.mode == .mirror, let content = presentation.mirror,
+        if !embedded, presentation.mode == .mirror, !presentation.blurred, let content = presentation.mirror,
            mirror.present(ghost: text, content: content, presentation: presentation, font: font, visible: visible,
                           ghostColor: ghostColor(textColor: hint?.textColor, tweaks: tweaks)) {
             orderOut()
@@ -499,7 +499,17 @@ public final class GhostOverlayPresenter: GhostPresenting {
         let avail = OverlayLayout.availableWidth(fromX: x, visibleFrame: visible,
                                                  fieldFrame: presentation.geometry.fieldFrame, caretRect: caret)
         let edge: OverlayLayout.EdgeFit
-        if presentation.mode == .inline {
+        let blurMargin = presentation.heldBack.map { ceil($0.widestBlur * max(0.8, min(2, font.pointSize / 13)) * 2) } ?? 0
+        if presentation.blurred {
+            // The placeholder never goes on a chip or gets cut: one that fits whole before the field's
+            // edge (its blur included), picked at random; none when none fits.
+            let choices = presentation.heldBackChoices.isEmpty ? [text] : presentation.heldBackChoices
+            let room = avail - blurMargin
+            guard let pick = HeldBackFit.pick(choices, room: room, width: { GhostView.width($0, font, kern: kern) })
+            else { hide(); return }
+            text = pick
+            edge = .init(text: pick)
+        } else if presentation.mode == .inline {
             // A first word that doesn't fit shows whole on a chip over the field's buttons.
             edge = OverlayLayout.fitAtEdge(text, maxWidth: avail,
                                            screenWidth: OverlayLayout.availableWidth(fromX: x, visibleFrame: visible),
@@ -522,9 +532,12 @@ public final class GhostOverlayPresenter: GhostPresenting {
         let previousShown = view.text
         view.font = font
         view.kern = kern
-        view.color = colorOverride ?? ghostColor(textColor: hint?.textColor, tweaks: tweaks)
+        view.color = presentation.blurred ? heldBackColor(textColor: hint?.textColor, tweaks: tweaks)
+            : colorOverride ?? ghostColor(textColor: hint?.textColor, tweaks: tweaks)
         view.text = shown
         var frame = CGRect(x: x, y: y, width: GhostView.width(shown, font, kern: kern), height: lineHeight)
+        // Room for the placeholder's blur on every side, so it fades out instead of being cut off.
+        frame = frame.insetBy(dx: -blurMargin, dy: -blurMargin)
         // Autocorrect: extend the panel left over the host's misspelled word to strike it through.
         let struckWidth = presentation.struckText.map { GhostView.width($0, font) } ?? 0
         view.strikeWidth = struckWidth
@@ -551,7 +564,7 @@ public final class GhostOverlayPresenter: GhostPresenting {
         }
         // Whole-point origin (rounded down), with the remainder drawn inside the view.
         let snapped = CGPoint(x: frame.origin.x.rounded(.down), y: frame.origin.y.rounded(.down))
-        view.nudge = CGPoint(x: frame.origin.x - snapped.x, y: frame.origin.y - snapped.y)
+        view.nudge = CGPoint(x: frame.origin.x - snapped.x + blurMargin, y: frame.origin.y - snapped.y + blurMargin)
         frame.origin = snapped
         frame.size.width += 1
         frame.size.height += 1
@@ -560,7 +573,7 @@ public final class GhostOverlayPresenter: GhostPresenting {
         // Movement scales with the text so it reads the same at 11 and 24 pt.
         let unit = Double(max(0.8, min(2, font.pointSize / 13)))
         let m = PopIn.margin(recipe, unit: unit, size: frame.size)
-        let animate = PopIn.shouldAnimate(previous: lastShown, hiddenFor: hiddenFor, next: text)
+        let animate = !presentation.blurred && PopIn.shouldAnimate(previous: lastShown, hiddenFor: hiddenFor, next: text)
         let outer = frame.insetBy(dx: -m, dy: -m)
         place(outer)
         view.frame = CGRect(origin: CGPoint(x: m, y: m), size: frame.size)
@@ -569,6 +582,22 @@ public final class GhostOverlayPresenter: GhostPresenting {
             + (struckWidth > 0 ? struckWidth + GhostView.correctionGap : 0)
         self.textStart = textStart
         particles.place(frame: container.bounds, screenOrigin: outer.origin, edge: max(4, m * 0.5))
+        if let look = presentation.heldBack {
+            showBlurred(look, unit: unit)
+            orderFront()
+            // Not a suggestion: the next real one plays its pop-in as if nothing had been shown.
+            lastShown = nil
+            isShown = false
+            hiddenAt = nil
+            return
+        }
+        if heldBackShowing {
+            // The placeholder's blur stays on the view until a real suggestion replaces it.
+            heldBackShowing = false
+            view.contentFilters = []
+            view.layer?.removeAnimation(forKey: "heldBack.fade")
+            view.layer?.removeAnimation(forKey: "heldBack.blur")
+        }
         if animate {
             playPopIn(recipe, unit: unit, textStart: textStart)
         } else {
@@ -693,6 +722,68 @@ public final class GhostOverlayPresenter: GhostPresenting {
         lastShown = text
         isShown = true
         hiddenAt = nil
+    }
+
+    // MARK: Held-back placeholder
+
+    private var heldBackShowing = false
+
+    /// The effect's own color at the suggestion's opacity, else the ordinary suggestion color.
+    private func heldBackColor(textColor: RGBAColor?, tweaks: GhostTweaks) -> NSColor {
+        let plain = ghostColor(textColor: textColor, tweaks: tweaks)
+        guard let c = (tweaks.appearance ?? appearance).signatureColor else { return plain }
+        return NSColor(srgbRed: c.red, green: c.green, blue: c.blue, alpha: max(0.6, plain.alphaComponent))
+    }
+
+    /// The placeholder: whatever pop-in was running stops; after the look's delay the text fades in
+    /// while its blur settles from the start radius to the final one, then sits still.
+    private func showBlurred(_ look: HeldBackHintLook, unit: Double) {
+        guard let layer = view.layer else { return }
+        layer.removeAllAnimations()
+        finishTypewriter()
+        typewriterRate = nil
+        finishDecode()
+        lastDecoding = nil
+        pawWalk = nil
+        particlePlan = nil
+        particles.stopTrickle()
+        blurToken = nil
+        view.decode = nil
+        view.decodeTint = []
+        view.poses = []
+        view.paws = []
+        view.scrambleColor = nil
+        let begin = CACurrentMediaTime() + look.delayMs / 1000
+        if look.widestBlur > 0, let blur = CIFilter(name: "CIGaussianBlur") {
+            blur.name = "blur"
+            blur.setValue(look.blur * unit, forKey: kCIInputRadiusKey)
+            view.layerUsesCoreImageFilters = true
+            view.contentFilters = [blur]
+            if look.startBlur != look.blur, look.fadeMs > 0 {
+                let settle = CABasicAnimation(keyPath: "filters.blur.inputRadius")
+                settle.fromValue = look.startBlur * unit
+                settle.toValue = look.blur * unit
+                settle.duration = look.fadeMs / 1000
+                settle.beginTime = begin
+                settle.timingFunction = CAMediaTimingFunction(name: .easeOut)
+                settle.fillMode = .backwards
+                layer.add(settle, forKey: "heldBack.blur")
+            }
+        } else {
+            view.contentFilters = []
+        }
+        if look.delayMs > 0 || look.fadeMs > 0 {
+            let fade = CABasicAnimation(keyPath: "opacity")
+            fade.fromValue = 0
+            fade.toValue = 1
+            fade.duration = max(0.01, look.fadeMs / 1000)
+            fade.beginTime = begin
+            fade.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+            fade.fillMode = .backwards
+            layer.add(fade, forKey: "heldBack.fade")
+        }
+        heldBackShowing = true
+        view.needsDisplay = true
     }
 
     /// The ghost color from the app's own look, else Settings → Appearance (mirror mode uses it too).

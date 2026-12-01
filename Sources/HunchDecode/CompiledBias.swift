@@ -161,6 +161,10 @@ final class CompiledBias: @unchecked Sendable {
         return compiled.matched.isEmpty ? nil : compiled
     }
 
+    static var midWordSpaceFixOn: Bool { midWordSpaceFixOverride ?? MidWordBiasFix.enabled }
+    /// Tests only: overrides `MidWordBiasFix.enabled` for the current task.
+    @TaskLocal static var midWordSpaceFixOverride: Bool?
+
     private init(vocabulary: any VocabularyTable, classes: TokenClasses, entries: [LearnedBias.Entry],
                  usable: [LearnedBias.Entry], anchored: Bool) {
         self.entries = entries
@@ -416,4 +420,11 @@ final class TokenStartIndex: @unchecked Sendable {
 /// phrase's weight either way. Eval-only knob (`hunch-eval --phrase-curve`); the app keeps the default.
 public enum PhraseBiasTuning {
     nonisolated(unsafe) public static var exponent: Float = 0.5
+}
+
+/// Crunch job 51, off by default (it changes suggestions): mid-word learned words match after the healed
+/// space (`SearchRun.healedMidWordEntries`). Set once at launch by the app
+/// (`HunchMidWordBiasFix` / `HUNCH_MIDWORD_BIAS_FIX=1`) and hunch-eval (`HUNCH_MIDWORD_BIAS_FIX=1`).
+public enum MidWordBiasFix {
+    nonisolated(unsafe) public static var enabled = false
 }
