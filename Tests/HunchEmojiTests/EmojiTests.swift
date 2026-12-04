@@ -131,11 +131,42 @@ private func top(_ term: String, _ n: Int = 6, _ prefs: EmojiPreferences = .defa
         let build = Date().timeIntervalSince(t0)
         #expect(n > 1000)
         #expect(build < 0.5)  // spec target 100 ms; generous for debug builds
-        let t1 = Date()
-        for term in ["smi", "thu", "fir", "hea", "face", "a", "zzq"] { _ = EmojiSearch.query(term, limit: 8) }
-        let per = Date().timeIntervalSince(t1) / 7
-        #expect(per < 0.01)  // 1 ms target in release; debug is slower
-        print("emoji entries=\(n) build=\(Int(build * 1000))ms perQuery=\(Int(per * 1_000_000))us")
+        // A fixed per-query limit is flaky: under a full `swift test` (or with an eval on the GPU)
+        // this thread lands on a slow core and debug queries went from ~3 ms to over 10 ms. Instead,
+        // compare with a reference job (a naive prefix scan over the same entries, the same kind of
+        // string work) timed in CPU time on this thread before and after the queries. Debug build:
+        // ratio ~4.4 both alone and under a full `swift test` (per query ~3.5 ms vs ~5 ms CPU).
+        let terms = ["smi", "thu", "fir", "hea", "face", "a", "zzq"]
+        let rounds = 5
+        let cpu = { Double(clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)) / 1_000_000_000 }
+        let entries = EmojiIndex.shared.entries
+        let reference = {
+            let t = cpu()
+            var found = 0
+            for _ in 0..<rounds {
+                for term in terms {
+                    let q = EmojiIndex.fold(term)
+                    let hits = entries.filter { e in
+                        e.words.contains { $0.hasPrefix(q) } || e.aliases.contains { $0.hasPrefix(q) }
+                    }
+                    found &+= hits.sorted { $0.name < $1.name }.prefix(8).count
+                }
+            }
+            precondition(found >= 0)
+            return cpu() - t
+        }
+        let r0 = reference()
+        let t1 = cpu()
+        for _ in 0..<rounds {
+            for term in terms { _ = EmojiSearch.query(term, limit: 8) }
+        }
+        let total = cpu() - t1
+        let r1 = reference()
+        let per = total / Double(rounds * terms.count)
+        let ratio = total / ((r0 + r1) / 2)
+        print("emoji entries=\(n) build=\(Int(build * 1000))ms perQuery=\(Int(per * 1_000_000))us CPU, "
+            + "ref \(Int(r0 * 1000))/\(Int(r1 * 1000)) ms, ratio \(String(format: "%.2f", ratio))")
+        #expect(ratio < 10, "ratio=\(ratio)")
     }
 }
 

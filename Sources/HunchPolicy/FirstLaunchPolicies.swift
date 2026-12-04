@@ -6,7 +6,7 @@ import HunchCore
 /// Apps that are only in their built-in category (`AutoCategories.builtIn`) aren't listed.
 public enum FirstLaunchPolicies {
     /// Migrations a seeded file doesn't need: its entries are already written the current way.
-    public static let migrations = [CategoryMigration.id]
+    public static let migrations = [CategoryMigration.id, PresetTextRefresh.id]
 
     public static let patches: [PolicyKey: AppPolicyPatch] = {
         struct Entry: Decodable { var key: PolicyKey; var patch: AppPolicyPatch }
@@ -38,7 +38,7 @@ public enum FirstLaunchPolicies {
   {"key": {"app": {"bundleID": "com.todesktop.230313mzl4w4u92"}}, "patch": {"appCategory": "AI", "enabled": true, "tabAcceptEnabled": true}},
   {"key": {"app": {"bundleID": "md.obsidian"}}, "patch": {"appCategory": "Notes"}},
   {"key": {"domain": {"pattern": "docs.google.com"}}, "patch": {"appCategory": "Work"}},
-  {"key": {"domain": {"pattern": "mail.google.com"}}, "patch": {"appCategory": "Work", "autoCapitalizationAllowed": true, "autocorrectEnabled": true, "customInstructions": "Write in a professional, polished, and respectful tone suitable for communicating with coworkers, clients, and business contacts. Use proper capitalization, grammar, punctuation, and complete sentences, keeping the message clear, concise, and well-organized. Maintain a courteous and confident voice, adapting the level of formality to the context while remaining approachable. Prioritize clarity, accuracy, and actionable information, avoiding slang, excessive informality, and unnecessary filler.", "fixAutomaticallyAllowed": true, "fixConfusedWordsAllowed": true, "fixesPunctuation": true}}
+  {"key": {"domain": {"pattern": "mail.google.com"}}, "patch": {"appCategory": "Work", "autoCapitalizationAllowed": true, "autocorrectEnabled": true, "fixAutomaticallyAllowed": true, "fixConfusedWordsAllowed": true, "fixesPunctuation": true}}
  ]
 }
 """

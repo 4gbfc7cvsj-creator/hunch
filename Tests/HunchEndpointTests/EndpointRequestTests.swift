@@ -36,6 +36,42 @@ import HunchPrompt
         #expect(messages == [["role": "user", "content": "U"], ["role": "assistant", "content": "Dear"]])
     }
 
+    @Test func deepSeekSuggestionContinuesPrefixWithoutThinking() throws {
+        let deepSeek = EndpointConfig(baseURL: URL(string: "https://api.deepseek.com/v1")!, model: "deepseek-flash",
+                                      api: .chatCompletions, allowNonLoopback: true, provider: .deepSeek)
+        let prompt = EndpointPrompt.chat(user: "U", assistantPrefill: "Dear")
+        let o = json(try EndpointRequestBuilder.body(config: deepSeek, prompt: prompt, decode: DecodeConfig(),
+                                                     allowNewlines: false))
+        let messages = o["messages"] as! [[String: Any]]
+        #expect(messages.last?["prefix"] as? Bool == true)
+        #expect((o["thinking"] as? [String: String]) == ["type": "disabled"])
+        #expect(EndpointRequestBuilder.endpointURL(config: deepSeek, prompt: prompt).absoluteString
+            == "https://api.deepseek.com/beta/chat/completions")
+        // No prefill: the normal address.
+        #expect(EndpointRequestBuilder.endpointURL(config: deepSeek, prompt: .chat(user: "U", assistantPrefill: ""))
+            .absoluteString == "https://api.deepseek.com/v1/chat/completions")
+    }
+
+    @Test func deepSeekDraftsKeepThinking() throws {
+        let deepSeek = EndpointConfig(baseURL: URL(string: "https://api.deepseek.com/v1")!, model: "deepseek-flash",
+                                      api: .chatCompletions, allowNonLoopback: true, provider: .deepSeek)
+        let write = json(try EndpointRequestBuilder.writeBody(config: deepSeek,
+                                                              prompt: .chat(user: "U", assistantPrefill: "Hi"),
+                                                              decode: DecodeConfig(), stops: []))
+        #expect(write["thinking"] == nil)
+        #expect((write["messages"] as! [[String: Any]]).last?["prefix"] as? Bool == true)
+        let chat = json(try EndpointRequestBuilder.chatBody(config: deepSeek, turns: [ChatTurn(.user, "Q")],
+                                                            maxTokens: 100))
+        #expect(chat["thinking"] == nil)
+    }
+
+    @Test func otherProvidersUnchanged() throws {
+        let o = json(try EndpointRequestBuilder.body(config: config, prompt: .chat(user: "U", assistantPrefill: "Dear"),
+                                                     decode: DecodeConfig(), allowNewlines: false))
+        #expect(o["thinking"] == nil)
+        #expect((o["messages"] as! [[String: Any]]).last?["prefix"] == nil)
+    }
+
     @Test func urlJoining() {
         let base = URL(string: "http://127.0.0.1:11434/v1")!
         #expect(EndpointRequestBuilder.endpointURL(base: base, api: .completions).path == "/v1/completions")

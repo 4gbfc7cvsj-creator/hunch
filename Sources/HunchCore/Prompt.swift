@@ -97,6 +97,15 @@ public struct PromptInput: Sendable, Equatable {
     /// Facts about the writer the app knows on its own (their name, when allowed). Who they are and
     /// how they write otherwise lives in the custom instructions (decision 7).
     public var aboutWriter: String?
+    /// The writer's full name, for telling their own messages from others' on screen ("From: <name>",
+    /// "<name>: …"). Never put into the prompt by itself (crunch job 102).
+    public var writerName: String? = nil
+    /// How this request's tone was picked (crunch job 107): "Casual (read from this conversation: …)", and the
+    /// conversation it is kept under. Diagnostics only, never put into the prompt; nil while the console is closed.
+    public var toneDiagnostic: String? = nil
+    /// The conversation's own tone note (`ThreadTone`), nil when there's no thread tone or a style is picked. Kept
+    /// apart from `appInstructions` so the lean prompt (`LeanPrompt`, crunch job 111) can send it alone.
+    public var threadToneNote: String? = nil
     public var preferredLanguages: [String]
     public var maxWords: Int
     public var allowNewlines: Bool

@@ -1,0 +1,22 @@
+{"id": "cc-01", "s1": {"tone": 4, "quality": 1}, "s2": {"tone": 1, "quality": 1}, "why": "s1 copies both sides of thread"}
+{"id": "cf-01", "s1": {"tone": 5, "quality": 1}, "s2": {"tone": 1, "quality": 1}, "why": "s1 copies thread incl. their question"}
+{"id": "cf-02", "s1": {"tone": 1, "quality": 1}, "s2": {"tone": 5, "quality": 1}, "why": "s2 copies thread, no answer"}
+{"id": "cf-03", "s1": {"tone": 4, "quality": 3}, "s2": {"tone": 5, "quality": 1}, "why": "s1 vague deferral; s2 copy"}
+{"id": "cf-04", "s1": {"tone": 4, "quality": 2}, "s2": {"tone": 5, "quality": 1}, "why": "s1 garbled acceptance; s2 copy"}
+{"id": "cf-06", "s1": {"tone": 1, "quality": 1}, "s2": {"tone": 5, "quality": 1}, "why": "s2 repeats own earlier message"}
+{"id": "mc-02", "s1": {"tone": 4, "quality": 1}, "s2": {"tone": 1, "quality": 1}, "why": "s1 copies sender's email"}
+{"id": "mc-04", "s1": {"tone": 4, "quality": 1}, "s2": {"tone": 1, "quality": 1}, "why": "s1 wrong side, echoes sender"}
+{"id": "mf-01", "s1": {"tone": 4, "quality": 2}, "s2": {"tone": 5, "quality": 1}, "why": "s1 third-person oddity; s2 copies wrong side"}
+{"id": "tm-02", "s1": {"tone": 4, "quality": 2}, "s2": {"tone": 5, "quality": 1}, "why": "s1 odd 'compliment', muddled; s2 copy"}
+{"id": "tm-04", "s1": {"tone": 4, "quality": 1}, "s2": {"tone": 5, "quality": 2}, "why": "s1 wrong side; s2 repeats intro but answers yes"}
+{"id": "tm-06", "s1": {"tone": 5, "quality": 1}, "s2": {"tone": 1, "quality": 1}, "why": "s1 copies earlier message"}
+{"id": "tf-01", "s1": {"tone": 1, "quality": 1}, "s2": {"tone": 5, "quality": 1}, "why": "s2 copies thread incl. aunt's question"}
+{"id": "sl-01", "s1": {"tone": 4, "quality": 1}, "s2": {"tone": 4, "quality": 1}, "why": "both copy thread, wrong side"}
+{"id": "sl-04", "s1": {"tone": 1, "quality": 1}, "s2": {"tone": 4, "quality": 1}, "why": "s2 echoes Chen's message"}
+{"id": "fd-01", "s1": {"tone": 1, "quality": 1}, "s2": {"tone": 5, "quality": 1}, "why": "s2 copies candidate's email"}
+{"id": "fd-04", "s1": {"tone": 4, "quality": 1}, "s2": {"tone": 4, "quality": 1}, "why": "both written as admissions office"}
+{"id": "fd-05", "s1": {"tone": 4, "quality": 1}, "s2": {"tone": 5, "quality": 1}, "why": "s1 reviewer's voice; s2 copy"}
+{"id": "fd-07", "s1": {"tone": 4, "quality": 1}, "s2": {"tone": 4, "quality": 3}, "why": "s1 Friday clashes; s2 accepts Monday, awkward"}
+{"id": "fd-08", "s1": {"tone": 4, "quality": 1}, "s2": {"tone": 4, "quality": 1}, "why": "both written as company"}
+{"id": "fd-11", "s1": {"tone": 4, "quality": 2}, "s2": {"tone": 3, "quality": 1}, "why": "s1 says it will move meeting; s2 meta narration"}
+{"id": "fd-12", "s1": {"tone": 1, "quality": 1}, "s2": {"tone": 5, "quality": 1}, "why": "s2 repeats own last message"}

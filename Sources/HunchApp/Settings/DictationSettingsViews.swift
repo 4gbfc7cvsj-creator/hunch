@@ -26,7 +26,7 @@ final class DictationPaneState {
     }
 }
 
-/// General → Dictation: dictation on or off, and (only while on) its cleanup.
+/// Settings → Dictation: dictation on or off, and (only while on) its cleanup.
 struct DictationGeneralRows: View {
     let model: SettingsModel
 
@@ -35,25 +35,25 @@ struct DictationGeneralRows: View {
             SettingLabel("Dictation", info: "Press the dictation shortcut (\(SettingsLinks.md("Shortcuts", "shortcuts.dictation"))) and speak; the text goes in where you\u{2019}re typing. "
                  + "Tap to start and again to stop, or hold while you speak. Esc cancels.")
         }
-        .searchAnchor("general.dictation")
+        .searchAnchor("dictation.enabled")
         if model.settings.dictation.enabled {
             Toggle(isOn: model.bind(\.dictation.cleanupEnabled)) {
                 SettingLabel("AI cleanup", info: "Removes filler and false starts, applies corrections like \u{201C}no wait\u{201D}, adds punctuation, "
                      + "and fits the text to the app: email, chat or an AI prompt.")
             }
-            .searchAnchor("general.cleanupOn")
+            .searchAnchor("dictation.cleanupOn")
             StopSlider(title: "Cleanup", detail: presetHelp, count: DictationPreset.allCases.count,
                        index: Binding(
                            get: { DictationPreset.allCases.firstIndex(of: model.settings.dictation.preset) ?? 1 },
                            set: { model.set(\.dictation.preset, to: DictationPreset.allCases[$0]) }),
                        value: presetName)
-            .searchAnchor("general.cleanupLevel")
+            .searchAnchor("dictation.cleanupLevel")
             .disabled(!model.settings.dictation.cleanupEnabled)
             Toggle(isOn: model.bind(\.dictation.boostAfterDictation)) {
                 SettingLabel("Offer Polish", info: "For a few seconds after the text goes in, the pill shows a blue ghost with sparkles. Click it, or press "
                      + "the \(SettingsLinks.md("Write for me shortcut", "shortcuts.writeForMe")), to polish the paragraphs you dictated into.")
             }
-            .searchAnchor("general.offerPolish")
+            .searchAnchor("dictation.offerPolish")
         }
     }
 
@@ -124,23 +124,30 @@ struct DictationContextSection: View {
             .searchAnchor("personalization.learnFromFixes")
             toggle("Learned words", "Your learned and added words, as spellings for Whisper and the cleanup.",
                    \.dictation.context.learnedWords)
+            .searchAnchor("personalization.dictationLearned")
             toggle("Window title names", "Names and terms from the email subject or document name.",
                    \.dictation.context.titleNames)
+            .searchAnchor("personalization.dictationTitleNames")
             toggle("Names on screen", "Names and terms from the text on screen. Needs \(SettingsLinks.md("Screen Awareness", "personalization.screenAwareness")) on.",
                    \.dictation.context.screenNames)
+            .searchAnchor("personalization.dictationScreenNames")
             toggle("Text before cursor", "So the cleanup fits the sentence it continues.",
                    \.dictation.context.textBefore)
+            .searchAnchor("personalization.dictationTextBefore")
             toggle("App & field type", "Chat, email, code\u{2026}, and the app's name.", \.dictation.context.appType)
+            .searchAnchor("personalization.dictationAppType")
             toggle("Languages", "Your languages, and Traditional characters when that's what you type.",
                    \.dictation.context.languages)
+            .searchAnchor("personalization.dictationLanguages")
             toggle("About me", "A trimmed About me (only with \u{201C}\(SettingsLinks.md("Personal info", "personalization.personalInfo"))\u{201D} on).",
                    \.dictation.context.aboutMe)
+            .searchAnchor("personalization.dictationAboutMe")
         } header: {
             SettingLabel("Dictation Cleanup Context",
                          info: "For testing: turn sources on or off to compare quality and speed.")
                 .searchAnchor("personalization.dictationContext")
         } footer: {
-            FooterText("Tips: Timings and the log are in "
+            FooterText("Tips: The dictation log is in "
                        + SettingsLinks.md("Privacy & Data \u{2192} Diagnostics", "privacy.debugLogging") + ".")
         }
     }
@@ -150,17 +157,6 @@ struct DictationContextSection: View {
         Toggle(isOn: model.bind(keyPath)) {
             SettingLabel(title, info: detail)
         }
-    }
-}
-
-/// Privacy & Data → Diagnostics: TESTING (remove later, see TODO.md): dictation timings. (The
-/// dictation log follows Debug logging and is in Saved logs.)
-struct DictationDiagnosticsRows: View {
-    let model: SettingsModel
-
-    var body: some View {
-        Toggle("Show timings after each dictation", isOn: model.bind(\.dictation.showTimings))
-        .searchAnchor("privacy.dictationTimings")
     }
 }
 

@@ -59,6 +59,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private let unloadItem = NSMenuItem(title: "Unload Model Now", action: nil, keyEquivalent: "")
     /// "Efficiency: battery 18%" (disabled); shown only while Dynamic Power Mode is in Efficiency.
     private let efficiencyItem = NSMenuItem(title: "", action: nil, keyEquivalent: "")
+    /// Which features send text to an online model, while any does.
+    private let onlineItem = NSMenuItem(title: "", action: nil, keyEquivalent: "")
     /// Battery, Low Power Mode, memory, GPU and heat for Dynamic Power Mode (runs only while it's on).
     private let loadMonitor = SystemLoadMonitor()
     /// Efficiency at once, back to Performance after a minute of calm.
@@ -103,6 +105,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var coordinator: SuggestionCoordinator!
     /// The write-for-me flow (shortcut → preview panel → replace).
     private var writeForMe: WriteForMeController?
+    private var directPrompts: DirectPromptController?
     private var replies: SuggestedRepliesController?
     private var dictation: DictationController?
     private let pasteDictationItem = NSMenuItem(title: "Paste Last Dictation", action: nil, keyEquivalent: "")
@@ -138,6 +141,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var settings: HunchSettings { store.current() }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        // Endpoints set up before Providers existed each get a provider.
+        // Then every model follows its provider (a file edited by hand or by another build).
+        let current = store.current()
+        if ProviderMigration.adoptEndpoints(current) != nil || ProviderSync.reconcile(current) != nil {
+            try? store.update { s in
+                if let adopted = ProviderMigration.adoptEndpoints(s) { s = adopted }
+                if let synced = ProviderSync.reconcile(s) { s = synced }
+            }
+        }
         let settings = store.current()
         flags.enabled = settings.enabled
         flags.debug = settings.debugLogging
@@ -169,6 +181,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         try? policies.runMigration(CategoryMigration.id) {
             CategoryMigration.migrate(&$0, mainAppearance: mainAppearance)
         }
+        // Built-in category texts saved before the tone/notes split, never edited, take the new presets (jobs 77, 108).
+        try? policies.runMigration(PresetTextRefresh.id) { PresetTextRefresh.migrate(&$0) }
         // Apps and sites with saved settings are always listed.
         places.adopt(policies.userPatches.keys.filter(\.isPlace))
         // JSONPolicyStore guards its patches with an internal lock, so reading them from the AX
@@ -203,9 +217,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             .appendingPathComponent("Hunch/my-avatars.json"))
         ChatAvatarsPaneState.shared.attach(myAvatars)
         // Learned footers (crunch job 28): only with the switch on (off by default).
-        let footers = PromptCacheSwitches.learnedFooters ? LearnedFooterStore(fileURL: FileManager.default
-            .urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("Hunch/learned-footers.json")) : nil
+        let footerDir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        let footers = PromptCacheSwitches.learnedFooters
+            ? LearnedFooterStore(fileURL: footerDir.appendingPathComponent("Hunch/learned-footers.json"),
+                                 countsURL: PromptCacheSwitches.footerCounts
+                                     ? footerDir.appendingPathComponent("Hunch/learned-footer-counts.json") : nil)
+            : nil
         if let footers { LearnedFootersPaneState.shared.attach(footers) }
         screen = ScreenContextController(
             provider: screenProvider,
@@ -294,6 +311,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             learnedWords: { [models] in models.spellChecker.learnedWords },
             inputMethodKind: { InputMethodState.shared.kind },
             notePlaceUsed: { [places] context in
+                guard KnownPlacesStore.listable(bundleID: context.app.bundleID,
+                                                ownBundleID: Bundle.main.bundleIdentifier) else { return }
                 places.noteUsed(.app(bundleID: context.app.bundleID), name: context.app.localizedName)
                 if let host = context.urlHost, let key = KnownPlacesStore.siteKey(host) { places.noteUsed(key) }
             },
@@ -306,6 +325,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             onBlocked: { [weak self] reason, _ in self?.noteBlocked(reason) },
             styleTag: { [styleTag] names, caret in styleTag.show(names, caret: caret) })
         coordinator.autocorrect = makeAutocorrectFollowUp(focus: focus, learning: learning)
+        places.setAddsAutomatically(settings.addAppsAutomatically)
+        coordinator.newAppChip.hooks = NewAppChipController.Hooks(
+            places: places,
+            settings: { store.current() },
+            ownPatch: { lockedStore.userPatches[$0] ?? AppPolicyPatch() },
+            setOwnPatch: { [places] key, patch in
+                try? lockedStore.setPatch(patch == AppPolicyPatch() ? nil : patch, for: key)
+                // Settings → Apps reloads its lists (and saved settings) on this.
+                NotificationCenter.default.post(name: KnownPlacesStore.didChange, object: places)
+            },
+            openSettings: { [weak self] key in
+                guard let self else { return }
+                let controller = self.settingsController()
+                _ = controller.selectPane("apps")
+                controller.selectPlace(key)
+                controller.show()
+            })
         coordinator.isMisspelled = { [models] w in models.spellChecker.isMisspelled(w, languages: Locale.preferredLanguages) }
         let keyboard = self.keyboard
         coordinator.keyTimingSnapshot = { keyboard.keyTimingSnapshot() }
@@ -325,6 +361,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             coordinator: coordinator, router: router, models: models, policies: resolver, inserter: inserter,
             learning: learning,
             pauseFocus: { focus.pause(.writePanelOpen) }, resumeFocus: { focus.resume(.writePanelOpen) },
+            ownInputsOpen: { focus.setOwnInputsOpen($0) },
             downloadModel: { [weak self] in
                 guard let self else { return }
                 startDownload(ModelController.writeCatalogFileName)
@@ -344,6 +381,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 }
             },
             readWider: { field, limits in await focus.read(field: field, limits: limits) })
+
+        if let writeForMe {
+            // Both panels open their own text boxes to typing help the same way; only one is ever open.
+            let prompts = DirectPromptController(coordinator: coordinator, models: models, writeForMe: writeForMe,
+                                                 ownInputsOpen: { focus.setOwnInputsOpen($0) })
+            directPrompts = prompts
+            coordinator.onDirectPrompt = { [weak prompts] ask in prompts?.start(ask) }
+            coordinator.ownPanelBusy = { [weak prompts, weak writeForMe] in
+                prompts?.isGeneratingLocally == true || writeForMe?.isDraftingLocally == true
+            }
+        }
 
         replies = SuggestedRepliesController(
             coordinator: coordinator, router: router, models: models, screen: screen, inserter: inserter,
@@ -401,7 +449,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         router.apply(settings: settings)
         router.onAvailabilityChange = { [weak self] in self?.refreshMenu() }
         models.hasLocalOverride = { [policyStore] in
-            policyStore?.userPatches.values.contains { $0.engineOverride == .local } ?? false
+            policyStore?.userPatches.values.contains { LocalOnly.isOn(layer: $0) } ?? false
         }
         models.start(settings: settings)
         applied = settings
@@ -525,6 +573,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             keyboard.bindingsDidChange()
         }
         resolver.setCompletionsEnabledByDefault(next.completionsEnabledByDefault)
+        places.setAddsAutomatically(next.addAppsAutomatically)
+        if !next.addAppsAutomatically { coordinator.newAppChip.hide() }
         resolver.setMidLineByDefault(next.midLineByDefault)
         resolver.setAutocorrectByDefault(next.autocorrectEnabled)
         resolver.setAutocorrectStrengthByDefault(next.autocorrectStrength)
@@ -1410,6 +1460,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         efficiencyItem.isEnabled = false
         efficiencyItem.isHidden = true
         menu.addItem(efficiencyItem)
+        onlineItem.isEnabled = false
+        onlineItem.isHidden = true
+        menu.addItem(onlineItem)
         unloadItem.target = self
         unloadItem.action = #selector(unloadModel)
         menu.addItem(.separator())
@@ -1480,6 +1533,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             ? powerGate.applied.reason : nil
         efficiencyItem.title = reason.map { "Efficiency: \($0)" } ?? ""
         efficiencyItem.isHidden = reason == nil
+        let online = OnlineUse.features(settings)
+        onlineItem.title = online.isEmpty ? "" : "Online: " + online.joined(separator: ", ")
+        onlineItem.isHidden = online.isEmpty
         statusItem?.button?.appearsDisabled = !isOn || !servicesStarted
     }
 

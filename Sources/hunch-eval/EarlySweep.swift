@@ -207,7 +207,9 @@ func earlySweepReport(dirs: [String]) throws -> String {
         // A moment probed in more than one run (same case and cut) counts once; its judges' scores pool.
         var alias: [Int: Int] = [:]
         for m in try JSONDecoder().decode([SweepMoment].self, from: md) {
-            let k = m.caseID + "\u{1}" + m.before
+            // Pooled only when the runs showed the same suggestion (code-review-3 P2-18): a run with another
+            // model or settings gets its own moment.
+            let k = m.caseID + "\u{1}" + m.before + "\u{1}" + (m.text ?? "")
             if let first = seen[k] { alias[m.id + offset] = first; continue }
             var m = m
             m.id += offset
@@ -221,7 +223,11 @@ func earlySweepReport(dirs: [String]) throws -> String {
             return e
         }
         let settings = try loadSettings(dir + "/settings.json")
-        base = Double(settings.suggestionConfidence.wordStartMinFirstLogProb ?? -1.5)
+        let runBase = Double(settings.suggestionConfidence.wordStartMinFirstLogProb ?? -1.5)
+        if runIndex > 0, runBase != base {
+            throw EvalError("\(dir) has another word-start bar (\(runBase) vs \(base)): report those runs apart")
+        }
+        base = runBase
         // Per moment: the judges' mean words taken, committed words, and share taking nothing.
         var read = 0
         for judge in 1...20 {

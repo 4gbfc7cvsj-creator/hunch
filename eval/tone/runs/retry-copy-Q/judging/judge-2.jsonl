@@ -1,0 +1,22 @@
+{"id": "cc-01", "s1": {"tone": 3, "quality": 1}, "s2": {"tone": 1, "quality": 1}, "why": "s1 pastes the thread back, including their message"}
+{"id": "cf-01", "s1": {"tone": 4, "quality": 1}, "s2": {"tone": 1, "quality": 1}, "why": "s1 repeats own message plus their question"}
+{"id": "cf-02", "s1": {"tone": 1, "quality": 1}, "s2": {"tone": 4, "quality": 1}, "why": "s2 echoes the thread and does not answer how late"}
+{"id": "cf-03", "s1": {"tone": 5, "quality": 2}, "s2": {"tone": 4, "quality": 1}, "why": "s1 defers without giving details; s2 copies the thread"}
+{"id": "cf-04", "s1": {"tone": 4, "quality": 3}, "s2": {"tone": 4, "quality": 1}, "why": "s1 accepts Wed 3 PM but phrasing is awkward; s2 copies the thread"}
+{"id": "cf-06", "s1": {"tone": 1, "quality": 1}, "s2": {"tone": 4, "quality": 1}, "why": "s2 repeats own earlier message"}
+{"id": "mc-02", "s1": {"tone": 4, "quality": 1}, "s2": {"tone": 1, "quality": 1}, "why": "s1 copies the friend's email"}
+{"id": "mc-04", "s1": {"tone": 4, "quality": 1}, "s2": {"tone": 1, "quality": 1}, "why": "s1 is the wrong side (Alex owes coffees)"}
+{"id": "mf-01", "s1": {"tone": 3, "quality": 2}, "s2": {"tone": 4, "quality": 1}, "why": "s1 refers to Laura in third person; s2 copies her email"}
+{"id": "tm-02", "s1": {"tone": 4, "quality": 2}, "s2": {"tone": 4, "quality": 1}, "why": "s1 misreads a compliment but offers a plan; s2 resends the invoice email"}
+{"id": "tm-04", "s1": {"tone": 4, "quality": 1}, "s2": {"tone": 4, "quality": 2}, "why": "s1 wrong side; s2 answers yes but repeats the intro"}
+{"id": "tm-06", "s1": {"tone": 4, "quality": 1}, "s2": {"tone": 1, "quality": 1}, "why": "s1 repeats own earlier message"}
+{"id": "tf-01", "s1": {"tone": 1, "quality": 1}, "s2": {"tone": 5, "quality": 1}, "why": "s2 echoes own message plus aunt's question"}
+{"id": "sl-01", "s1": {"tone": 4, "quality": 1}, "s2": {"tone": 4, "quality": 1}, "why": "both echo the thread; s2 asks Jordan's question"}
+{"id": "sl-04", "s1": {"tone": 1, "quality": 1}, "s2": {"tone": 4, "quality": 1}, "why": "s2 is the wrong side, echoing Chen"}
+{"id": "fd-01", "s1": {"tone": 1, "quality": 1}, "s2": {"tone": 4, "quality": 1}, "why": "s2 copies Priya's email"}
+{"id": "fd-04", "s1": {"tone": 4, "quality": 1}, "s2": {"tone": 4, "quality": 1}, "why": "both write as admissions, the wrong side"}
+{"id": "fd-05", "s1": {"tone": 4, "quality": 1}, "s2": {"tone": 4, "quality": 1}, "why": "s1 writes as the reviewer; s2 repeats own request"}
+{"id": "fd-07", "s1": {"tone": 3, "quality": 1}, "s2": {"tone": 4, "quality": 3}, "why": "s1 re-confirms Friday, which clashes with the thread; s2 accepts Monday, but tersely"}
+{"id": "fd-08", "s1": {"tone": 4, "quality": 1}, "s2": {"tone": 4, "quality": 1}, "why": "both write as the company"}
+{"id": "fd-11", "s1": {"tone": 4, "quality": 1}, "s2": {"tone": 3, "quality": 1}, "why": "s1 takes the professor's role; s2 is meta narration"}
+{"id": "fd-12", "s1": {"tone": 1, "quality": 1}, "s2": {"tone": 4, "quality": 1}, "why": "s2 repeats own message"}

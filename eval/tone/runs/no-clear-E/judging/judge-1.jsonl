@@ -1,0 +1,11 @@
+{"id": "nc-01", "s1": {"tone": 5, "quality": 5}, "s2": {"tone": 4, "quality": 4}, "why": "warm reply to aunt; lowercase 'aunt' slightly odd"}
+{"id": "nc-02", "s1": {"tone": 4, "quality": 5}, "s2": {"tone": 5, "quality": 5}, "why": "casual friend; 'em fits loose tone"}
+{"id": "nc-04", "s1": {"tone": 4, "quality": 5}, "s2": {"tone": 5, "quality": 5}, "why": "both natural; all-lowercase a bit looser than dad's email"}
+{"id": "nc-05", "s1": {"tone": 5, "quality": 5}, "s2": {"tone": 4, "quality": 4}, "why": "casual check fits; s2 fine but plainer"}
+{"id": "nc-06", "s1": {"tone": 4, "quality": 4}, "s2": {"tone": 4, "quality": 4}, "why": "plausible, slightly neutral"}
+{"id": "nc-07", "s1": {"tone": 5, "quality": 5}, "s2": {"tone": 4, "quality": 4}, "why": "s1 natural chat reply; s2 fine, slightly stiffer"}
+{"id": "nc-09", "s1": {"tone": 5, "quality": 5}, "s2": {"tone": 5, "quality": 5}, "why": "both enthusiastic and on-topic"}
+{"id": "nf-01", "s1": {"tone": 5, "quality": 5}, "s2": {"tone": 5, "quality": 5}, "why": "professional, natural"}
+{"id": "nf-02", "s1": {"tone": 4, "quality": 2}, "s2": {"tone": 4, "quality": 2}, "why": "formal but redundant 'invoice for Invoice 2291'"}
+{"id": "nf-04", "s1": {"tone": 5, "quality": 4}, "s2": {"tone": 5, "quality": 5}, "why": "formal fits; s2 more natural"}
+{"id": "nf-09", "s1": {"tone": 5, "quality": 5}, "s2": {"tone": 3, "quality": 2}, "why": "s1 natural; s2 vague, reads like note to self"}

@@ -124,3 +124,25 @@ private func keepsHumanText(_ c: Case) {
     // The writer typed it themselves (e.g. fiction); the completion adds nothing AI-ish.
     #expect(!classifier.isAIVoice(before: "In the story, I am a bot", completion: " living in Paris"))
 }
+
+// Crunch job 87: Qwen3 1.7B echoed the chat instruction in polite Simplified Chinese.
+@Test func politeChineseTaskTalkIsMeta() {
+    #expect(classifier.verdict(before: "我", completion: "将继续您的文本，保持一致的语气和风格。") == .metaTalk)
+    #expect(classifier.verdict(before: "好的，", completion: "我會幫您續寫下去") == .metaTalk)
+    // An ordinary formal reply that follows instructions is not task talk.
+    #expect(classifier.verdict(before: "收到，", completion: "我會按照您的指示辦理。") == nil)
+}
+
+// Crunch job 109: Qwen3 1.7B announced it would write as the writer ("Sure, " + "I'll continue as Alex").
+@Test func continueAsNameIsMeta() {
+    #expect(classifier.verdict(before: "Sure, ", completion: "I'll continue as Alex") == .metaTalk)
+    #expect(classifier.verdict(before: "Got it, ", completion: "I\u{2019}ll continue as Alex.") == .metaTalk)
+    #expect(classifier.verdict(before: "Sounds good, I", completion: "'ll continue as Alex, and") == .metaTalk)
+    #expect(classifier.verdict(before: "Okay, ", completion: "I will continue writing as Jordan") == .metaTalk)
+    // Ordinary uses stay.
+    #expect(classifier.verdict(before: "No change, ", completion: "I'll continue as planned") == nil)
+    #expect(classifier.verdict(before: "For now ", completion: "I will continue as usual and check in Monday") == nil)
+    #expect(classifier.verdict(before: "She will ", completion: "continue as Head of Sales") == nil)
+    // code-review-3 P2-7: a role name followed by more of the sentence is the writer's own plan.
+    #expect(classifier.verdict(before: "Thanks all. ", completion: "I will continue as Treasurer until June") == nil)
+}

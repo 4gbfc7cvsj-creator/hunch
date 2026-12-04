@@ -31,8 +31,8 @@ struct SuggestionStylesSection: View {
             HStack(spacing: 6) {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 6) {
-                        chipLabel("App\u{2019}s own", selected: false, on: true, fixed: true)
-                            .help("The app\u{2019}s own instructions. The keys pass through here between the last style and the first.")
+                        chipLabel("Auto", selected: false, on: true, fixed: true)
+                            .help("The automatic tone: the conversation\u{2019}s, else the app\u{2019}s or category\u{2019}s. The keys pass through here between the last style and the first.")
                         ForEach(styles) { style in chip(style) }
                     }
                     .padding(.vertical, 2)
@@ -53,7 +53,7 @@ struct SuggestionStylesSection: View {
                 editor(style)
             }
         } header: {
-            SettingLabel("Suggestion styles", info: "With a suggestion showing, \(chordDescription(model.settings.bindings.styleNext)) redoes it in the style to the right and \(chordDescription(model.settings.bindings.stylePrevious)) in the one to the left; past either end you\u{2019}re back to the app\u{2019}s own instructions. A tag under the caret names the style, with the ones before and after it on either side. A style replaces the app\u{2019}s instructions and How I write, and lasts for the rest of the text box.")
+            SettingLabel("Suggestion styles", info: "With a suggestion showing, \(chordDescription(model.settings.bindings.styleNext)) redoes it in the style to the right and \(chordDescription(model.settings.bindings.stylePrevious)) in the one to the left; past either end you\u{2019}re back to the automatic tone. A tag under the caret names the style, with the ones before and after it on either side. A style changes only the tone; About me, writing habits and the app\u{2019}s notes still apply. It lasts for the rest of the text box, or, with Window title on, for that conversation.")
             .searchAnchor("personalization.styles")
         } footer: {
             FooterText("Tips: Click a style to edit it; drag to change the order. Set the keys in "

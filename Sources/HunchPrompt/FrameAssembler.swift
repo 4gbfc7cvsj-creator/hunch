@@ -252,7 +252,7 @@ private func compactName(_ text: String) -> String {
 /// A field label that repeats the app name or window title is dropped; it is capped like a title. Nil when nothing usable is given. Values are trimmed and
 /// whitespace-collapsed; a title is capped at `placeTitleLimit` characters at a word boundary and skipped
 /// when it only repeats the app name; a domain that repeats the app name is dropped.
-func placeDescription(appName: String?, domain: String?, windowTitle: String?, field: String? = nil) -> String? {
+public func placeDescription(appName: String?, domain: String?, windowTitle: String?, field: String? = nil) -> String? {
     func tidy(_ text: String?) -> String? {
         guard let text else { return nil }
         let collapsed = text.split(whereSeparator: \.isWhitespace).joined(separator: " ")

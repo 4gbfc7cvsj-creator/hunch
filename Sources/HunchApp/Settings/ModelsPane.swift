@@ -240,6 +240,8 @@ struct ModelsPane: View {
             ForEach(Self.shownUses, id: \.self) { use in
                 categorySection(use, isLast: use == Self.shownUses.last)
             }
+            ProvidersSection(settings: settings)
+            DirectPromptsSection(settings: settings)
             Section("Models folder") {
                 LabeledContent {
                     Text(model.folderPath ?? "None").textSelection(.enabled).lineLimit(2).truncationMode(.middle)
@@ -320,6 +322,7 @@ struct ModelsPane: View {
                                      set: { model.useWritingModel = $0; model.setUseWritingModel($0) })) {
                     SettingLabel("Separate writing model", info: "Off: Write for me uses the Language Model, already loaded for suggestions.")
                 }
+                .searchAnchor("model.separateWriting")
                 if off && model.languageModelIsBase {
                     Label("Your Language Model is a base model. Base models aren't trained to follow instructions, "
                           + "so drafts will be rougher and may ignore what you asked. Turn this on and pick an "
@@ -415,7 +418,10 @@ private struct EndpointRow: View {
                 HStack {
                     Image(systemName: endpoint.isSelected ? "checkmark.circle.fill" : "circle")
                     VStack(alignment: .leading) {
-                        Text("Endpoint")
+                        HStack(spacing: 6) {
+                            Text("Endpoint")
+                            if endpoint.isOnlineInUse { OnlineBadge() }
+                        }
                         Text(endpoint.summary).font(.caption).foregroundStyle(.secondary)
                     }
                     Spacer()
@@ -428,6 +434,27 @@ private struct EndpointRow: View {
         .sheet(isPresented: $endpoint.editing, onDismiss: { endpoint.close() }) {
             EndpointSheet(model: endpoint)
         }
+        // Picking a saved online endpoint here (the sheet asks for its own saves).
+        .confirmationDialog("Use an online model?",
+                            isPresented: Binding(get: { endpoint.confirmingOnline && !endpoint.editing },
+                                                 set: { if !$0 { endpoint.cancelOnline() } })) {
+            Button("Use Online Model") { endpoint.confirmOnline() }
+            Button("Cancel", role: .cancel) { endpoint.cancelOnline() }
+        } message: {
+            Text(endpoint.onlineWarning)
+        }
+    }
+}
+
+/// Marks a feature or direct prompt whose text goes to a model off this Mac.
+struct OnlineBadge: View {
+    var body: some View {
+        Text("Online")
+            .font(.caption2.weight(.medium))
+            .foregroundStyle(.orange)
+            .padding(.horizontal, 6).padding(.vertical, 1)
+            .background(Capsule().fill(Color.orange.opacity(0.15)))
+            .help("Text for this goes to an online service.")
     }
 }
 

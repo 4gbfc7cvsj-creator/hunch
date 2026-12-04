@@ -112,6 +112,9 @@ final class AutocorrectFollowUp {
     /// A change to the field begins (keys held, reads skipped): the coordinator hides a visible
     /// ghost but keeps its accept keys, so a Tab pressed meanwhile isn't handed to the app.
     var onEditStarted: (() -> Void)?
+    /// A fix moment for the new-app chip: +1 when Hunch changed the text (a word fix, a catch-up fix,
+    /// a Tab fix, a whole reread), −1 when one is undone or put back.
+    var onFixMoment: ((_ delta: Int, _ field: FieldID) -> Void)?
     /// A fix is being applied: the coordinator ignores reads meanwhile (the caret is moved around).
     private(set) var busy = false
     /// How sure fix-as-you-type is of a fix of a typed word to a replacement (the field's finder,
@@ -306,6 +309,7 @@ final class AutocorrectFollowUp {
                             to: plan.replacement + plan.tail, missedDone: true, historyDone: true)
                 // The skip counted only on leaving was never counted: this occurrence is a fix taken.
                 learning?.noteCorrectionAccepted(entry.word)
+                onFixMoment?(1, field)
             } else if let word = missed.abandon(id: entry.id) {
                 countSkips([word])
             }
@@ -322,6 +326,7 @@ final class AutocorrectFollowUp {
         history.record(field: field, beforeFix: before, original: original, replacement: replacement, tail: "",
                        automatic: false)
         publishRevertWaiting()
+        onFixMoment?(1, field)
     }
 
     /// The revert shortcut was consumed (the keyboard monitor is holding keys since): put back what
@@ -496,6 +501,7 @@ final class AutocorrectFollowUp {
                 editApplied(field: field, after: plan.fixedBefore(fresh.before), from: plan.span,
                             to: plan.replacement + plan.tail)
                 reverted(fix, field: field, after: plan.fixedBefore(fresh.before))
+                onFixMoment?(-1, field)
             } else {
                 // Still a fix of what was typed: kept, so it can be changed again.
                 history.replace(id: fix.id, with: target)
@@ -747,6 +753,7 @@ final class AutocorrectFollowUp {
                 rejections.undone(field: field, word: plan.word)
             }
             lastPass = nil  // a reread undone this way is gone
+            onFixMoment?(-1, field)
         }
     }
 
@@ -913,6 +920,7 @@ final class AutocorrectFollowUp {
         history.record(field: field, beforeFix: fresh.before, original: fix.word, replacement: fix.replacement,
                        tail: edit.tail, automatic: true, confidence: fixConfidence?(fix.word, fix.replacement))
         editApplied(field: field, after: edit.after, from: edit.original, to: edit.fixed, historyDone: true)
+        onFixMoment?(1, field)
         undo.applied(field: field, beforeFix: fresh.before, original: fix.word, fix: fix.replacement, trailing: edit.tail)
         rejections.fixApplied(field: field, beforeFix: fresh.before, word: fix.word, fix: fix.replacement,
                               trailing: edit.tail)
@@ -1021,13 +1029,38 @@ final class AutocorrectFollowUp {
         rewriting = true
         Task { @MainActor in
             defer { rewriting = false }
-            guard let revised = await generate(sent.target) else {
+            guard var revised = await generate(sent.target) else {
                 Self.log("rewrite: no answer")
                 return
             }
-            let result = FieldRewrite.edits(target: sent.target, revised: revised, options: options)
+            var result = FieldRewrite.edits(target: sent.target, revised: revised, options: options)
             let spelling = Self.spelling
             let isKnown = options.isKnownWord ?? { !spelling.isMisspelled($0, languages: ["en"]) }
+            // Rescan (`docs/features/strong-rescan.md`): while the held text (the changes so far, in
+            // memory) still has a non-word, the same request runs on it, up to 3 scans in all; each answer
+            // is guarded against what was typed, and only the last one taken goes in.
+            var held = RewriteRescan.heldText(result.edits, on: sent.target)
+            var scans = 1
+            let laterStart = ContinuousClock.now
+            var lastScan: Duration = .zero
+            while scans < RewriteRescan.maxScans,
+                  RewriteRescan.wantsScan(after: result, held: held, target: sent.target, isKnownWord: isKnown) {
+                // Within the time cap: a scan starts only if one more like the last still fits.
+                guard ContinuousClock.now - laterStart + lastScan <= RewriteRescan.laterScansCap else { break }
+                let scanStart = ContinuousClock.now
+                guard let answer = await generate(RewriteRescan.heldTarget(held, from: sent.target)) else { break }
+                lastScan = ContinuousClock.now - scanStart
+                scans += 1
+                guard case .taken(let combined, let next, let changed) = RewriteRescan.combine(
+                    revised: answer, target: sent.target, previousHeld: held, options: options) else { break }
+                result = combined
+                revised = answer
+                held = next
+                if !changed { break }
+            }
+            if scans > 1 {
+                SuggestionCoordinator.perf("strong pass: \(scans) scans (+\(SuggestionCoordinator.ms(since: laterStart)) ms)")
+            }
             let collected = DisputeSink()
             var edits = RewriteOwnFixes.mapBack(result, revised: revised, on: sent, options: options,
                                                 isKnownWord: isKnown, isCommonWord: { CommonEnglish.contains($0) },
@@ -1169,6 +1202,7 @@ final class AutocorrectFollowUp {
             state = next
         }
         editApplied(field: field, after: after, from: old, to: new, historyDone: true)
+        onFixMoment?(1, field)
         lastPass = PassRecord(field: field, ids: ids, head: head, old: old, new: new)
         rewriteChecked = (field, after)
         undo.reset()
@@ -1237,6 +1271,7 @@ final class AutocorrectFollowUp {
                 history.remove(id: id)
             }
             editApplied(field: pass.field, after: restored, from: pass.new + tail, to: pass.old + tail, historyDone: true)
+            onFixMoment?(-1, pass.field)
             lastPass = nil
             rewriteChecked = (pass.field, restored)
             Self.log("revert pass: \(pass.ids.count) changes put back")

@@ -270,10 +270,20 @@ public final class ContextReader: ContextReading {
         }
 
         let localCaret = localCaretOverride ?? (caret - windowStart)
-        let slice = TextWindow.slice(text, caretUTF16: localCaret, selectionUTF16: selLengthOverride ?? selLength,
+        var slice = TextWindow.slice(text, caretUTF16: localCaret, selectionUTF16: selLengthOverride ?? selLength,
                                      limits: limits,
                                      endsAtDocumentEnd: endsAtDocumentEnd,
                                      startsAtDocumentStart: windowStart == 0)
+        // Gmail's Smart Compose suggestion and its "tab" chip aren't the user's text: the caret
+        // ends its line where the gray words start.
+        var hostSuggestion = false
+        if slice.selectionLength == 0,
+           let leaked = GmailSmartCompose.leakedLength(after: slice.after,
+                                                       host: hostCache?.field == field ? hostCache?.host : nil) {
+            slice.after = String(slice.after.dropFirst(leaked))
+            slice.caretAtLineEnd = true
+            hostSuggestion = true
+        }
         let prevIsBreak = TextWindow.previousCharacterIsNewlineOrStart(text, caretUTF16: localCaret)
             && !(windowStart > 0 && localCaret == 0)
 
@@ -323,6 +333,7 @@ public final class ContextReader: ContextReading {
             selectedText: slice.selected)
         context.beforeIsCut = slice.beforeIsCut
         context.afterIsCut = slice.afterIsCut
+        context.hostSuggestionShowing = hostSuggestion
         return context
     }
 
@@ -491,6 +502,12 @@ public final class ContextReader: ContextReading {
         let font = fontHint(element, field: field, caret: snapshot.caretUTF16)
 
         func result(_ axRect: CGRect, _ quality: GeometryQuality) -> CaretGeometry {
+            // A caret on no display can't carry a ghost, however exact the host says it is. The
+            // font stays: a host that hides its input box still reports the text's real font.
+            guard CaretMath.isOnAnyDisplay(axRect, displays: Self.displayBounds()) else {
+                GeometryDebugLog.shared.step("offscreen", axRect, false)
+                return CaretGeometry(caretRect: .zero, fieldFrame: flippedFrame, font: font, quality: .none)
+            }
             if quality == .exact { noteExactCaret(axRect, snapshot: snapshot, font: font) }
             // x is the same in AX and AppKit space; only y flips.
             var startX = lineStart && quality == .exact
@@ -571,6 +588,15 @@ public final class ContextReader: ContextReading {
             return log.done(result(CaretMath.estimatedCaret(fieldFrame: frame), .estimated))
         }
         return log.done(none)
+    }
+
+    /// Bounds of every active display, global CG coordinates (top-left origin, like AX).
+    static func displayBounds() -> [CGRect] {
+        var count: UInt32 = 0
+        guard CGGetActiveDisplayList(0, nil, &count) == .success, count > 0 else { return [] }
+        var ids = [CGDirectDisplayID](repeating: 0, count: Int(count))
+        guard CGGetActiveDisplayList(count, &ids, &count) == .success else { return [] }
+        return ids.prefix(Int(count)).map { CGDisplayBounds($0) }
     }
 
     /// x of the caret line's first character, from `AXBoundsForRange` on that one character (AX
@@ -663,7 +689,9 @@ public final class ContextReader: ContextReading {
                         host = URLHostExtractor.host(from: unsafeDowncast(v, to: CFString.self) as String)
                     }
                 }
-                break
+                // A frame with no address of its own (Google Docs types into an about:blank
+                // iframe in Chrome): the page around it says where the field is.
+                if host != nil { break }
             }
             if role == AXName.window || role == AXName.application || client.sawTimeout { break }
             current = client.element(node, AXName.parent)

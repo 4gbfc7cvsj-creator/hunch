@@ -3,7 +3,11 @@ import Testing
 @testable import HunchCore
 
 @Suite struct SuggestionStyleRingTests {
-    let styles = SuggestionStyle.builtIns
+    // The two built-ins plus two styles of the user's own, so the ring has room to walk.
+    let styles = SuggestionStyle.builtIns + [
+        SuggestionStyle(id: "concise", name: "Concise", instructions: "Be brief.", length: .medium),
+        SuggestionStyle(id: "detailed", name: "Detailed", instructions: "Be thorough.", length: .ultra),
+    ]
 
     @Test func nextWalksForwardAndWrapsThroughTheAppsOwn() {
         var current: String? = nil
@@ -35,9 +39,10 @@ import Testing
     }
 
     @Test func builtInLengths() {
-        #expect(SuggestionStyle.builtIn(id: "concise")?.length == .medium)
-        #expect(SuggestionStyle.builtIn(id: "detailed")?.length == .ultra)
+        // Only the two tones ship (job 77): length is dynamic length's job, not a style's.
+        #expect(SuggestionStyle.builtIns.map(\.id) == ["casual", "formal"])
         #expect(SuggestionStyle.builtIn(id: "formal")?.length == nil)
+        #expect(SuggestionStyle.builtIn(id: "concise") == nil)
     }
 
     @Test func editedBuiltInIsNoticed() {

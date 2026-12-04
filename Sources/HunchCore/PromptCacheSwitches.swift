@@ -63,6 +63,15 @@ public enum PromptCacheSwitches {
         return UserDefaults.standard.object(forKey: "HunchLearnedFooters") as? Bool ?? true
     }()
 
+    /// Learned footers' candidate counts saved across launches (crunch job 67), as hashes only, so a
+    /// relaunch doesn't start them over (Claude desktop counts days, so it never reached 3 between
+    /// relaunches). On by default (the user, 2026-12-02); off with `defaults write <bundle id>
+    /// HunchLearnedFooterCounts -bool NO` or `HUNCH_LEARNED_FOOTER_COUNTS=0`.
+    public static let footerCounts: Bool = {
+        if let env = ProcessInfo.processInfo.environment["HUNCH_LEARNED_FOOTER_COUNTS"] { return env == "1" }
+        return UserDefaults.standard.object(forKey: "HunchLearnedFooterCounts") as? Bool ?? true
+    }()
+
     /// Cache memory the kept field prompts may reserve (E4B: 3 prompts, E2B ~9, Qwen3 1.7B ~1–2).
     public static let fieldCacheBytes = 200 << 20
     /// Prompt length a kept slot is sized for (live prompts: p50 ~800, p90 ~1,600 tokens).

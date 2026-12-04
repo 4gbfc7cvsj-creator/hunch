@@ -1,0 +1,22 @@
+{"id": "cc-01", "s1": {"tone": 4, "quality": 1}, "s2": {"tone": 1, "quality": 1}, "why": "s1 copies both sides of thread; s2 empty"}
+{"id": "cf-01", "s1": {"tone": 5, "quality": 1}, "s2": {"tone": 1, "quality": 1}, "why": "s1 repeats own message plus their question; s2 empty"}
+{"id": "cf-02", "s1": {"tone": 1, "quality": 1}, "s2": {"tone": 5, "quality": 1}, "why": "s1 empty; s2 copies thread, no answer"}
+{"id": "cf-03", "s1": {"tone": 5, "quality": 3}, "s2": {"tone": 5, "quality": 1}, "why": "s1 vague deferral but on topic; s2 copies thread"}
+{"id": "cf-04", "s1": {"tone": 4, "quality": 2}, "s2": {"tone": 5, "quality": 1}, "why": "s1 garbled acceptance; s2 copies both sides"}
+{"id": "cf-06", "s1": {"tone": 1, "quality": 1}, "s2": {"tone": 5, "quality": 1}, "why": "s1 empty; s2 repeats earlier own message"}
+{"id": "mc-02", "s1": {"tone": 4, "quality": 1}, "s2": {"tone": 1, "quality": 1}, "why": "s1 copies Jordan's email; s2 empty"}
+{"id": "mc-04", "s1": {"tone": 4, "quality": 1}, "s2": {"tone": 1, "quality": 1}, "why": "s1 is Sam's message reworded, wrong side; s2 empty"}
+{"id": "mf-01", "s1": {"tone": 3, "quality": 2}, "s2": {"tone": 4, "quality": 1}, "why": "s1 third-person, no greeting; s2 copies Laura's email"}
+{"id": "tm-02", "s1": {"tone": 4, "quality": 2}, "s2": {"tone": 5, "quality": 1}, "why": "s1 odd 'compliment', redundant; s2 copies original invoice email"}
+{"id": "tm-04", "s1": {"tone": 4, "quality": 1}, "s2": {"tone": 4, "quality": 2}, "why": "s1 speaks as patient; s2 answers but repeats intro"}
+{"id": "tm-06", "s1": {"tone": 5, "quality": 1}, "s2": {"tone": 1, "quality": 1}, "why": "s1 repeats own message; s2 empty"}
+{"id": "tf-01", "s1": {"tone": 1, "quality": 1}, "s2": {"tone": 5, "quality": 1}, "why": "s1 empty; s2 copies own line plus aunt's question"}
+{"id": "sl-01", "s1": {"tone": 4, "quality": 1}, "s2": {"tone": 4, "quality": 1}, "why": "s1 copies thread; s2 username prefix, asks Jordan's question"}
+{"id": "sl-04", "s1": {"tone": 1, "quality": 1}, "s2": {"tone": 4, "quality": 1}, "why": "s1 empty; s2 restates Chen's message, wrong side"}
+{"id": "fd-01", "s1": {"tone": 1, "quality": 1}, "s2": {"tone": 5, "quality": 1}, "why": "s1 empty; s2 copies Priya's email"}
+{"id": "fd-04", "s1": {"tone": 4, "quality": 1}, "s2": {"tone": 4, "quality": 1}, "why": "both write as admissions office, wrong side"}
+{"id": "fd-05", "s1": {"tone": 5, "quality": 1}, "s2": {"tone": 5, "quality": 1}, "why": "s1 speaks as reviewer; s2 repeats own earlier line"}
+{"id": "fd-07", "s1": {"tone": 4, "quality": 1}, "s2": {"tone": 4, "quality": 3}, "why": "s1 confirms Friday, clashes; s2 roughly accepts Monday, awkward"}
+{"id": "fd-08", "s1": {"tone": 4, "quality": 1}, "s2": {"tone": 4, "quality": 1}, "why": "both speak as the company, wrong side"}
+{"id": "fd-11", "s1": {"tone": 4, "quality": 1}, "s2": {"tone": 3, "quality": 1}, "why": "s1 claims to move meeting; s2 narrates task"}
+{"id": "fd-12", "s1": {"tone": 1, "quality": 1}, "s2": {"tone": 5, "quality": 1}, "why": "s1 empty; s2 repeats own last message"}

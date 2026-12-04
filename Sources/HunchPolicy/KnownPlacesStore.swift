@@ -12,6 +12,10 @@ public struct KnownPlace: Codable, Sendable, Equatable {
     public var manual: Bool
     /// Listed automatically before apps Hunch adds by itself started off: keeps the general settings.
     public var legacy: Bool?
+    /// Listed by Hunch while "Add apps automatically" was on: follows the general settings.
+    public var onboarded: Bool?
+    /// The new-app chip not answered yet (`NewAppChip`); nil: none, or answered.
+    public var chip: NewAppChip.Progress?
 
     public init(key: PolicyKey, name: String? = nil, addedAt: Date, manual: Bool) {
         self.key = key
@@ -36,6 +40,9 @@ public final class KnownPlacesStore: Sendable {
         /// Removed before apps Hunch adds by itself started off: they keep the general settings.
         var legacyRemoved: Set<PolicyKey> = []
         var migrations: Set<String> = []
+        /// "Add apps automatically" (Settings → General). Off until the app says otherwise, so tests and
+        /// tools see the start-off rule.
+        var addsAutomatically = false
     }
     private struct FileFormat: Codable {
         var schemaVersion: Int
@@ -87,11 +94,15 @@ public final class KnownPlacesStore: Sendable {
         if migrated { save() }
     }
 
-    /// How a place got into the list (`UncategorizedApps` starts automatic ones off).
+    /// How a place got into the list (`UncategorizedApps` starts automatic ones off). Places listed
+    /// with "Add apps automatically" on, and places not listed yet while it is on, count as `.manual`:
+    /// they follow the general settings.
     public func origin(of key: PolicyKey) -> PlaceOrigin {
         state.withLock { s in
-            if let p = s.places[key] { return p.manual || p.legacy == true ? .manual : .automatic }
-            guard s.removed.contains(key) else { return .unlisted }
+            if let p = s.places[key] {
+                return p.manual || p.legacy == true || p.onboarded == true ? .manual : .automatic
+            }
+            guard s.removed.contains(key) else { return s.addsAutomatically ? .manual : .unlisted }
             return s.legacyRemoved.contains(key) ? .manual : .removed
         }
     }
@@ -118,11 +129,63 @@ public final class KnownPlacesStore: Sendable {
         return .domain(pattern: wildcard ? "*." + host : host)
     }
 
+    /// "Add apps automatically" (Settings → General): new places follow the general settings and get
+    /// the new-app chip. Places already listed keep what they have.
+    public func setAddsAutomatically(_ on: Bool) {
+        state.withLock { $0.addsAutomatically = on }
+    }
+
     /// Automatic add: the user typed here. Ignored when already listed or removed by the user.
+    /// Whether a field's app may be listed in Settings → Apps: never Hunch itself (its own prompt boxes pass the
+    /// focus gate since `OwnTextInputs`, code-review-3 P2-13).
+    public static func listable(bundleID: String, ownBundleID: String?) -> Bool {
+        bundleID != ownBundleID
+    }
+
     public func noteUsed(_ key: PolicyKey, name: String? = nil) {
         let changed = state.withLock { s -> Bool in
             guard s.places[key] == nil, !s.removed.contains(key) else { return false }
-            s.places[key] = KnownPlace(key: key, name: name, addedAt: now(), manual: false)
+            var place = KnownPlace(key: key, name: name, addedAt: now(), manual: false)
+            if s.addsAutomatically {
+                place.onboarded = true
+                if NewAppChip.offered(for: key) { place.chip = NewAppChip.Progress() }
+            }
+            s.places[key] = place
+            return true
+        }
+        if changed { saveAndNotify() }
+    }
+
+    // MARK: New-app chip
+
+    /// The place's chip progress while it is not answered yet; nil: no chip there.
+    public func chipProgress(_ key: PolicyKey) -> NewAppChip.Progress? {
+        state.withLock { $0.places[key]?.chip }
+    }
+
+    /// Updates a pending chip's progress; a quiet yes answers it. True when this answered it.
+    @discardableResult
+    public func updateChip(_ key: PolicyKey, _ change: (NewAppChip.Progress) -> NewAppChip.Progress) -> Bool {
+        let result = state.withLock { s -> (changed: Bool, answered: Bool) in
+            guard let p = s.places[key]?.chip else { return (false, false) }
+            let next = change(p)
+            guard next != p else { return (false, false) }
+            if next.isQuietYes {
+                s.places[key]?.chip = nil
+                return (true, true)
+            }
+            s.places[key]?.chip = next
+            return (true, false)
+        }
+        if result.changed { save() }
+        return result.answered
+    }
+
+    /// The chip was answered (×, a switch, the settings button): it never shows there again.
+    public func answerChip(_ key: PolicyKey) {
+        let changed = state.withLock { s -> Bool in
+            guard s.places[key]?.chip != nil else { return false }
+            s.places[key]?.chip = nil
             return true
         }
         if changed { saveAndNotify() }

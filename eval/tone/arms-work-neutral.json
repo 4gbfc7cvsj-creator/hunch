@@ -1,0 +1,16 @@
+[
+ {
+  "id": "B",
+  "mode": "app",
+  "categoryTone": {
+   "Work": "Clear and professional: complete sentences with proper capitals and punctuation, brief, courteous and confident."
+  },
+  "categoryNotes": {
+   "Work": "Here I’m writing to coworkers, clients and business contacts."
+  }
+ },
+ {
+  "id": "W",
+  "mode": "app"
+ }
+]

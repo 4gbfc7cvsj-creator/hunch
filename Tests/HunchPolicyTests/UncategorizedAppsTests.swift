@@ -213,3 +213,64 @@ import Testing
         #expect(KnownPlacesStore(fileURL: url).origin(of: gone) == .removed)
     }
 }
+
+/// "Add apps automatically" (on in the app): new places follow the general settings and carry a
+/// pending new-app chip; places listed before keep what they had.
+@Suite struct AddAppsAutomaticallyTests {
+    let unknown = "com.example.unknown"
+
+    @Test func newPlacesFollowGeneralSettingsAndGetAChip() {
+        let s = KnownPlacesStore(fileURL: nil)
+        let old = PolicyKey.app(bundleID: "com.example.old")
+        s.noteUsed(old)  // listed while it was off: starts off
+        s.setAddsAutomatically(true)
+        let new = PolicyKey.app(bundleID: unknown)
+        #expect(s.origin(of: new) == .manual)  // not listed yet: no dormant start-off
+        s.noteUsed(new)
+        #expect(s.origin(of: new) == .manual)
+        #expect(s.chipProgress(new) == NewAppChip.Progress())
+        #expect(s.origin(of: old) == .automatic)
+        #expect(s.chipProgress(old) == nil)
+        // Sites follow their browser: no chip of their own.
+        let site = PolicyKey.domain(pattern: "example.com")
+        s.noteUsed(site)
+        #expect(s.chipProgress(site) == nil)
+    }
+
+    @Test func resolverLeavesNewAppsOnWhenAddingAutomatically() {
+        let s = KnownPlacesStore(fileURL: nil)
+        s.setAddsAutomatically(true)
+        let r = DefaultPolicyResolver(completionsEnabledByDefault: true, placeOrigin: { s.origin(of: $0) })
+        let p = r.resolve(bundleID: unknown, urlHost: nil).policy
+        #expect(p.enabled && p.autocorrectEnabled && !p.listsOnTyping)
+        s.setAddsAutomatically(false)
+        let off = r.resolve(bundleID: "com.example.other", urlHost: nil).policy
+        #expect(!off.enabled && off.listsOnTyping)
+    }
+
+    @Test func chipAnsweredByQuietYesOrExplicitly() {
+        let s = KnownPlacesStore(fileURL: nil)
+        s.setAddsAutomatically(true)
+        let a = PolicyKey.app(bundleID: "a"), b = PolicyKey.app(bundleID: "b")
+        s.noteUsed(a); s.noteUsed(b)
+        #expect(!s.updateChip(a) { $0.notingAccepted() })
+        #expect(!s.updateChip(a) { $0.notingAccepted() })
+        #expect(s.updateChip(a) { $0.notingAccepted() })
+        #expect(s.chipProgress(a) == nil)
+        #expect(!s.updateChip(a) { $0.notingAccepted() })  // nothing left to answer
+        s.answerChip(b)
+        #expect(s.chipProgress(b) == nil)
+    }
+
+    @Test func chipSurvivesReload() {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("gt-chip-\(UUID().uuidString).json")
+        let s = KnownPlacesStore(fileURL: url)
+        s.setAddsAutomatically(true)
+        let a = PolicyKey.app(bundleID: "a")
+        s.noteUsed(a)
+        s.updateChip(a) { $0.notingFix(1) }
+        let again = KnownPlacesStore(fileURL: url)
+        #expect(again.chipProgress(a) == NewAppChip.Progress(keptFixes: 1))
+        #expect(again.origin(of: a) == .manual)
+    }
+}

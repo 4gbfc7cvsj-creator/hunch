@@ -74,6 +74,57 @@ import HunchCore
         #expect(store.units(app: "m").isEmpty)
     }
 
+    /// Job 67: Claude desktop counts days, and every relaunch wiped the counts, so its model picker
+    /// row never reached three. Saved counts carry over; they hold hashes, never text.
+    @Test func savedCountsSurviveARelaunch() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("footers-\(UUID())")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let url = dir.appendingPathComponent("learned.json"), counts = dir.appendingPathComponent("counts.json")
+        func zone(_ t: String) -> [FooterZoneLine] { [FooterZoneLine(text: t)] }
+        let picker = "Opus 5.5 • Medium • Auto"
+        for (n, day) in ["day:2026-11-29", "day:2026-11-30", "day:2026-12-01"].enumerated() {
+            // A new launch every day.
+            let store = LearnedFooterStore(fileURL: url, countsURL: counts)
+            store.observe(zone: zone(picker) + zone(["see you at the pier tomorrow", "the ferry was late again", "bring snacks for the trip"][n]), app: "c", chat: day)
+            store.observe(zone: zone(picker), app: "c", chat: day)
+            #expect(store.units(app: "c").isEmpty == (n < 2))
+        }
+        #expect(LearnedFooterStore(fileURL: url).units(app: "c").map(\.text) == ["Opus #.# • Medium • Auto"])
+        let savedCounts = try String(contentsOf: counts, encoding: .utf8)
+        #expect(!savedCounts.lowercased().contains("pier") && !savedCounts.lowercased().contains("opus")
+                && !savedCounts.contains("day:"))
+        // Delete All forgets the counts too.
+        let store = LearnedFooterStore(fileURL: url, countsURL: counts)
+        store.observe(zone: zone("see you at the pier tomorrow"), app: "c", chat: "day:2026-12-02")
+        store.clear()
+        #expect(try String(contentsOf: counts, encoding: .utf8) == "{}")
+    }
+
+    @Test func withoutSavedCountsARelaunchStartsOver() {
+        let picker = [FooterZoneLine(text: "Opus 5.5 • Medium • Auto")]
+        for day in ["day:2026-11-29", "day:2026-11-30", "day:2026-12-01"] {
+            let store = LearnedFooterStore(fileURL: nil)
+            store.observe(zone: picker, app: "c", chat: day)
+            #expect(store.units(app: "c").isEmpty)
+        }
+    }
+
+    @Test func learnerCountsRoundTripAndStayCapped() {
+        var a = LearnedFooters.Learner()
+        a.observe(zoneLines: ["Opus 5.5 • Medium • Auto"], chat: "x")
+        a.observe(zoneLines: ["Opus 5.5 • Medium • Auto"], chat: "y")
+        var b = LearnedFooters.Learner(counts: a.counts)
+        #expect(b.observe(zoneLines: ["Opus 5.5 • Medium • Auto"], chat: "y").isEmpty)   // same chat again
+        #expect(b.observe(zoneLines: ["Opus 5.5 • Medium • Auto"], chat: "z").map(\.text) == ["Opus #.# • Medium • Auto"])
+        #expect(LearnedFooters.stableHash("day:2026-12-01") == LearnedFooters.stableHash("day:2026-12-01"))
+        var many: [String: [UInt64]] = [:]
+        for i in 0..<(LearnedFooters.Learner.maxPending + 50) { many[String(i, radix: 16)] = [1] }
+        var c = LearnedFooters.Learner(counts: many)
+        #expect(c.counts.count == LearnedFooters.Learner.maxPending)
+        c.observe(zoneLines: ["Sam has notifications silenced"], chat: "q")
+        #expect(c.counts.count <= LearnedFooters.Learner.maxPending)
+    }
+
     @Test func pipelineDropsALearnedLineAndTheInterfaceAboveIt() {
         // Field at the bottom; nearest line is the leaked picker row, above it a status line.
         let field = CGRect(x: 100, y: 600, width: 500, height: 20)

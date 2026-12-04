@@ -1,5 +1,6 @@
 // API key storage. The key is read only when a request is built and is never logged.
 import Foundation
+import HunchCore
 import Security
 
 public protocol EndpointKeyProviding: Sendable {
@@ -70,5 +71,18 @@ public struct KeychainKeyStore: EndpointKeyProviding {
         for legacy in Self.legacyServices { SecItemDelete(query(account, service: legacy) as CFDictionary) }
         let status = SecItemDelete(query(account) as CFDictionary)
         return status == errSecSuccess || status == errSecItemNotFound
+    }
+}
+
+/// The one place requests get their key.
+public enum EndpointAuth {
+    /// The `Authorization` value for a config's requests. A hosted service (a preset) needs its key:
+    /// with none stored the request is refused before anything is sent. A custom server may have none.
+    public static func bearer(for config: EndpointConfig, keys: any EndpointKeyProviding) throws -> String? {
+        if let account = ProviderAccount.keyAccount(of: config), let key = keys.apiKey(forAccount: account) {
+            return "Bearer \(key)"
+        }
+        if config.provider != nil { throw EndpointError.missingKey }
+        return nil
     }
 }

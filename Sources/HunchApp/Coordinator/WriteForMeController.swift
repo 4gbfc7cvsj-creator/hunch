@@ -29,6 +29,8 @@ final class WriteForMeController: WriteForMePanelDelegate {
     private let learning: LearningController?
     private let pauseFocus: () -> Void
     private let resumeFocus: () -> Void
+    /// The panel's own text boxes get suggestions and autocorrect while it is open.
+    private let ownInputsOpen: (Bool) -> Void
     /// Starts the instruct model's download and shows it in Settings → Models.
     private let downloadModel: () -> Void
     /// Turns "Use a separate writing model" on and opens Settings → Models.
@@ -61,6 +63,9 @@ final class WriteForMeController: WriteForMePanelDelegate {
     private var previousDraft: String?
     private var useBaseModel = false
     private var generation: Task<Void, Never>?
+    /// A local model is writing the draft: suggestions in the panel's boxes wait (a suggestion
+    /// request would take the model from the draft and interrupt it).
+    private(set) var isDraftingLocally = false
     private var writer: (any WriteGenerating)?
     /// Bumped for every draft; partials from an older one are dropped.
     private var draftNumber = 0
@@ -82,7 +87,8 @@ final class WriteForMeController: WriteForMePanelDelegate {
 
     init(coordinator: SuggestionCoordinator, router: EngineRouter, models: ModelController,
          policies: any AppPolicyResolving, inserter: any TextInserting, learning: LearningController?,
-         pauseFocus: @escaping () -> Void, resumeFocus: @escaping () -> Void, downloadModel: @escaping () -> Void,
+         pauseFocus: @escaping () -> Void, resumeFocus: @escaping () -> Void,
+         ownInputsOpen: @escaping (Bool) -> Void, downloadModel: @escaping () -> Void,
          setWritingModel: @escaping () -> Void,
          selectAroundCaret: @escaping (FieldID, Int, Int, String) async -> String? = { _, _, _, _ in "unsupported" },
          readWider: @escaping (FieldID, ContextLimits) async -> TextContext? = { _, _ in nil }) {
@@ -94,6 +100,7 @@ final class WriteForMeController: WriteForMePanelDelegate {
         self.learning = learning
         self.pauseFocus = pauseFocus
         self.resumeFocus = resumeFocus
+        self.ownInputsOpen = ownInputsOpen
         self.downloadModel = downloadModel
         self.setWritingModel = setWritingModel
         self.selectAroundCaret = selectAroundCaret
@@ -176,7 +183,7 @@ final class WriteForMeController: WriteForMePanelDelegate {
         refinements = []
         previousDraft = nil
         useBaseModel = false
-        pauseFocus()
+        ownInputsOpen(true)
         // The draft plays the suggestions' pop-in: this app's own look, else Appearance.
         let settings = models.settings
         panel.effectLook = settings.effectsForWriteForMe
@@ -266,7 +273,7 @@ final class WriteForMeController: WriteForMePanelDelegate {
     private func pickWriter() -> (any WriteGenerating)? {
         guard let target else { return nil }
         // Shell prompts never reach here (no prose range there); an app forced to local stays local.
-        if !useBaseModel, target.policy.engineOverride != .local,
+        if !useBaseModel, LocalOnly.endpointAllowed(target.policy),
            let endpoint = router.slot(sourceUse).available {
             return endpoint
         }
@@ -282,7 +289,7 @@ final class WriteForMeController: WriteForMePanelDelegate {
     /// instructions: ask before using it.
     private func needsBaseWarning(_ target: Target) -> Bool {
         guard writingModelOff, !useBaseModel, models.languageModelIsBase else { return false }
-        let endpointServes = target.policy.engineOverride != .local && router.slot(.autocomplete).available != nil
+        let endpointServes = LocalOnly.endpointAllowed(target.policy) && router.slot(.autocomplete).available != nil
         return !endpointServes
     }
 
@@ -328,8 +335,10 @@ final class WriteForMeController: WriteForMePanelDelegate {
         }
         let viaEndpoint = writer is EndpointCompletionEngine
         let use = sourceUse
+        isDraftingLocally = !viaEndpoint
         generation = Task { [weak self] in
             guard let self else { return }
+            defer { if self.draftNumber == number { self.isDraftingLocally = false } }
             if local, await !self.models.writeModelReady() {
                 self.panel.showWorking("Loading the writing model (the first draft takes a little longer)…")
             }
@@ -337,10 +346,17 @@ final class WriteForMeController: WriteForMePanelDelegate {
                                                      textAfter: target.range.textAfter)
             // A spoken description is the write's source; a transform keeps the selection as source.
             let source = request.mode == .write ? target.instruction ?? target.range.source : target.range.source
-            let write = WriteRequest(id: RequestID(UInt64(number)), mode: request.mode, source: source,
+            var write = WriteRequest(id: RequestID(UInt64(number)), mode: request.mode, source: source,
                                      shape: shape, refinements: request.refinements,
                                      previousDraft: request.previous, context: input, shapeText: shapeText,
                                      instruction: request.mode == .transform ? target.instruction : nil)
+            // In chats and emails, name the other side's newest message as the one to answer (crunch jobs 98/106:
+            // real-thread drafts kept repeating the writer's sent lines; chats on by the user's choice 2026-12-03,
+            // emails 2026-12-04 after job 116: email drafts +0.62 on 26 threads).
+            write.answerLatest = request.mode == .write && (input.surface == .chat || input.surface == .email)
+            // Efficiency models often "reply" by copying the conversation (crunch job 96): a finished draft that copies
+            // it is replaced by a note. (A retry was measured and rescued 1 draft in 11; the user chose the note alone.)
+            let guardsCopies = !viaEndpoint && request.mode == .write && self.models.inEfficiencyMode
             do {
                 let raw = try await writer.write(write) { [weak self] partial in
                     Task { @MainActor in
@@ -351,6 +367,11 @@ final class WriteForMeController: WriteForMePanelDelegate {
                     }
                 }
                 guard !Task.isCancelled, draftNumber == number else { return }
+                if guardsCopies, DraftCopyGuard.copiesScreen(raw, screen: input.screenContext) {
+                    finishedDraft = number
+                    panel.showError("A stronger model is needed for this task")
+                    return
+                }
                 if viaEndpoint { router.noteSuccess(use) }
                 finishedDraft = number
                 let (split, gaps) = splitsGaps ? DraftGaps.split(raw) : (raw, nil)
@@ -451,13 +472,38 @@ final class WriteForMeController: WriteForMePanelDelegate {
         }
     }
 
+    /// A direct prompt's answer goes in place of the prefix and prompt (`span`, right before the caret
+    /// in `context`), the same way an accepted draft does. Call after the answer panel has closed and
+    /// focus tracking resumed; `closedAt` is when the panel closed.
+    func insertAnswer(_ answer: String, replacing span: String, context: TextContext, geometry: CaretGeometry,
+                      policy: AppPolicy, closedAt: ContinuousClock.Instant) {
+        guard !inserting, context.before.hasSuffix(span) else { return }
+        let range = WriteRange(source: span, deleteBackward: span.count, deleteForward: 0, replacesSelection: false,
+                               textBefore: String(context.before.dropLast(span.count)), textAfter: context.after)
+        let target = Target(context: context, geometry: geometry, range: range, policy: policy)
+        reactivate(context.app)
+        inserting = true
+        Task {
+            await insert(range.insertion(for: answer), into: target, since: closedAt)
+            inserting = false
+        }
+    }
+
+    /// Takes `span` (from the caret back) out of the field without inserting anything: a direct
+    /// prompt cancelled. Nothing goes on the clipboard; if the field changed meanwhile it is left alone.
+    func deleteSpan(_ span: String, context: TextContext, geometry: CaretGeometry, policy: AppPolicy,
+                    closedAt: ContinuousClock.Instant) {
+        insertAnswer("", replacing: span, context: context, geometry: geometry, policy: policy, closedAt: closedAt)
+    }
+
     private func close() {
+        isDraftingLocally = false
         generation?.cancel()
         generation = nil
         writer?.cancelWrites()
         writer = nil
         panel.hide()
-        resumeFocus()
+        ownInputsOpen(false)
     }
 
     private func reactivate(_ app: AppIdentity) {
@@ -530,6 +576,8 @@ final class WriteForMeController: WriteForMePanelDelegate {
         let policy = target.policy
         let mode: InsertionMode = policy.insertion == .pasteMatchStyle ? .pasteMatchStyle : .paste
         var deleteForward = range.deleteForward, deleteBackward = range.deleteBackward
+        /// The range is selected in the host (one Backspace or the paste replaces it).
+        var selected = false
         if deleteForward + deleteBackward > 0 {
             let backward = range.source.prefix(range.deleteBackward).utf16.count
             let forward = range.source.suffix(range.deleteForward).utf16.count
@@ -550,7 +598,13 @@ final class WriteForMeController: WriteForMePanelDelegate {
             } else {
                 deleteForward = 0
                 deleteBackward = 0
+                selected = true
             }
+        }
+        // Nothing to insert (a cancelled direct prompt): a selected range goes with one Backspace.
+        if draft.isEmpty, selected {
+            if !inserter.pressKey(Self.backspaceKeyCode, into: fresh.app) { Self.log("backspace could not be posted") }
+            return
         }
         for _ in 0..<deleteForward {
             guard inserter.pressKey(Self.forwardDeleteKeyCode, into: fresh.app) else {
@@ -566,6 +620,8 @@ final class WriteForMeController: WriteForMePanelDelegate {
                 return
             }
         }
+        // Deleting only: done once the keys are posted.
+        if draft.isEmpty { return }
         // No read of the field at all after the deletes (some editors swap the element when it
         // empties): paste anyway, keeping the draft on the clipboard, rather than stop after deleting.
         var unconfirmed = false
@@ -635,6 +691,8 @@ final class WriteForMeController: WriteForMePanelDelegate {
     /// `maybeInserted`: it was pasted but never showed in the field. `false` with deletes posted:
     /// the original text may be partly gone.
     private func fallBackToClipboard(_ draft: String, maybeInserted: Bool? = nil) {
+        // Only deleting (a cancelled direct prompt): nothing to hand over, leave the field as it is.
+        guard !draft.isEmpty else { return }
         let board = NSPasteboard.general
         board.clearContents()
         board.setString(draft, forType: .string)

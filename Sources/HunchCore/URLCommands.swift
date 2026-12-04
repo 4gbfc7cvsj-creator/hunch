@@ -108,11 +108,10 @@ public enum HunchURLCommand {
     }
 
     /// Per-app fields a link may set: the on/off switches and the choice-of-a-few settings. Free
-    /// text (`customInstructions`, `appCategory`), numbers and key combinations stay in the Apps pane.
+    /// text (`customInstructions`, `tone`, `appCategory`), numbers and key combinations stay in the Apps pane.
     public enum OverrideField: String, Sendable, CaseIterable {
         case enabled, secureExcluded, insertion, tabAcceptEnabled, midLineEnabled, overlay, engineOverride
         case wakeChromiumAX, omitSurfaceContext, screenContextAllowed, learningAllowed, personalInfoAllowed
-        case instructionsReplaceGlobal
         case autocorrectEnabled, autocorrectStrength, fixAutomaticallyAllowed, autoCapitalizationAllowed
         case fixesPunctuation, fixConfusedWordsAllowed, leavesChatShorthand, appliesTextReplacements
         case emoticonEmojiEnabled, emojiSearchEnabled, smartQuotesEnabled, excludeSearchFields, suggestedRepliesAllowed
@@ -179,7 +178,6 @@ public enum HunchURLCommand {
             case (.screenContextAllowed, .bool(let b)): patch.screenContextAllowed = b
             case (.learningAllowed, .bool(let b)): patch.learningAllowed = b
             case (.personalInfoAllowed, .bool(let b)): patch.personalInfoAllowed = b
-            case (.instructionsReplaceGlobal, .bool(let b)): patch.instructionsReplaceGlobal = b
             case (.autocorrectEnabled, .bool(let b)): patch.autocorrectEnabled = b
             case (.autocorrectStrength, .strength(let s)): patch.autocorrectStrength = s
             case (.fixAutomaticallyAllowed, .bool(let b)): patch.fixAutomaticallyAllowed = b
@@ -222,7 +220,6 @@ public enum HunchURLCommand {
             case .screenContextAllowed: patch.screenContextAllowed = nil
             case .learningAllowed: patch.learningAllowed = nil
             case .personalInfoAllowed: patch.personalInfoAllowed = nil
-            case .instructionsReplaceGlobal: patch.instructionsReplaceGlobal = nil
             case .autocorrectEnabled: patch.autocorrectEnabled = nil
             case .autocorrectStrength: patch.autocorrectStrength = nil
             case .fixAutomaticallyAllowed: patch.fixAutomaticallyAllowed = nil

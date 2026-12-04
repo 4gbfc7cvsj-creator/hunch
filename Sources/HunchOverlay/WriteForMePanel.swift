@@ -21,7 +21,7 @@ extension WriteForMePanelDelegate {
 }
 
 /// A panel that takes keys without activating Hunch, so the host app stays frontmost.
-private final class KeyPanel: NSPanel {
+final class KeyPanel: NSPanel {
     var onKey: ((NSEvent) -> Bool)?
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { false }
@@ -161,12 +161,15 @@ public final class WriteForMePanel: NSObject, NSTextFieldDelegate {
         refineField.delegate = self
         refineField.font = .systemFont(ofSize: 12)
         refineField.focusRingType = .none
+        // Suggestions and autocorrect work in the refine and "You said" boxes like in any app's field.
+        refineField.setAccessibilityIdentifier(OwnTextInputs.identifierPrefix + "refine")
 
         spokenLabel.font = .systemFont(ofSize: 11)
         spokenLabel.textColor = .secondaryLabelColor
         spokenLabel.setContentHuggingPriority(.required, for: .horizontal)
         spokenField.font = .systemFont(ofSize: 12)
         spokenField.focusRingType = .none
+        spokenField.setAccessibilityIdentifier(OwnTextInputs.identifierPrefix + "spoken")
         spokenField.toolTip = "Fix a misheard word and press Return to run it again."
         spokenRow.orientation = .horizontal
         spokenRow.spacing = 6

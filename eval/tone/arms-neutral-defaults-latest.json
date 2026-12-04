@@ -1,0 +1,20 @@
+[
+ {
+  "id": "O",
+  "mode": "app",
+  "noThread": true,
+  "categoryTone": {
+   "Chats": ""
+  },
+  "categoryNotes": {
+   "Chats": "here i’m texting friends. i keep it short and casual, mostly lowercase, with contractions and abbreviations like lol, idk, tbh, and the odd emoji. i match their energy and show i’m actually listening. i use commas sparingly and a question mark only on real questions, otherwise no punctuation, not even at the end"
+  },
+  "latest": true
+ },
+ {
+  "id": "N",
+  "mode": "app",
+  "noThread": true,
+  "latest": true
+ }
+]

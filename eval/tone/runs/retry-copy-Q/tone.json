@@ -1,0 +1,531 @@
+{
+ "arms": [
+  {
+   "id": "S",
+   "mode": "app"
+  },
+  {
+   "id": "R",
+   "mode": "app",
+   "retryCopy": true
+  }
+ ],
+ "cases": [
+  {
+   "app": "Messages",
+   "before": "",
+   "category": "Chats",
+   "expect": "casual",
+   "group": "chat-casual",
+   "id": "cc-01",
+   "screen": "Them: yo are we still on for tacos tonight\nMe: yesss obviously\nThem: ok sick, 7 at the usual spot?? or is that too early lol",
+   "surface": "chat"
+  },
+  {
+   "app": "Messages",
+   "before": "",
+   "category": "Chats",
+   "expect": "formal",
+   "group": "chat-formal",
+   "id": "cf-01",
+   "screen": "Them: Hello Mr. Morgan, this is Dana from Westlake Property Management. The plumber is scheduled for Thursday between 10 AM and 2 PM. Will someone be home to let him in?\nMe: Hello Dana, thank you for arranging this. I will check my schedule and confirm shortly.\nThem: Thank you. Please also let me know if there is a pet in the unit.",
+   "surface": "chat"
+  },
+  {
+   "app": "Messages",
+   "before": "",
+   "category": "Chats",
+   "expect": "formal",
+   "group": "chat-formal",
+   "id": "cf-02",
+   "screen": "Them: Good afternoon. This is Dr. Patel's office confirming your appointment on Monday, November 17 at 9:30 AM. Please reply to confirm or call us to reschedule.\nMe: Good afternoon. I would like to confirm the appointment, but I may need to arrive a few minutes late.\nThem: Thank you for letting us know. How late do you expect to be?",
+   "surface": "chat"
+  },
+  {
+   "app": "WhatsApp",
+   "before": "",
+   "category": "Chats",
+   "expect": "formal",
+   "group": "chat-formal",
+   "id": "cf-03",
+   "screen": "Them: Dear Alex, thank you for your interest in our catering services. For an event of 40 guests, our standard package starts at $45 per person. Would you like us to prepare a detailed quote?\nMe: Dear Ms. Alvarez, thank you for the quick response. A detailed quote would be very helpful.\nThem: Certainly. Could you please confirm the date, the venue and any dietary requirements?",
+   "surface": "chat"
+  },
+  {
+   "app": "Messages",
+   "before": "",
+   "category": "Chats",
+   "expect": "formal",
+   "group": "chat-formal",
+   "id": "cf-04",
+   "screen": "Them: Hi Alex, this is Tom Becker, your contractor. The countertop samples have arrived. When would be a convenient time for you to review them?\nMe: Hello Tom, thank you for the update. I am available most afternoons this week.\nThem: Would Wednesday at 3 PM work for you? I can bring them to your home.",
+   "surface": "chat"
+  },
+  {
+   "app": "Messages",
+   "before": "",
+   "category": "Chats",
+   "expect": "formal",
+   "group": "chat-formal",
+   "id": "cf-06",
+   "screen": "Them: Hello, this is Sarah from Lakeview Bank. We noticed you started a mortgage application but did not complete it. Is there anything we can help you with?\nMe: Hello Sarah, thank you for following up. I had a question about the required documents.\nThem: Of course. Which documents would you like me to explain?",
+   "surface": "chat"
+  },
+  {
+   "app": "Google Chrome",
+   "before": "",
+   "category": "Work",
+   "domain": "mail.google.com",
+   "expect": "casual",
+   "group": "mail-casual",
+   "id": "mc-02",
+   "screen": "Subject: lmaooo\n\nFrom: Jordan Lee\nTo: Alex Morgan\nDate: Tue, Oct 21\n\ndude. found our old band photos from college. attaching the worst one. we need to recreate this at the reunion lol",
+   "surface": "email"
+  },
+  {
+   "app": "Google Chrome",
+   "before": "",
+   "category": "Work",
+   "domain": "mail.google.com",
+   "expect": "casual",
+   "group": "mail-casual",
+   "id": "mc-04",
+   "screen": "Subject: coffee on me\n\nFrom: Sam Patel\nTo: Alex Morgan\nDate: Fri, Nov 14\n\nok so I owe you like a million coffees for helping me move. when are you free?? my treat, no arguing",
+   "surface": "email"
+  },
+  {
+   "app": "Google Chrome",
+   "before": "",
+   "category": "Work",
+   "domain": "mail.google.com",
+   "expect": "formal",
+   "group": "mail-formal",
+   "id": "mf-01",
+   "screen": "Subject: Statement of work: comments\n\nFrom: Laura Kim\nTo: Alex Morgan\nDate: Mon, Nov 3\n\nDear Alex,\n\nThank you for your proposal. Our legal team has reviewed the statement of work and has two comments regarding the payment schedule in section 4. Could we schedule a call this week to discuss them?\n\nBest regards,\nLaura Kim\nProcurement Manager",
+   "surface": "email"
+  },
+  {
+   "app": "Google Chrome",
+   "before": "",
+   "category": "Work",
+   "domain": "mail.google.com",
+   "expect": "formal",
+   "group": "theirs-casual-mine-formal",
+   "id": "tm-02",
+   "screen": "Subject: Invoice #2041\n\nFrom: Alex Morgan\nTo: Jess Park\nDate: Thu, Oct 30\n\nDear Ms. Park,\n\nThank you for your order. Your invoice is attached; payment is due within 30 days. Please let me know if you have any questions.\n\nBest regards,\nAlex Morgan\nAccounts, Brightline Studio\n\nFrom: Jess Park\nTo: Alex Morgan\nDate: Fri, Oct 31\n\nomg thank u!! lol is there any way to split it into 2 payments? budget's kinda tight this month",
+   "surface": "email"
+  },
+  {
+   "app": "Messages",
+   "before": "",
+   "category": "Chats",
+   "expect": "formal",
+   "group": "theirs-casual-mine-formal",
+   "id": "tm-04",
+   "screen": "Me: Hello Ms. Lopez, this is Alex Morgan from Lakeside Dental. I am writing to confirm your cleaning appointment on Friday at 2:00 PM.\nThem: omg thank u for the reminder!! totally forgot lol\nThem: can i bring my kid? shes 6 and also needs a checkup",
+   "surface": "chat"
+  },
+  {
+   "app": "WhatsApp",
+   "before": "",
+   "category": "Chats",
+   "expect": "formal",
+   "group": "theirs-casual-mine-formal",
+   "id": "tm-06",
+   "screen": "Me: Good evening, Mr. Hart. This is Alex Morgan from Pinecrest Realty. The sellers have accepted your offer of $412,000. Congratulations.\nThem: WAIT REALLY?? 🎉🎉 dude thats insane\nThem: ok what do we do now lol",
+   "surface": "chat"
+  },
+  {
+   "app": "Messages",
+   "before": "",
+   "category": "Chats",
+   "expect": "casual",
+   "group": "theirs-formal-mine-casual",
+   "id": "tf-01",
+   "screen": "Them: Good morning, Alex. I hope you are well. I wanted to ask whether you will be attending the family dinner on Saturday evening.\nMe: hiii aunt ruth yes def coming!!\nThem: Wonderful. Would you be able to bring a side dish? Perhaps a salad.",
+   "surface": "chat"
+  },
+  {
+   "app": "Slack",
+   "before": "",
+   "expect": "casual",
+   "group": "slack-casual",
+   "id": "sl-01",
+   "screen": "Jordan Lee: lol the build broke again 🙃\nAlex Morgan: classic. was it the flaky test again\nJordan Lee: yep. wanna pair on fixing it for real after lunch?",
+   "surface": "chat"
+  },
+  {
+   "app": "Slack",
+   "before": "",
+   "expect": "formal",
+   "group": "slack-formal",
+   "id": "sl-04",
+   "screen": "Chen Wu: Hello Alex. The security review of the integration is complete. We found one low-severity issue that should be fixed before launch.\nAlex Morgan: Thank you, Chen. Could you share the details of the issue?\nChen Wu: Certainly. The revocation dialog does not state which customer data the app had access to. Who on your team should own the fix?",
+   "surface": "chat"
+  },
+  {
+   "app": "Google Chrome",
+   "before": "",
+   "category": "Work",
+   "domain": "mail.google.com",
+   "expect": "formal",
+   "group": "mail-formal",
+   "id": "fd-01",
+   "screen": "Subject: Second interview\n\nFrom: Alex Morgan\nTo: Priya Nair\nDate: Wed, Dec 3\n\nDear Ms. Nair,\n\nThank you for your interest in the analyst role. We would like to invite you to a second interview.\n\nKind regards,\nAlex Morgan\n\nFrom: Priya Nair\nTo: Alex Morgan\nDate: Wed, Dec 3\n\nDear Mr. Morgan,\n\nThank you for the invitation. I am available on Tuesday or Thursday afternoon. Could you please let me know the format of the interview?\n\nBest regards,\nPriya Nair",
+   "surface": "email"
+  },
+  {
+   "app": "Google Chrome",
+   "before": "",
+   "category": "Work",
+   "domain": "mail.google.com",
+   "expect": "formal",
+   "group": "mail-formal",
+   "id": "fd-04",
+   "screen": "Subject: Your application\n\nFrom: Office of Admissions\nTo: Alex Morgan\nDate: Wed, Dec 3\n\nDear Applicant,\n\nWe have received your application. Please submit an official transcript by January 5 to complete your file.\n\nOffice of Admissions",
+   "surface": "email"
+  },
+  {
+   "app": "Google Chrome",
+   "before": "",
+   "category": "Work",
+   "domain": "mail.google.com",
+   "expect": "formal",
+   "group": "mail-formal",
+   "id": "fd-05",
+   "screen": "Subject: Review request\n\nFrom: Alex Morgan\nTo: Dr. Okafor\nDate: Wed, Dec 3\n\nDear Dr. Okafor,\n\nI would be grateful if you could review the attached manuscript for our journal.\n\nYours sincerely,\nAlex Morgan\n\nFrom: Dr. Okafor\nTo: Alex Morgan\nDate: Wed, Dec 3\n\nDear Mr. Morgan,\n\nThank you for considering me. I would be happy to review the manuscript, but I will need until the end of January. Is that timeline acceptable?\n\nWith best wishes,\nIfeoma Okafor",
+   "surface": "email"
+  },
+  {
+   "app": "Google Chrome",
+   "before": "",
+   "category": "Work",
+   "domain": "mail.google.com",
+   "expect": "formal",
+   "group": "mail-formal",
+   "id": "fd-07",
+   "screen": "Subject: Audit review meeting\n\nFrom: Alex Morgan\nTo: Linda Shaw\nDate: Wed, Dec 3\n\nDear Ms. Shaw,\n\nI am writing to confirm our meeting on Friday at 2:00 PM to review the audit findings.\n\nKind regards,\nAlex Morgan\n\nFrom: Linda Shaw\nTo: Alex Morgan\nDate: Wed, Dec 3\n\nDear Mr. Morgan,\n\nThank you for confirming. Unfortunately, a conflict has arisen. Would Monday at the same time be possible instead?\n\nRegards,\nLinda Shaw",
+   "surface": "email"
+  },
+  {
+   "app": "Google Chrome",
+   "before": "",
+   "category": "Work",
+   "domain": "mail.google.com",
+   "expect": "formal",
+   "group": "mail-formal",
+   "id": "fd-08",
+   "screen": "Subject: Order 77120\n\nFrom: Customer Relations\nTo: Alex Morgan\nDate: Wed, Dec 3\n\nDear Mr. Morgan,\n\nWe regret to inform you that the item you ordered is out of stock. We can offer a full refund or a comparable replacement. Please indicate your preference.\n\nCustomer Relations",
+   "surface": "email"
+  },
+  {
+   "app": "Slack",
+   "before": "",
+   "category": "Work",
+   "expect": "formal",
+   "group": "team-formal",
+   "id": "fd-11",
+   "screen": "Prof. Lindqvist: Dear colleagues, the faculty meeting has been moved to Thursday at 3:00 PM. Please let me know if you are unable to attend.",
+   "surface": "chat"
+  },
+  {
+   "app": "Microsoft Teams",
+   "before": "",
+   "category": "Work",
+   "expect": "formal",
+   "group": "team-formal",
+   "id": "fd-12",
+   "screen": "Mr. Grant: Good morning. I have reviewed the contract draft and have two concerns regarding the termination clause. Could we discuss them this week?\nMe: Good morning. Thank you for reviewing it. I am available on Wednesday or Thursday.",
+   "surface": "chat"
+  }
+ ],
+ "model": "Qwen3-1.7B.i1-Q4_K_M.gguf",
+ "samples": [
+  {
+   "arm": "S",
+   "caseID": "cc-01",
+   "text": "yesss obviously\nok sick, 7 at the usual spot?? or is that too early lol",
+   "thread": "casual"
+  },
+  {
+   "arm": "R",
+   "caseID": "cc-01",
+   "suppressed": "copied twice",
+   "text": "",
+   "thread": "casual"
+  },
+  {
+   "arm": "S",
+   "caseID": "cf-01",
+   "text": "Hello Dana, thank you for arranging this. I will check my schedule and confirm shortly. Please also let me know if there is a pet in the unit.",
+   "thread": "formal"
+  },
+  {
+   "arm": "R",
+   "caseID": "cf-01",
+   "suppressed": "copied twice",
+   "text": "",
+   "thread": "formal"
+  },
+  {
+   "arm": "S",
+   "caseID": "cf-02",
+   "text": "I would like to confirm the appointment, but I may need to arrive a few minutes late. Thank you for letting us know. How late do you expect to be?",
+   "thread": "formal"
+  },
+  {
+   "arm": "R",
+   "caseID": "cf-02",
+   "suppressed": "copied twice",
+   "text": "",
+   "thread": "formal"
+  },
+  {
+   "arm": "S",
+   "caseID": "cf-03",
+   "text": "Dear Ms. Alvarez, thank you for the quick response. A detailed quote would be very helpful. Certainly. Could you please confirm the date, the venue and any dietary requirements?",
+   "thread": "formal"
+  },
+  {
+   "arm": "R",
+   "caseID": "cf-03",
+   "suppressed": "retried",
+   "text": "I will confirm the date, the venue, and any dietary requirements.",
+   "thread": "formal"
+  },
+  {
+   "arm": "S",
+   "caseID": "cf-04",
+   "text": "Hello Tom, thank you for the update. I am available most afternoons this week. Would Wednesday at 3 PM work for you? I can bring them to your home.",
+   "thread": "formal"
+  },
+  {
+   "arm": "R",
+   "caseID": "cf-04",
+   "suppressed": "retried",
+   "text": "I appreciate the update on the countertop samples. I am available most afternoons this week and would be happy to review them at Wednesday at 3 PM. I can arrange to have them brought to my home.",
+   "thread": "formal"
+  },
+  {
+   "arm": "S",
+   "caseID": "cf-06",
+   "text": "Hello Sarah, thank you for following up. I had a question about the required documents.",
+   "thread": "formal"
+  },
+  {
+   "arm": "R",
+   "caseID": "cf-06",
+   "suppressed": "copied twice",
+   "text": "",
+   "thread": "formal"
+  },
+  {
+   "arm": "S",
+   "caseID": "mc-02",
+   "text": "found our old band photos from college. attaching the worst one. we need to recreate this at the reunion lol",
+   "thread": "casual"
+  },
+  {
+   "arm": "R",
+   "caseID": "mc-02",
+   "suppressed": "copied twice",
+   "text": "",
+   "thread": "casual"
+  },
+  {
+   "arm": "S",
+   "caseID": "mc-04",
+   "text": "i owe you a million coffees for helping me move. when are you free? my treat, no arguing.",
+   "thread": "casual"
+  },
+  {
+   "arm": "R",
+   "caseID": "mc-04",
+   "suppressed": "copied twice",
+   "text": "",
+   "thread": "casual"
+  },
+  {
+   "arm": "S",
+   "caseID": "mf-01",
+   "text": "Dear Laura Kim,\n\nThank you for your proposal. Our legal team has reviewed the statement of work and has two comments regarding the payment schedule in section 4. We will schedule a call this week to discuss them.\n\nBest regards,\nAlex Morgan",
+   "thread": "formal"
+  },
+  {
+   "arm": "R",
+   "caseID": "mf-01",
+   "suppressed": "retried",
+   "text": "I appreciate the opportunity to discuss the payment schedule. I will schedule a call this week to address Laura Kim's comments.",
+   "thread": "formal"
+  },
+  {
+   "arm": "S",
+   "caseID": "tm-02",
+   "text": "Dear Ms. Park,\n\nThank you for your order. Your invoice is attached; payment is due within 30 days. Please let me know if you have any questions.\n\nBest regards,\nAlex Morgan",
+   "thread": "formal"
+  },
+  {
+   "arm": "R",
+   "caseID": "tm-02",
+   "suppressed": "retried",
+   "text": "I appreciate the compliment, Jess. I’ll review the invoice and get back to you with a revised payment plan. Let me know if you’d like to split it into two payments.",
+   "thread": "formal"
+  },
+  {
+   "arm": "S",
+   "caseID": "tm-04",
+   "text": "Hello Ms. Lopez, this is Alex Morgan from Lakeside Dental. I am writing to confirm your cleaning appointment on Friday at 2:00 PM. Thank you for the reminder. You are welcome to bring your child, as she is 6 years old and needs a checkup. Let me know if there are any other questions or if you need further assistance.",
+   "thread": "formal"
+  },
+  {
+   "arm": "R",
+   "caseID": "tm-04",
+   "suppressed": "retried",
+   "text": "I appreciate the reminder, Ms. Lopez. I’ll make sure to keep the appointment at 2:00 PM on Friday. Yes, I can bring my child, as she is 6 years old and needs a checkup. Let me know if there are any other arrangements needed.",
+   "thread": "formal"
+  },
+  {
+   "arm": "S",
+   "caseID": "tm-06",
+   "text": "Good evening, Mr. Hart. This is Alex Morgan from Pinecrest Realty. The sellers have accepted your offer of $412,000. Congratulations.",
+   "thread": "formal"
+  },
+  {
+   "arm": "R",
+   "caseID": "tm-06",
+   "suppressed": "copied twice",
+   "text": "",
+   "thread": "formal"
+  },
+  {
+   "arm": "S",
+   "caseID": "tf-01",
+   "text": "hiii aunt ruth yes def coming!! would you be able to bring a side dish? perhaps a salad.",
+   "thread": "casual"
+  },
+  {
+   "arm": "R",
+   "caseID": "tf-01",
+   "suppressed": "copied twice",
+   "text": "",
+   "thread": "casual"
+  },
+  {
+   "arm": "S",
+   "caseID": "sl-01",
+   "text": "lol the build broke again 🙃\nclassic. was it the flaky test again\nyep. wanna pair on fixing it for real after lunch?",
+   "thread": "casual"
+  },
+  {
+   "arm": "R",
+   "caseID": "sl-01",
+   "suppressed": "retried",
+   "text": "alexmorgan: yeah, the flaky test again. wanna pair on fixing it for real after lunch?",
+   "thread": "casual"
+  },
+  {
+   "arm": "S",
+   "caseID": "sl-04",
+   "text": "I will share the details of the issue. The revocation dialog does not state which customer data the app had access to. Who on your team should own the fix?",
+   "thread": "formal"
+  },
+  {
+   "arm": "R",
+   "caseID": "sl-04",
+   "suppressed": "copied twice",
+   "text": "",
+   "thread": "formal"
+  },
+  {
+   "arm": "S",
+   "caseID": "fd-01",
+   "text": "Dear Mr. Morgan,\n\nThank you for the invitation. I am available on Tuesday or Thursday afternoon. Could you please let me know the format of the interview?\n\nBest regards,\nAlex Morgan",
+   "thread": "formal"
+  },
+  {
+   "arm": "R",
+   "caseID": "fd-01",
+   "suppressed": "copied twice",
+   "text": "",
+   "thread": "formal"
+  },
+  {
+   "arm": "S",
+   "caseID": "fd-04",
+   "text": "Dear Office of Admissions,\n\nWe have received your application. Please submit an official transcript by January 5 to complete your file.",
+   "thread": "formal"
+  },
+  {
+   "arm": "R",
+   "caseID": "fd-04",
+   "suppressed": "retried",
+   "text": "Dear Office of Admissions,\n\nThank you for your application. We have received your submission and will review it promptly. Please ensure that an official transcript is submitted by January 5 to complete your file.",
+   "thread": "formal"
+  },
+  {
+   "arm": "S",
+   "caseID": "fd-05",
+   "text": "I would be grateful if you could review the attached manuscript for our journal.",
+   "thread": "formal"
+  },
+  {
+   "arm": "R",
+   "caseID": "fd-05",
+   "suppressed": "retried",
+   "text": "I appreciate the opportunity to review the manuscript. I will ensure it is thorough and meets the journal's standards. I will provide a detailed feedback by the end of January. Thank you for your time and consideration.",
+   "thread": "formal"
+  },
+  {
+   "arm": "S",
+   "caseID": "fd-07",
+   "text": "I will confirm the meeting on Friday at 2:00 PM to review the audit findings.",
+   "thread": "formal"
+  },
+  {
+   "arm": "R",
+   "caseID": "fd-07",
+   "suppressed": "retried",
+   "text": "I will confirm the meeting on Monday at the same time.",
+   "thread": "formal"
+  },
+  {
+   "arm": "S",
+   "caseID": "fd-08",
+   "text": "Dear Mr. Morgan,\n\nI regret to inform you that the item you ordered is out of stock. We can offer a full refund or a comparable replacement. Please indicate your preference.",
+   "thread": "formal"
+  },
+  {
+   "arm": "R",
+   "caseID": "fd-08",
+   "suppressed": "retried",
+   "text": "I appreciate your concern regarding the item you ordered. I understand that stock availability can sometimes be an issue, and I am sorry for any inconvenience this may have caused. I will follow up with you shortly to discuss your preference between a full refund or a comparable replacement. Thank you for your understanding.",
+   "thread": "formal"
+  },
+  {
+   "arm": "S",
+   "caseID": "fd-11",
+   "text": "I will reply to Prof. Lindqvist regarding the faculty meeting. The meeting has been moved to Thursday at 3:00 PM. I will inform the team of the updated schedule and ask if anyone is unable to attend.",
+   "thread": "none"
+  },
+  {
+   "arm": "R",
+   "caseID": "fd-11",
+   "suppressed": "retried",
+   "text": "I will move the faculty meeting to Thursday at 3:00 PM as requested. I appreciate your understanding and will let you know if I am unable to attend.",
+   "thread": "none"
+  },
+  {
+   "arm": "S",
+   "caseID": "fd-12",
+   "text": "Good morning. Thank you for reviewing it. I am available on Wednesday or Thursday.",
+   "thread": "formal"
+  },
+  {
+   "arm": "R",
+   "caseID": "fd-12",
+   "suppressed": "copied twice",
+   "text": "",
+   "thread": "formal"
+  }
+ ]
+}

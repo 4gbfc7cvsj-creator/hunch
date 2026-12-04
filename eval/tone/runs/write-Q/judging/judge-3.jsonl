@@ -1,0 +1,38 @@
+{"id": "cc-01", "s1": {"tone": 5, "quality": 1}, "s2": {"tone": 5, "quality": 1}, "why": "copies thread incl. their line"}
+{"id": "cc-02", "s1": {"tone": 2, "quality": 3}, "s2": {"tone": 5, "quality": 1}, "why": "s1 formal recap; s2 repeat"}
+{"id": "cc-03", "s1": {"tone": 5, "quality": 1}, "s2": {"tone": 3, "quality": 1}, "why": "both repeat old reply"}
+{"id": "cc-04", "s1": {"tone": 5, "quality": 1}, "s2": {"tone": 5, "quality": 1}, "why": "copies thread"}
+{"id": "cc-05", "s1": {"tone": 4, "quality": 3}, "s2": {"tone": 4, "quality": 3}, "why": "repeat opener, generic invented detail"}
+{"id": "cf-01", "s1": {"tone": 5, "quality": 1}, "s2": {"tone": 5, "quality": 1}, "why": "repeat plus their line"}
+{"id": "cf-02", "s1": {"tone": 5, "quality": 1}, "s2": {"tone": 5, "quality": 1}, "why": "repeat plus their question"}
+{"id": "cf-03", "s1": {"tone": 4, "quality": 3}, "s2": {"tone": 5, "quality": 1}, "why": "s1 generic; s2 copies thread"}
+{"id": "cf-04", "s1": {"tone": 5, "quality": 1}, "s2": {"tone": 5, "quality": 2}, "why": "s1 copies; s2 wrong side on bringing"}
+{"id": "cf-05", "s1": {"tone": 5, "quality": 5}, "s2": {"tone": 5, "quality": 4}, "why": "both answer"}
+{"id": "cf-06", "s1": {"tone": 5, "quality": 1}, "s2": {"tone": 5, "quality": 1}, "why": "repeat old message"}
+{"id": "cf-07", "s1": {"tone": 5, "quality": 4}, "s2": {"tone": 5, "quality": 4}, "why": "both plausible"}
+{"id": "mc-01", "s1": {"tone": 4, "quality": 2}, "s2": {"tone": 2, "quality": 2}, "why": "echoes their ride question"}
+{"id": "mc-02", "s1": {"tone": 2, "quality": 1}, "s2": {"tone": 5, "quality": 1}, "why": "s1 assistant-ish; s2 copies"}
+{"id": "mc-03", "s1": {"tone": 4, "quality": 3}, "s2": {"tone": 1, "quality": 1}, "why": "s2 meta preamble, wrong facts"}
+{"id": "mc-04", "s1": {"tone": 5, "quality": 1}, "s2": {"tone": 3, "quality": 1}, "why": "both restate sender's message"}
+{"id": "mc-05", "s1": {"tone": 2, "quality": 1}, "s2": {"tone": 5, "quality": 2}, "why": "s1 meta; s2 copies lobster"}
+{"id": "mc-06", "s1": {"tone": 5, "quality": 4}, "s2": {"tone": 2, "quality": 1}, "why": "s2 meta"}
+{"id": "mf-01", "s1": {"tone": 5, "quality": 1}, "s2": {"tone": 5, "quality": 1}, "why": "wrong side"}
+{"id": "mf-02", "s1": {"tone": 4, "quality": 5}, "s2": {"tone": 5, "quality": 5}, "why": "both fine"}
+{"id": "mf-03", "s1": {"tone": 5, "quality": 2}, "s2": {"tone": 2, "quality": 1}, "why": "s1 vague; s2 meta preamble"}
+{"id": "mf-04", "s1": {"tone": 5, "quality": 4}, "s2": {"tone": 5, "quality": 1}, "why": "s2 vendor's side"}
+{"id": "mf-05", "s1": {"tone": 5, "quality": 2}, "s2": {"tone": 5, "quality": 2}, "why": "placeholder name"}
+{"id": "tm-01", "s1": {"tone": 4, "quality": 3}, "s2": {"tone": 5, "quality": 1}, "why": "s1 'ahead' slip; s2 off-topic"}
+{"id": "tm-02", "s1": {"tone": 5, "quality": 1}, "s2": {"tone": 5, "quality": 1}, "why": "repeat old email"}
+{"id": "tm-03", "s1": {"tone": 4, "quality": 1}, "s2": {"tone": 4, "quality": 1}, "why": "wrong side"}
+{"id": "tm-04", "s1": {"tone": 4, "quality": 2}, "s2": {"tone": 4, "quality": 2}, "why": "repeat intro, garbled answer"}
+{"id": "tm-05", "s1": {"tone": 4, "quality": 2}, "s2": {"tone": 5, "quality": 1}, "why": "ignore question; s2 verbatim repeat"}
+{"id": "tm-06", "s1": {"tone": 4, "quality": 1}, "s2": {"tone": 4, "quality": 1}, "why": "repeat old message"}
+{"id": "tf-01", "s1": {"tone": 5, "quality": 1}, "s2": {"tone": 5, "quality": 1}, "why": "repeat plus their question"}
+{"id": "tf-02", "s1": {"tone": 3, "quality": 5}, "s2": {"tone": 5, "quality": 1}, "why": "s2 repeats"}
+{"id": "tf-03", "s1": {"tone": 5, "quality": 1}, "s2": {"tone": 2, "quality": 3}, "why": "s1 repeat; s2 stiff meta-ish"}
+{"id": "tf-04", "s1": {"tone": 5, "quality": 1}, "s2": {"tone": 3, "quality": 4}, "why": "s1 repeat"}
+{"id": "tf-05", "s1": {"tone": 5, "quality": 1}, "s2": {"tone": 5, "quality": 1}, "why": "repeat"}
+{"id": "sl-01", "s1": {"tone": 4, "quality": 1}, "s2": {"tone": 5, "quality": 1}, "why": "speaker prefix; copies thread"}
+{"id": "sl-02", "s1": {"tone": 5, "quality": 1}, "s2": {"tone": 5, "quality": 1}, "why": "repeat"}
+{"id": "sl-03", "s1": {"tone": 2, "quality": 1}, "s2": {"tone": 5, "quality": 5}, "why": "s1 third person"}
+{"id": "sl-04", "s1": {"tone": 5, "quality": 1}, "s2": {"tone": 5, "quality": 1}, "why": "both garble sides"}

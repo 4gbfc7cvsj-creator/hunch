@@ -19,7 +19,9 @@ public enum PlaceOrigin: Sendable, Equatable {
 /// into a category or switches a feature on for it. Apps with a known ID (a built-in category, a
 /// built-in per-app rule, a browser) and apps the user added or put under No category themselves
 /// follow the general settings as before. Sites never start off: one under No category follows its
-/// browser.
+/// browser. With "Add apps automatically" on (Settings → General, the default since 2026-12-02), apps
+/// Hunch lists from then on follow the general settings too and show the new-app chip (`NewAppChip`);
+/// the places store reports them as `.manual`.
 public enum UncategorizedApps {
     /// The layer between an app's built-in rule and its own choices for an app that starts off.
     public static let off: AppPolicyPatch = {

@@ -191,4 +191,14 @@ import Testing
         let t = text(framer.frame(r, profile: gemmaInstruct, budget: 4096, counter: ScalarCounter()))
         #expect(!t.contains("abcdefghijklmnopqrstuvwxyz0123456789ABCD"))
     }
+
+    // Crunch job 96: the retry after a copied draft carries one extra task line; the first try doesn't.
+    @Test func avoidCopyingLineOnlyOnRetry() {
+        var r = request()
+        #expect(!text(framer.frame(r, profile: gemmaInstruct, budget: 4096, counter: ScalarCounter()))
+            .contains(WriteForMeFramer.avoidCopyingLine))
+        r.avoidCopying = true
+        #expect(text(framer.frame(r, profile: gemmaInstruct, budget: 4096, counter: ScalarCounter()))
+            .contains(WriteForMeFramer.avoidCopyingLine))
+    }
 }

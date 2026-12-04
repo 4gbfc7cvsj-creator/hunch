@@ -105,6 +105,43 @@ private struct ListScreen {
         #expect(out.learned == [MyAvatar(print: alexAvatar, names: [""], learnedAt: out.learned[0].learnedAt)])
     }
 
+    /// Job 66: OCR missed the writer's own header (a one-letter name and a time) under someone else's
+    /// run that ended in a GIF, so the writer's sent message joined that run and its avatar was learned
+    /// as theirs. Made-up names and text; the layout follows the real capture.
+    @Test func sentMessageBelowAMissedHeaderTeachesNothing() throws {
+        var s = ListScreen()
+        s.group("Rosa Lee 3:57 PM", avatar: rosaAvatar, ["do you remember the ferry"],
+                preview: "@a the ferry was late again this morning")
+        s.group("Rosa Lee 3:58 PM", avatar: rosaAvatar, [])
+        s.y += 250   // a GIF
+        s.lines.append(("@a look up the old timetable story", CGRect(x: 72, y: s.y, width: 230, height: 16)))
+        s.y += 16 + 47   // the writer's header row, not read
+        s.lines.append(("yes its still stuck to the fridge door", CGRect(x: 72, y: s.y, width: 260, height: 16)))
+        let sent = ["yes its still stuck to the fridge door"]
+
+        let first = try #require(s.assign(sent: sent))
+        #expect(first.learned.isEmpty)
+        #expect(s.labeled(first).last == "Me: yes its still stuck to the fridge door")
+        #expect(!s.labeled(first).contains("Me: @a look up the old timetable story"))
+        #expect(!s.labeled(first).contains("Me: do you remember the ferry"))
+
+        // With the writer's avatar known, Rosa's run stays theirs and the sent message is the writer's.
+        let known = try #require(s.assign(sent: sent, mine: [MyAvatar(print: alexAvatar, names: [""])]))
+        #expect(known.learned.isEmpty)
+        #expect(s.labeled(known) == ["@a the ferry was late again this morning", "Them: do you remember the ferry",
+                                    "Them: @a look up the old timetable story",
+                                    "Me: yes its still stuck to the fridge door"])
+    }
+
+    @Test func sentMessageRightUnderItsHeaderStillTeaches() throws {
+        // A normal header and wrapped/consecutive lines: no tall gap, so the avatar is learned as before.
+        var s = ListScreen()
+        s.group("Rosa Lee 3:57 PM", avatar: rosaAvatar, ["see you at the pier"])
+        s.group("3:58 PM", avatar: alexAvatar, ["running late", "yes its still stuck to the fridge door"])
+        let out = try #require(s.assign(sent: ["yes its still stuck to the fridge door"]))
+        #expect(out.learned.map(\.print) == [alexAvatar])
+    }
+
     @Test func learnedAvatarFindsTheWriter() throws {
         var s = ListScreen()
         s.group("Rosa Lee 10:12 AM", avatar: rosaAvatar, ["Passed my driving test!"])

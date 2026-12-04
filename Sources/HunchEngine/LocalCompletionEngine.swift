@@ -196,9 +196,11 @@ public final class LocalCompletionEngine: CompletionEngine {
         let fieldKey = Self.fieldKey(request.context.field)
         let screenStarts = self.screenStarts
         let input: PromptInput = {
+            var base = request.input
+            if LeanPrompt.applies(to: profile.family) { LeanPrompt.apply(&base) }
             let sticky = PromptCacheSwitches.screenStickyLines
-            guard screenWindow || sticky, let screen = request.input.screenContext else { return request.input }
-            var i = request.input
+            guard screenWindow || sticky, let screen = base.screenContext else { return base }
+            var i = base
             if sticky {
                 // A prewarm frames the same kept text as the request after it, without moving the memory.
                 let lines = screen.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
@@ -524,13 +526,16 @@ extension LocalCompletionEngine {
     }
 
     static func postContext(_ input: PromptInput, decode: DecodeConfig, requiredPrefix: String) -> PostContext {
-        PostContext(before: input.before, after: input.after, requiredPrefix: requiredPrefix,
+        var context = PostContext(before: input.before, after: input.after, requiredPrefix: requiredPrefix,
                     allowNewlines: input.allowNewlines && decode.allowNewline,
                     maxWords: decode.wordCeiling, styleExamples: input.styleExamples,
                     allowedScripts: input.allowedScripts,
                     preferredHanScript: input.preferredHanScript,
                     quoteStyle: input.quoteStyle, allowsURLs: PostContext.allowsURLs(on: input.surface),
                     surface: input.surface, screenText: input.screenContext)
+        context.placeText = placeDescription(appName: input.appName, domain: input.domain,
+                                             windowTitle: input.windowTitle, field: input.fieldLabel)
+        return context
     }
 }
 

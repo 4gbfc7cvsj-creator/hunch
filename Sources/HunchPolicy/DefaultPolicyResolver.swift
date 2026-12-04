@@ -25,7 +25,7 @@ extension AppPolicy {
         if let v = p.screenContextAllowed { r.screenContextAllowed = v }
         if let v = p.learningAllowed { r.learningAllowed = v }
         if let v = p.personalInfoAllowed { r.personalInfoAllowed = v }
-        if let v = p.instructionsReplaceGlobal { r.instructionsReplaceGlobal = v }
+        if let v = p.tone { r.tone = v }
         if let v = p.fontSizeAdjustmentFactor { r.fontSizeAdjustmentFactor = v }
         if let v = p.verticalAlignmentOffset { r.verticalAlignmentOffset = v }
         if let v = p.greySuggestionColorEnabled { r.greySuggestionColorEnabled = v }

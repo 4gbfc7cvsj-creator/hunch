@@ -56,6 +56,12 @@ import HunchCore
         s.autocorrectEnabled = true
         s.autocorrectStrength = .balanced
         #expect(!SettingsSearch.Requirement.strongAutocorrect.isMet(s))
+        // The reread pause shows only with Strong and automatic fixes (code-review-3 P2-14).
+        s.autocorrectStrength = .strong
+        s.autocorrectFixAutomatically = false
+        #expect(!SettingsSearch.Requirement.strongAutocorrect.isMet(s))
+        s.autocorrectFixAutomatically = true
+        #expect(SettingsSearch.Requirement.strongAutocorrect.isMet(s))
     }
 
     @Test func placeSettingsSeeOverrides() {

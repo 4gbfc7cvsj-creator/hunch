@@ -1,0 +1,7 @@
+[
+  {"id": "S", "mode": "app"},
+  {"id": "R", "mode": "app", "categories": {
+    "casual": "This conversation is casual: write the way I write in it, relaxed and friendly, with contractions; lowercase and short replies are fine. Answer what they said in my own words; don't reuse their phrasing.",
+    "formal": "This conversation is formal: write the way I write in it, polite and professional, in complete sentences with proper capitals and punctuation. Answer what they said in my own words; don't reuse their phrasing."
+  }}
+]

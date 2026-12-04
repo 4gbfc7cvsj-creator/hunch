@@ -1,4 +1,5 @@
 import AppKit
+import Carbon.HIToolbox
 import CoreText
 import Foundation
 import HunchCore
@@ -79,6 +80,8 @@ final class SuggestionCoordinator {
         /// Host text to strike through (autocorrect), nil for emoji.
         let struckText: String?
         var geometry: CaretGeometry
+        /// A direct prompt: Tab sends it instead of inserting `replacement`.
+        var directPrompt: DirectPromptAsk? = nil
     }
     private var emojiGhost: ReplacementGhost?
     /// Autocorrect: a finder built with the current learned words (they change over time).
@@ -97,6 +100,12 @@ final class SuggestionCoordinator {
     private var emojiRepublisher: Task<Void, Never>?
     /// Escape on an emoji ghost: don't offer it again for the same text.
     private var dismissedEmojiBefore: (field: FieldID, before: String)?
+    /// Tab was pressed on a direct-prompt hint: open the answer panel.
+    var onDirectPrompt: ((DirectPromptAsk) -> Void)?
+    /// A panel's local model is writing (a Write for me draft, a direct prompt answer): typing in
+    /// Hunch's own panel boxes gets no help until it is done, so no request interrupts it.
+    var ownPanelBusy: () -> Bool = { false }
+    private let ownPID = ProcessInfo.processInfo.processIdentifier
     /// Tells when a shown fix was skipped (typed past or Escape), so the word can be learned.
     private var correctionSkips = CorrectionSkipTracker<FieldID>()
     /// Autocorrect catch-up and "Apply Corrections Automatically" (set by the app delegate).
@@ -113,6 +122,7 @@ final class SuggestionCoordinator {
             // after the fixed one is then checked too).
             autocorrect?.onFinished = { [weak self] expected in self?.replaySkippedRead(expectedBefore: expected) }
             autocorrect?.onEditStarted = { [weak self] in self?.send(.editBehindCaret) }
+            autocorrect?.onFixMoment = { [weak self] delta, field in self?.noteFixMoment(delta, field: field) }
         }
     }
     /// The keyboard monitor's recent key presses with their timing ("Apply Corrections Automatically" weighs
@@ -176,6 +186,10 @@ final class SuggestionCoordinator {
     /// The suggestion style picked with the style keys, for the rest of this field (nil = never
     /// pressed here; an id of nil = back on the app's own instructions, tag still shown).
     private var activeStyle: (field: FieldID, id: String?)?
+    /// Styles picked per conversation (window titles on only), saved as hashed keys.
+    private lazy var stickyStyles = StickyStyles.load(from: Self.stickyStylesURL)
+    static let stickyStylesURL = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        .appendingPathComponent("Hunch/sticky-styles.json")
     /// Shows the active style's name by the caret (nil hides it).
     private let styleTag: (StyleTagNames?, CGRect?) -> Void
     /// The field whose style tag a style key brought up. It stays up while the user steps through
@@ -208,6 +222,20 @@ final class SuggestionCoordinator {
     /// The last look per field, successful or not: re-checked at most this often while typing.
     private var lastLocate: (field: FieldID, at: ContinuousClock.Instant)?
     static let relocateInterval: Duration = .milliseconds(1500)
+    /// Google Docs (`DocsCanvas`): where the caret's line was found on screen, per field.
+    private let docsLocator = DocsCaretLocator()
+    private var docsAnchor: (field: FieldID, anchor: DocsLineAnchor)?
+    /// The field last read holding a spreadsheet formula, so the skip is logged once per formula.
+    private var formulaField: FieldID?
+    /// The last read had the host's own suggestion showing, so the skip is logged once per showing.
+    private var hostSuggestionLogged = false
+    /// The face the last Docs line fitted in (Chrome names none), tried first next time.
+    private var docsFittedFace: FontHint?
+    /// The field whose ghost `draw` kept off screen for want of a caret: Tab and the other keys
+    /// must not take a suggestion the user can't see.
+    private var hiddenForNoCaret: FieldID?
+    /// While an anchor holds, the page is looked at again this often anyway (it may have scrolled).
+    static let docsRefreshInterval: Duration = .seconds(4)
     /// The latest context's geometry as the reader gave it, before `placedGeometry`.
     private var latestRawGeometry: (field: FieldID, geometry: CaretGeometry)?
     /// The same after `placedGeometry`: where the ghost goes (dynamic length's room is measured from it).
@@ -219,10 +247,17 @@ final class SuggestionCoordinator {
     var latestSuggestionContext: (context: TextContext, geometry: CaretGeometry)? {
         guard let latest = latestContext, settings().enabled,
               policy(bundleID: latest.context.app.bundleID, urlHost: latest.context.urlHost).enabled else { return nil }
+        // Docs: the caret found on screen (write-for-me opens there), not the hidden box at the page's top.
+        if Self.isDocsBox(latest.geometry, context: latest.context), let placed = latestPlacedGeometry,
+           placed.field == latest.context.field, !Self.isNowhere(placed.geometry) {
+            return (latest.context, placed.geometry)
+        }
         return latest
     }
     /// Why focus was last blocked, while it still is (for dictation's privacy check).
     private var latestBlock: (reason: BlockReason, app: AppIdentity?)?
+    /// The Docs box last logged as skipped for having no screen context (one log line per field).
+    private var docsNoScreenLogged: FieldID?
 
     /// Wait before asking the model: the typing pause from Settings (0...1000 ms; 0 = none).
     private var requestDelay: Duration {
@@ -294,6 +329,13 @@ final class SuggestionCoordinator {
                 send(.blocked)
                 return
             }
+            let inOwnPanel = context.app.pid == ownPID
+            if inOwnPanel, ownPanelBusy() {
+                latestContext = nil
+                latestBefore = nil
+                send(.blocked)
+                return
+            }
             setEditableFocus(true)
             // Key presses typed in another field are not this field's words.
             if let previous = latestBefore?.field, previous != context.field { resetKeyTiming() }
@@ -307,12 +349,33 @@ final class SuggestionCoordinator {
             latestBlock = nil
             let geometry = placedGeometry(rawGeometry, context: context)
             latestPlacedGeometry = (context.field, geometry)
+            watchDocsScroll(Self.isDocsBox(rawGeometry, context: context))
+            // A prefix and a prompt before the caret: only the "Tab to ask" hint shows. The prompt is
+            // not typing to learn from, correct or complete.
+            if !inOwnPanel, showDirectPromptIfTriggered(context, geometry: geometry, policy: policy) {
+                latestBefore = (context.field, context.before)
+                latestSurface = context.metadata.surface
+                latestEditState = (context.field, context.selectionLength > 0, context.hasMarkedText)
+                return
+            }
             // Autocorrect works with suggestions off (globally or for this app); everything else that
             // reads the field (screen context, learning, suggestion requests) waits for suggestions.
-            let suggestionsOn = settings().enabled && policy.enabled
+            // Docs' hidden box: its caret is found by capturing the window, so no screen context
+            // (global or the site's) means no suggestions there (job 121).
+            let docsAllowed = DocsCanvas.suggestionsAllowed(
+                isDocsBox: Self.isDocsBox(rawGeometry, context: context),
+                screenContext: settings().screenContextEnabled && policy.screenContextAllowed)
+            if !docsAllowed, docsNoScreenLogged != context.field {
+                Self.perf("skip: docs needs screen context app=\(context.urlHost ?? context.app.bundleID)")
+            }
+            docsNoScreenLogged = docsAllowed ? nil : context.field
+            let suggestionsOn = settings().enabled && policy.enabled && docsAllowed
             if suggestionsOn { learnEmptyFieldStart(context, geometry: rawGeometry) }
+            // Only where suggestions are on: Safari (Private by default) gets no Docs hint.
+            showDocsBrailleHintIfNeeded(context, geometry: rawGeometry, suggestionsOn: suggestionsOn)
             // Typing in an app or site lists it in Settings → Apps.
             if !context.before.isEmpty { notePlaceUsed(context) }
+            newAppChip.noteContext(context, geometry: rawGeometry)
             if suggestionsOn { screen?.noteContext(context, geometry: geometry, policy: policy) }
             autocorrect?.preContext(context)
             if suggestionsOn {
@@ -355,18 +418,29 @@ final class SuggestionCoordinator {
             if !suggestionsOn, !shell, correctionMode(policy).usesModel, autocorrect?.fixesAutomatically(policy) == true {
                 prewarmIfNewField(context, policy: policy, autocorrectOnly: true)
             }
-            if !shell, showEmojiIfTriggered(context, geometry: geometry, policy: policy) { return }
-            if !shell, showCorrectionIfMisspelled(context, geometry: geometry, policy: policy) { return }
+            // A spreadsheet formula: no emoji, no fixes, and the session asks for nothing.
+            let formula = SpreadsheetFormula.isFormula(before: context.before, beforeIsCut: context.beforeIsCut)
+            if formula, formulaField != context.field {
+                Self.perf("skip: spreadsheet formula app=\(context.urlHost ?? context.app.bundleID)")
+            }
+            formulaField = formula ? context.field : nil
+            if !shell, !formula, showEmojiIfTriggered(context, geometry: geometry, policy: policy) { return }
+            if !shell, !formula, showCorrectionIfMisspelled(context, geometry: geometry, policy: policy) { return }
             guard suggestionsOn else {
                 send(.blocked)
                 return
             }
+            if context.hostSuggestionShowing, !hostSuggestionLogged {
+                Self.perf("skip: host suggestion showing app=\(context.urlHost ?? context.app.bundleID)")
+            }
+            hostSuggestionLogged = context.hostSuggestionShowing
             prewarmIfNewField(context, policy: policy)
             locateTypedTextIfNeeded(context, geometry: rawGeometry, policy: policy)
             send(.context(context, geometry, midLineEnabled: policy.midLineEnabled,
                           minWords: shell ? 0 : HunchSettings.requiredWords(
                               start: policy.minWordsBeforeSuggesting ?? settings().minWordsBeforeSuggesting)))
         case .blocked(let reason, let app):
+            newAppChip.noteBlocked(app: app)
             latestContext = nil
             latestBlock = (reason, app)
             onBlocked(reason, app)
@@ -384,6 +458,7 @@ final class SuggestionCoordinator {
             learning?.noteFocusEnded()
             resetKeyTiming()
             dismissStyleTag()
+            hideFloatingCards()
             send(.blocked)
         case .focusLost:
             latestContext = nil
@@ -402,6 +477,7 @@ final class SuggestionCoordinator {
             learning?.noteFocusEnded()
             resetKeyTiming()
             dismissStyleTag()
+            hideFloatingCards()
             send(.focusLost)
         }
     }
@@ -575,8 +651,41 @@ final class SuggestionCoordinator {
         SuggestionRequestBuilder.aboutWriter(aboutMe: aboutMe, fullName: NSFullUserName(), loginName: NSUserName())
     }
 
-    /// The app's or site's instructions replace "How I write": switched on and actually present.
-    static func replacesGlobal(_ policy: AppPolicy) -> Bool { SuggestionRequestBuilder.replacesGlobal(policy) }
+    /// A conversation's tone (`ThreadTone`) kept per conversation (`ConversationKey`), read again when the
+    /// number of messages on screen changes (`ThreadToneCache`).
+    private var threadTones = ThreadToneCache()
+
+    /// The tone of the conversation around `context` (nil when the screen shows no thread or no clear tone),
+    /// how it was reached, and the conversation it is kept under (nil: this field only).
+    private func threadToneReading(for context: TextContext, screen excerpt: String?)
+        -> (reading: ThreadToneReading, conversation: String?) {
+        let conversation = ConversationKey.make(bundleID: context.app.bundleID, urlHost: context.urlHost,
+                                                windowTitle: context.windowTitle, appName: context.app.localizedName)
+        let key = conversation ?? "field:\(context.field.pid):\(context.field.elementHash)"
+        let reading = threadTones.reading(key: key, screen: excerpt, surface: context.metadata.surface,
+                                          writerName: NSFullUserName())
+        return (reading, conversation)
+    }
+
+    /// The console's tone line for a request (crunch job 107); nil while the console is closed.
+    private func toneDiagnostic(_ tone: (reading: ThreadToneReading, conversation: String?), context: TextContext,
+                                policy: AppPolicy, style: String?) -> String? {
+        guard DiagnosticRecorder.shared.isEnabled else { return nil }
+        let resolved = policies.resolve(bundleID: context.app.bundleID, urlHost: context.urlHost)
+        let category = resolved.sources.lazy.compactMap { key -> String? in
+            if case .category(let name) = key { return name } else { return nil }
+        }.first
+        let line = tone.reading.consoleLine(style: style, placeTone: policy.tone, category: category)
+        let kept: String
+        if let conversation = tone.conversation {
+            // The key carries the window title: shown only where titles are allowed as context.
+            kept = settings().windowTitleContextEnabled ? "Kept for the conversation \"\(conversation)\""
+                : "Kept for this conversation (named by its window title, hidden while window titles are off as context)"
+        } else {
+            kept = "Kept for this text field only (no conversation name in the window title)"
+        }
+        return line + "\n" + kept
+    }
 
     /// A completion suggestion (not an emoji or spelling fix) is showing.
     var showsSuggestion: Bool { emojiGhost == nil && session.visibleGhost != nil }
@@ -659,8 +768,14 @@ final class SuggestionCoordinator {
         guard emojiGhost == nil, let ghost = session.visibleGhost else { return }
         let styles = settings().suggestionStyles
         guard !SuggestionStyleRing.usable(styles).isEmpty else { return }
-        let next = SuggestionStyleRing.step(from: style(for: ghost.field)?.id, forward: forward, styles: styles)
+        let current = latestContext.flatMap { $0.0.field == ghost.field ? style(for: $0.0) : nil }
+        let next = SuggestionStyleRing.step(from: current?.id, forward: forward, styles: styles)
         activeStyle = (ghost.field, next)
+        // With window titles on, the pick sticks to this conversation (back to the automatic tone forgets it).
+        if let context = latestContext?.0, context.field == ghost.field, let key = stickyKey(for: context) {
+            stickyStyles.set(next, for: key)
+            stickyStyles.save(to: Self.stickyStylesURL)
+        }
         styleTagField = ghost.field
         noAlternativesFor = nil
         send(.forceActivate)
@@ -681,15 +796,25 @@ final class SuggestionCoordinator {
     /// app's own chip is named after where its instructions come from (the app, site or category).
     private func styleTagNames(for ghost: GhostState) -> StyleTagNames? {
         guard styleTagField == ghost.field, let active = activeStyle, active.field == ghost.field else { return nil }
-        let source = policies.resolve(bundleID: ghost.app.bundleID, urlHost: ghost.urlHost).instructionsSource
-        let own = StyleTagNames.ownName(source: source, appName: ghost.app.localizedName)
-        return SuggestionStyleRing.tag(for: active.id, styles: settings().suggestionStyles, ownName: own)
+        // Between the last style and the first: the automatic tone (the conversation's, else the place's).
+        return SuggestionStyleRing.tag(for: active.id, styles: settings().suggestionStyles, ownName: "Auto")
     }
 
-    /// The style in use for `field`, if one is on and still enabled.
-    private func style(for field: FieldID) -> SuggestionStyle? {
-        guard let active = activeStyle, active.field == field else { return nil }
-        return SuggestionStyleRing.style(active.id, in: settings().suggestionStyles)
+    /// The style in use for the field, if one is on and still enabled: picked in this field, else (window
+    /// titles on) the one picked earlier in this conversation.
+    private func style(for context: TextContext) -> SuggestionStyle? {
+        let id: String?
+        if let active = activeStyle, active.field == context.field { id = active.id }
+        else if let key = stickyKey(for: context) { id = stickyStyles.style(for: key) }
+        else { id = nil }
+        return SuggestionStyleRing.style(id, in: settings().suggestionStyles)
+    }
+
+    /// The conversation a picked style sticks to: only while window titles are allowed as context.
+    private func stickyKey(for context: TextContext) -> String? {
+        guard settings().windowTitleContextEnabled else { return nil }
+        return ConversationKey.make(bundleID: context.app.bundleID, urlHost: context.urlHost,
+                                    windowTitle: context.windowTitle, appName: context.app.localizedName)
     }
 
     /// Alternatives for the visible suggestion: the same request with first-token fan-out 3 (the
@@ -801,6 +926,32 @@ final class SuggestionCoordinator {
         return true
     }
 
+    /// Shows the "Tab to ask" hint when the caret follows a direct-prompt prefix and a prompt; true
+    /// when it took the context. Works with suggestions off globally (a prompt is asked for), never in an app
+    /// where Hunch is off.
+    private func showDirectPromptIfTriggered(_ context: TextContext, geometry: CaretGeometry, policy: AppPolicy) -> Bool {
+        // Not where Hunch is off for the app, and only on-Mac models where the app is local only (the user,
+        // 2026-12-04; job 61 S2).
+        let models = PromptModel.usable(settings().directPrompts, localOnly: LocalOnly.isOn(policy))
+        guard policy.enabled, !models.isEmpty, !context.hasMarkedText, context.selectionLength == 0,
+              geometry.quality >= .derived,
+              !(dismissedEmojiBefore?.field == context.field && dismissedEmojiBefore?.before == context.before),
+              let match = DirectPromptTrigger.detect(before: context.before, prefixes: models.map(\.prefix))
+        else { return false }
+        let model = models[match.modelIndex]
+        send(.escape(pauseBriefly: false))
+        holdReleaser?.cancel()
+        holdReleaser = nil
+        let ask = DirectPromptAsk(model: model, prompt: match.prompt, span: match.span, context: context,
+                                  geometry: geometry, policy: policy)
+        let hint = "  ⇥ Ask \(model.name)"
+        showReplacement(ReplacementGhost(field: context.field, app: context.app, urlHost: context.urlHost,
+                                         before: context.before, deleteCount: 0, replacement: "",
+                                         display: hint, struckText: nil, geometry: geometry, directPrompt: ask),
+                        context: context, policy: policy)
+        return true
+    }
+
     /// Autocorrect: the last word before the caret is misspelled → show the fix (word struck through,
     /// correction after it); Tab replaces it. True when correction mode took the context. Follows the
     /// app's or site's policy (base: the general autocorrect setting).
@@ -861,6 +1012,7 @@ final class SuggestionCoordinator {
                                          geometry: geometry),
                         context: context, policy: policy)
         autocorrect?.noteShown(context, proposal: proposal)
+        showNewAppChipIfNeeded()
         return true
     }
 
@@ -912,6 +1064,7 @@ final class SuggestionCoordinator {
         rewriteTimer = nil
         guard let autocorrect, correctionMode(policy).rewritesAtPauses, autocorrect.fixesAutomatically(policy),
               AutocorrectFollowUp.catchUpSurface(context.metadata.surface), context.selectionLength == 0,
+              !SpreadsheetFormula.isFormula(before: context.before, beforeIsCut: context.beforeIsCut),
               engine(policy) is any FieldRewriting,
               context.before.contains(where: \.isLetter) else { return }
         let last = context.before.last, previous = context.before.dropLast().last
@@ -1076,6 +1229,11 @@ final class SuggestionCoordinator {
 
     private func acceptEmoji(_ ghost: ReplacementGhost) {
         clearEmoji()
+        if let ask = ghost.directPrompt {
+            guard latestBefore?.field == ghost.field, latestBefore?.before == ghost.before else { return }
+            onDirectPrompt?(ask)
+            return
+        }
         // A fix (not an emoji) was taken: a small signal against learning that word.
         if ghost.struckText != nil, let word = correctionSkips.accepted() { learning?.noteCorrectionAccepted(word) }
         if ghost.struckText != nil { autocorrect?.noteAccepted() }
@@ -1126,7 +1284,8 @@ final class SuggestionCoordinator {
               !HeldBackFit.afterSentenceEnd(context.before),
               session.visibleGhost == nil, emojiGhost == nil,
               let latest = latestContext, latest.context.field == context.field, latest.context.before == context.before,
-              let placed = latestPlacedGeometry, placed.field == context.field else { return }
+              let placed = latestPlacedGeometry, placed.field == context.field,
+              !Self.isNowhere(placed.geometry) else { return }
         // Already up for this text: drawing it again would restart its fade.
         if let hint = heldBackHint, hint.field == context.field, hint.before == context.before { return }
         let policy = policy(bundleID: context.app.bundleID, urlHost: context.urlHost)
@@ -1135,7 +1294,12 @@ final class SuggestionCoordinator {
         // The presenter picks one that fits the room left on the line.
         presentation.heldBackChoices = HunchSettings.heldBackPlaceholders
         // Where the suggestion would go; mirror mode redraws real text, so the line below instead.
-        if chooseMode(placed.geometry, field: context.field, caretAtLineEnd: context.caretAtLineEnd, policy: policy) != .inline {
+        let card = chooseMode(placed.geometry, field: context.field, caretAtLineEnd: context.caretAtLineEnd,
+                              policy: policy) != .inline
+        // Never over the field's own text: not mid-line, and not on the line below when there's text after.
+        guard !HeldBackFit.coversText(after: context.after, caretAtLineEnd: context.caretAtLineEnd, card: card)
+        else { return }
+        if card {
             presentation.mode = .card
             presentation.measuredBaseline = nil
         }
@@ -1236,6 +1400,7 @@ final class SuggestionCoordinator {
             startRequest(id: id, context: context)
         case let .insert(text, app, urlHost):
             lastAcceptAt = .now
+            newAppChip.noteAccepted(bundleID: app.bundleID, urlHost: urlHost)
             learning?.noteAccepted(text)
             outcomes.noteAccepted(text)
             let preBefore = latestBefore
@@ -1258,6 +1423,15 @@ final class SuggestionCoordinator {
     }
 
     private func draw(_ ghost: GhostState, policy: AppPolicy) {
+        // A caret that is nowhere (off every display, or a Docs line not found yet): no ghost at
+        // all, rather than a card in a screen corner.
+        if Self.isNowhere(ghost.geometry) {
+            hiddenForNoCaret = ghost.field
+            mirrorShown = false
+            presenter.hide()
+            return
+        }
+        hiddenForNoCaret = nil
         var mode = chooseMode(ghost.geometry, field: ghost.field, caretAtLineEnd: ghost.caretAtLineEnd,
                               policy: policy)
         if mode == .mirror, session.acceptedTextLanding {
@@ -1487,7 +1661,8 @@ final class SuggestionCoordinator {
     /// only has an estimate, where this app's text was seen to start.
     func effectGeometry(_ geometry: CaretGeometry, context: TextContext) -> CaretGeometry {
         let placed = placedGeometry(geometry, context: context)
-        guard placed.quality < .derived, let field = placed.fieldFrame,
+        // Docs: the caret is only where its line was found on screen, never the hidden box.
+        guard placed.quality < .derived, !Self.isDocsBox(geometry, context: context), let field = placed.fieldFrame,
               context.before.isEmpty, context.after.allSatisfy(\.isNewline),
               let start = emptyFieldStarts[Self.emptyFieldKey(context)] else { return placed }
         var out = placed
@@ -1500,6 +1675,7 @@ final class SuggestionCoordinator {
     /// The reader's geometry, or, for a field with no text positions whose typed line was found on
     /// screen, a caret after that line ("derived", so Automatic draws inline).
     private func placedGeometry(_ geometry: CaretGeometry, context: TextContext) -> CaretGeometry {
+        if Self.isDocsBox(geometry, context: context) { return docsGeometry(geometry, context: context) }
         guard Self.canPlace(geometry, context: context), let frame = geometry.fieldFrame,
               let anchor = typedAnchors.anchor(for: Self.anchorKey(context.app, frame: frame)) else { return geometry }
         let font = TextCalibrationProbe.font(for: geometry.font, size: anchor.pointSize)
@@ -1516,6 +1692,10 @@ final class SuggestionCoordinator {
     /// Looks for the typed line on screen when the reader could only estimate the caret, while
     /// typing at most every `relocateInterval` (`TypedAnchorBook` decides what a look changes).
     private func locateTypedTextIfNeeded(_ context: TextContext, geometry: CaretGeometry, policy: AppPolicy) {
+        if Self.isDocsBox(geometry, context: context) {
+            locateDocsLineIfNeeded(context, geometry: geometry, policy: policy)
+            return
+        }
         guard locating == nil, policy.screenContextAllowed, Self.canPlace(geometry, context: context),
               TypedTextAnchor.isEligible(before: context.before), let frame = geometry.fieldFrame else { return }
         if let last = lastLocate, last.field == context.field, ContinuousClock.now - last.at < Self.relocateInterval {
@@ -1544,15 +1724,329 @@ final class SuggestionCoordinator {
         }
     }
 
+    /// A caret on no display, or a Docs line not found yet (`docsGeometry`): nothing to draw at.
+    private static func isNowhere(_ geometry: CaretGeometry) -> Bool {
+        geometry.quality == .none && geometry.caretRect == .zero
+    }
+
+    // MARK: Google Docs
+
+    /// True for Google Docs' hidden input box (`DocsCanvas`).
+    private static func isDocsBox(_ geometry: CaretGeometry, context: TextContext) -> Bool {
+        DocsCanvas.isHiddenInputBox(urlHost: context.urlHost, fieldFrame: geometry.fieldFrame,
+                                    displays: NSScreen.screens.map(\.frame))
+    }
+
+    /// The face Docs text is drawn and measured in: the reported one, else Docs' default (Arial).
+    private static func docsFace(_ geometry: CaretGeometry, size: CGFloat, fitted: FontHint? = nil) -> FontHint {
+        var face = geometry.font ?? FontHint()
+        if face.name == nil && face.family == nil {
+            // Chrome names no face: the one the line fitted in on screen, else Docs' default.
+            face.name = fitted?.name ?? "ArialMT"
+            face.family = fitted?.family ?? "Arial"
+        }
+        face.pointSize = size
+        face.sizeFactor = 1
+        return face
+    }
+
+    /// Docs carets inside a paragraph (crunch job 69): found on screen from the text on both sides
+    /// of the caret. On by default (the user, 2026-12-02); off with `defaults write <bundle id>
+    /// HunchDocsMidParagraph -bool NO` or `HUNCH_DOCS_MID_PARAGRAPH=0`.
+    static let docsMidParagraph: Bool = {
+        if let env = ProcessInfo.processInfo.environment["HUNCH_DOCS_MID_PARAGRAPH"] { return env == "1" }
+        return UserDefaults.standard.object(forKey: "HunchDocsMidParagraph") as? Bool ?? true
+    }()
+
+    /// The caret after the paragraph's text on the line found on screen; "nowhere" (no ghost)
+    /// until that line is found, mid-paragraph (unless `docsMidParagraph`), or once the anchor no
+    /// longer holds.
+    private func docsGeometry(_ geometry: CaretGeometry, context: TextContext) -> CaretGeometry {
+        var nowhere = geometry
+        nowhere.caretRect = .zero
+        nowhere.quality = .none
+        let atParagraphEnd = context.after.replacingOccurrences(of: "\u{200B}", with: "")
+            .first.map(\.isNewline) ?? true
+        guard atParagraphEnd || Self.docsMidParagraph, context.selectionLength == 0, !context.hasMarkedText,
+              let held = docsAnchor, held.field == context.field else { return nowhere }
+        let face = Self.docsFace(geometry, size: held.anchor.pointSize, fitted: held.anchor.face)
+        let font = TextCalibrationProbe.font(for: face, size: held.anchor.pointSize)
+        guard let caret = held.anchor.caret(paragraph: DocsCanvas.paragraphBefore(context.before), font: font)
+        else { return nowhere }
+        var placed = geometry
+        placed.caretRect = caret
+        placed.quality = .derived
+        placed.font = face
+        placed.lineStartX = nil
+        // The hidden box isn't the text column (it starts at the editor's left in Chrome): room
+        // checks stop at the column found on screen instead.
+        placed.fieldFrame = held.anchor.columnFrame
+        return placed
+    }
+
+    /// Looks for the caret's line on the Docs page when there is no anchor for this field, the
+    /// anchor stopped holding, or a while has passed (the page may have scrolled).
+    private func locateDocsLineIfNeeded(_ context: TextContext, geometry: CaretGeometry, policy: AppPolicy) {
+        // The capture only places the caret (a few numbers are kept, never its text), and Docs has
+        // no other way to show where the caret is.
+        // Screen context off: the window isn't captured (job 121; suggestions are off there too).
+        guard locating == nil, settings().screenContextEnabled, policy.screenContextAllowed,
+              !DocsCanvas.isBrailleOff(before: context.before, after: context.after) else { return }
+        let paragraph = DocsCanvas.paragraphBefore(context.before)
+        guard paragraph.filter({ !$0.isWhitespace }).count >= DocsCanvas.minimumLineCharacters else { return }
+        let holds = docsGeometry(geometry, context: context).quality == .derived
+        let since = lastLocate.flatMap { $0.field == context.field ? ContinuousClock.now - $0.at : nil }
+        // A line whose alignment isn't known yet is looked at again sooner: a centered one (Slides
+        // titles) drifts by half of what is typed until a second look shows it.
+        let settled = holds && (docsAnchor?.anchor.alignmentKnown ?? false)
+        if let since, since < (settled ? Self.docsRefreshInterval : Self.relocateInterval) { return }
+        guard let window = Self.frontWindowFrame(pid: context.field.pid) else { return }
+        lastLocate = (context.field, .now)
+        let locator = docsLocator
+        let field = context.field
+        let font = geometry.font
+        let preferredFace = docsFittedFace
+        let near = docsAnchor.flatMap { $0.field == context.field ? $0.anchor.screenLine : nil }
+        let after = Self.docsMidParagraph ? DocsCanvas.paragraphAfter(context.after) : ""
+        let scrolls = docsScrolls
+        let document = context.before + context.after
+        locating = Task { [weak self] in
+            let anchor = await locator.locate(pid: field.pid, windowFrame: window, paragraph: paragraph, after: after,
+                                              document: document, font: font, preferredFace: preferredFace, near: near,
+                                              ownPid: ProcessInfo.processInfo.processIdentifier)
+            guard let self else { return }
+            self.locating = nil
+            guard self.latestBefore?.field == field else { return }
+            // The page scrolled while looking: the capture may show it mid-way. The look after the
+            // scroll settles counts instead.
+            guard self.docsScrolls == scrolls else { return }
+            Self.perf("docs locate: \(anchor == nil ? "not found" : "found") size=\(anchor.map { String(format: "%.1f", $0.pointSize) } ?? "-")")
+            if var anchor {
+                if let previous = self.docsAnchor, previous.field == field {
+                    anchor = Self.withAlignment(anchor, previous: previous.anchor)
+                }
+                self.docsAnchor = (field, anchor)
+                self.docsFittedFace = anchor.face
+            } else if self.docsAnchor?.field == field {
+                // The line wasn't found again: what was found before may be stale.
+                self.docsAnchor = nil
+            }
+            self.redrawPlaced(field: field)
+        }
+    }
+
+    /// `anchor` with the alignment two looks at the same line show, else the one known before.
+    private static func withAlignment(_ anchor: DocsLineAnchor, previous: DocsLineAnchor) -> DocsLineAnchor {
+        var anchor = anchor
+        if let seen = DocsCaretLocator.alignment(previous: previous, current: anchor) {
+            anchor.alignment = seen
+            anchor.alignmentKnown = true
+            if seen != .left { perf("docs locate: line aligned \(seen.rawValue)") }
+        } else if abs(previous.baseline - anchor.baseline) < 2 {  // same line: keep what was known
+            anchor.alignment = previous.alignment
+            anchor.alignmentKnown = previous.alignmentKnown
+        }
+        return anchor
+    }
+
+    // MARK: New-app chip
+
+    /// The new-app chip (`NewAppChipController`); its hooks are set by the app delegate.
+    let newAppChip = NewAppChipController()
+
+    /// A suggestion or fix showed up in the field the user is in: the chip, if its place has one pending.
+    private func showNewAppChipIfNeeded() {
+        guard let (context, raw) = latestContext, !docsBrailleHint.isShowing else { return }
+        newAppChip.trigger(context, geometry: raw, policy: policy(bundleID: context.app.bundleID, urlHost: context.urlHost))
+    }
+
+    /// A fix went in (+1) or was taken back (−1) in `field`.
+    private func noteFixMoment(_ delta: Int, field: FieldID) {
+        guard let context = latestContext?.context, context.field == field else { return }
+        newAppChip.noteFix(delta, bundleID: context.app.bundleID, urlHost: context.urlHost)
+        if delta > 0 { showNewAppChipIfNeeded() }
+    }
+
+    // MARK: Style keys hint
+
+    private let styleKeysHint = StyleKeysHintPanel()
+
+    /// The one-time style keys hint (`StyleKeysHint`) on the suggestion just shown, in an app where the
+    /// new-app chip was closed with suggestions left on. It stays until Got It (the hint is then done) or focus
+    /// leaves the fields Hunch serves (it comes back on a later suggestion).
+    private func showStyleKeysHintIfNeeded() {
+        guard !styleKeysHint.isShowing, let ghost = session.visibleGhost else { return }
+        let defaults = UserDefaults.standard
+        let eligible = (defaults.stringArray(forKey: StyleKeysHint.eligibleAppsKey) ?? []).contains(ghost.app.bundleID)
+        let settings = settings()
+        guard StyleKeysHint.shouldShow(shown: defaults.bool(forKey: StyleKeysHint.shownKey), eligibleApp: eligible,
+                                       stylesUsable: !SuggestionStyleRing.usable(settings.suggestionStyles).isEmpty,
+                                       otherCardShowing: newAppChip.isShowing || docsBrailleHint.isShowing)
+        else { return }
+        let caret = ghost.geometry.caretRect
+        let body = StyleKeysHint.body(next: settings.bindings.styleNext?.displayName,
+                                      previous: settings.bindings.stylePrevious?.displayName)
+        // Done once answered (Got It); hidden by a focus change before that, it shows again on a later suggestion.
+        styleKeysHint.show(topLeft: CGPoint(x: caret.minX, y: caret.minY - 8), body: body,
+                           icon: settings.menuBarIcon, onDismiss: { defaults.set(true, forKey: StyleKeysHint.shownKey) })
+        Self.perf("style-keys hint shown")
+    }
+
+    // MARK: Docs braille hint
+
+    private let docsBrailleHint = DocsBrailleHintPanel()
+
+    /// The one-time hint (`DocsBrailleHint`, off by default) while the focused Docs box holds only
+    /// Docs' placeholder; hidden again once text shows up or focus leaves Docs.
+    private func showDocsBrailleHintIfNeeded(_ context: TextContext, geometry: CaretGeometry, suggestionsOn: Bool) {
+        let isDocs = Self.isDocsBox(geometry, context: context)
+            && DocsBrailleHint.isDocsDocument(windowTitle: context.windowTitle)
+        let off = suggestionsOn && isDocs && DocsCanvas.isBrailleOff(before: context.before, after: context.after)
+        guard off else {
+            if docsBrailleHint.isShowing { docsBrailleHint.hide() }
+            return
+        }
+        guard DocsBrailleHint.shouldShow(enabled: DocsBrailleHint.enabled,
+                                         dismissed: UserDefaults.standard.bool(forKey: DocsBrailleHint.dismissedKey),
+                                         brailleOff: off, alreadyShowing: docsBrailleHint.isShowing),
+              let window = Self.frontWindowFrame(pid: context.field.pid) else { return }
+        // Chrome's box sits at the editor's top-left; Safari's is off screen, so the window's.
+        let box = geometry.fieldFrame.flatMap { frame in
+            NSScreen.screens.contains { $0.frame.intersects(frame) } ? frame : nil
+        }
+        let topLeft = box.map { CGPoint(x: $0.minX + 24, y: $0.maxY - 24) }
+            ?? CGPoint(x: window.minX + 120, y: window.maxY - 160)
+        let markDismissed = { UserDefaults.standard.set(true, forKey: DocsBrailleHint.dismissedKey) }
+        newAppChip.hide()
+        docsBrailleHint.show(topLeft: topLeft, icon: settings().menuBarIcon, onOpen: { [weak self] in
+            markDismissed()
+            self?.openDocsAccessibilitySettings(docsPID: context.field.pid)
+        }, onDismiss: markDismissed)
+        Self.perf("docs braille hint shown")
+    }
+
+    /// Opens Docs' Accessibility settings dialog through its menu search (Option-/, "accessibility",
+    /// Return), so the user ticks the boxes there; nothing is toggled blind. Each key goes only while Docs'
+    /// box still has focus in the front app and nothing holds secure input (`DocsBrailleHint.maySend`);
+    /// a focus change cancels the rest (`hideFloatingCards`).
+    private func openDocsAccessibilitySettings(docsPID: pid_t) {
+        let poster = CGKeyEventPoster()
+        brailleOpen?.cancel()
+        brailleOpen = Task { @MainActor [weak self] in
+            @MainActor func mayPost() -> Bool {
+                guard let self, !Task.isCancelled else { return false }
+                let stillDocs = self.latestContext.map {
+                    $0.context.field.pid == docsPID && Self.isDocsBox($0.geometry, context: $0.context)
+                } ?? false
+                return DocsBrailleHint.maySend(frontPID: NSWorkspace.shared.frontmostApplication?.processIdentifier,
+                                               docsPID: docsPID, stillDocsBox: stillDocs,
+                                               secureInput: IsSecureEventInputEnabled())
+            }
+            guard mayPost() else { return }
+            _ = poster.postKey(keyCode: UInt16(kVK_ANSI_Slash), flags: .maskAlternate)
+            try? await Task.sleep(for: .milliseconds(300))
+            guard mayPost() else { return }
+            for unit in DocsBrailleHint.menuSearchText.utf16 { _ = poster.postUnicode([unit]) }
+            try? await Task.sleep(for: .milliseconds(500))
+            guard mayPost() else { return }
+            _ = poster.postKey(keyCode: UInt16(kVK_Return))
+        }
+    }
+    private var brailleOpen: Task<Void, Never>?
+
+    /// Focus left every field Hunch serves (blocked, secure, or gone): the floating cards that point at a
+    /// field go too, the braille card's key steps stop, and the Docs scroll watch ends.
+    private func hideFloatingCards() {
+        brailleOpen?.cancel()
+        brailleOpen = nil
+        if docsBrailleHint.isShowing { docsBrailleHint.hide() }
+        if styleKeysHint.isShowing { styleKeysHint.hide() }
+        watchDocsScroll(false)
+    }
+
+    // MARK: Docs scrolling
+
+    /// Scroll-wheel events while a Docs field has focus: the page moves under a held anchor, so the
+    /// ghost hides at once and the line is looked for again once scrolling stops.
+    private var docsScrollMonitor: Any?
+    private var docsScrollSettle: Task<Void, Never>?
+    /// Counts scroll bursts, so a look that started before one is ignored.
+    private var docsScrolls = 0
+    /// Quiet time after the last scroll event before looking again.
+    static let docsScrollSettleTime: Duration = .milliseconds(350)
+
+    /// Watches the scroll wheel while the focused field is Docs' hidden box, and only then.
+    private func watchDocsScroll(_ on: Bool) {
+        if on, docsScrollMonitor == nil {
+            docsScrollMonitor = NSEvent.addGlobalMonitorForEvents(matching: .scrollWheel) { [weak self] _ in
+                MainActor.assumeIsolated { self?.docsScrolled() }
+            }
+        } else if !on, let monitor = docsScrollMonitor {
+            NSEvent.removeMonitor(monitor)
+            docsScrollMonitor = nil
+            docsScrollSettle?.cancel()
+            docsScrollSettle = nil
+        }
+    }
+
+    private func docsScrolled() {
+        guard let (context, _) = latestContext else { return }
+        let field = context.field
+        // The first event of a burst: only scrolling over the host's window moves the page.
+        if docsScrollSettle == nil {
+            guard let window = Self.frontWindowFrame(pid: field.pid), window.contains(NSEvent.mouseLocation) else { return }
+        }
+        docsScrolls += 1
+        if docsAnchor?.field == field {
+            docsAnchor = nil
+            redrawPlaced(field: field)
+        }
+        docsScrollSettle?.cancel()
+        docsScrollSettle = Task { [weak self] in
+            try? await Task.sleep(for: Self.docsScrollSettleTime)
+            guard !Task.isCancelled, let self else { return }
+            // A look still running from before the scroll is ignored when it ends; wait for it.
+            for _ in 0..<40 where self.locating != nil {
+                try? await Task.sleep(for: .milliseconds(100))
+                if Task.isCancelled { return }
+            }
+            self.docsScrollSettle = nil
+            guard let (latest, raw) = self.latestContext, latest.field == field,
+                  Self.isDocsBox(raw, context: latest) else { return }
+            self.lastLocate = nil
+            self.locateDocsLineIfNeeded(latest, geometry: raw,
+                                        policy: self.policy(bundleID: latest.app.bundleID, urlHost: latest.urlHost))
+        }
+    }
+
+    /// The frontmost on-screen window of `pid`, AppKit global coordinates.
+    static func frontWindowFrame(pid: pid_t) -> CGRect? {
+        guard let infos = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID)
+            as? [[String: Any]] else { return nil }
+        let primaryHeight = CGDisplayBounds(CGMainDisplayID()).height
+        for info in infos {   // front to back
+            guard (info[kCGWindowOwnerPID as String] as? pid_t) == pid,
+                  (info[kCGWindowLayer as String] as? Int) == 0,
+                  let dict = info[kCGWindowBounds as String] as? NSDictionary,
+                  let cg = CGRect(dictionaryRepresentation: dict as CFDictionary), cg.width > 100, cg.height > 100
+            else { continue }
+            return CGRect(x: cg.minX, y: primaryHeight - cg.maxY, width: cg.width, height: cg.height)
+        }
+        return nil
+    }
+
     /// Redraws a visible ghost in `field` with the caret from the current anchor (or without one).
     private func redrawPlaced(field: FieldID) {
         guard var visible = session.visibleGhost, visible.field == field,
               let raw = latestRawGeometry, raw.field == field,
               let before = latestBefore, before.field == field else { return }
-        let context = TextContext(app: visible.app, field: field, before: before.before, after: "",
-                                  caretAtLineEnd: visible.caretAtLineEnd, contentSignature: 0)
+        let context = TextContext(app: visible.app, field: field, urlHost: visible.urlHost, before: before.before,
+                                  after: "", caretAtLineEnd: visible.caretAtLineEnd, contentSignature: 0)
         visible.geometry = placedGeometry(raw.geometry, context: context)
-        draw(visible, policy: policy(bundleID: visible.app.bundleID, urlHost: visible.urlHost))
+        let policy = policy(bundleID: visible.app.bundleID, urlHost: visible.urlHost)
+        draw(visible, policy: policy)
+        // A ghost that just got (or lost) a caret: its keys follow what is on screen now.
+        publish(visible, policy: policy)
     }
 
     private func publish(_ ghost: GhostState, policy: AppPolicy) {
@@ -1560,6 +2054,13 @@ final class SuggestionCoordinator {
         let supported = engine(policy)?.kind == .local
         let exhausted = noAlternativesFor?.field == ghost.field && noAlternativesFor?.before == latestBefore?.before
         let shell = latestSurface == .shell
+        guard hiddenForNoCaret != ghost.field else {
+            // Drawn nowhere: no keys belong to it until a caret is found (`redrawPlaced`).
+            arbiter.publish(ArbiterSnapshot(field: ghost.field, hasGhost: false, publishedAt: mach_absolute_time(),
+                                            tabAllowed: false, alternativesAvailable: false, shellKeys: false,
+                                            wordKey: policy.acceptWordKey, fullKey: policy.acceptFullKey))
+            return
+        }
         var snapshot = ArbiterSnapshot(field: ghost.field, hasGhost: true, publishedAt: mach_absolute_time(),
                                        tabAllowed: tabAllowed && !shell,
                                        alternativesAvailable: supported && !exhausted && !shell,
@@ -1730,6 +2231,8 @@ final class SuggestionCoordinator {
                 }
                 self.perfStream(id: id, final: text)
                 if let text, displayed {
+                    self.showNewAppChipIfNeeded()
+                    self.showStyleKeysHintIfNeeded()
                     learning?.noteShown(context: context, text: text, scores: result.wordScores)
                     self.outcomes.noteShown(context: context, text: text, result: result, late: late)
                 }
@@ -1824,20 +2327,25 @@ final class SuggestionCoordinator {
         if context.metadata.surface == .shell { return makeShellRequest(id: id, context: context) }
         // The rules live in HunchCore (`SuggestionRequestBuilder`), shared with the eval; this passes the
         // live state they need.
+        // Latest cached excerpt for this field only; a request never waits for OCR.
+        let excerpt = screen?.excerptText(for: context.field, policy: policy)
+        let tone = threadToneReading(for: context, screen: excerpt)
         let environment = RequestEnvironment(
-            // Latest cached excerpt for this field only; a request never waits for OCR.
-            screenContext: screen?.excerptText(for: context.field, policy: policy),
+            screenContext: excerpt,
             screenInterfaceDropped: screen?.excerptInterfaceDropped(for: context.field, policy: policy) ?? 0,
             clipboard: clipboard?.excerpt(for: context, policy: policy),
             preferredLanguages: InputMethodState.shared.promptLanguages,
             allowedScripts: InputSourceScripts.shared.allowed,
             preferredHanScript: InputSourceScripts.shared.preferredHan,
             fullUserName: NSFullUserName(), loginName: NSUserName(),
-            style: style(for: context.field),
+            style: style(for: context),
             roomCharacters: SuggestionRequestBuilder.usesDynamicLength(policy: policy, settings: settings())
-                ? roomCharacters(for: context) : nil)
-        let request = SuggestionRequestBuilder.make(id: id, context: context, policy: policy, settings: settings(),
+                ? roomCharacters(for: context) : nil,
+            threadTone: tone.reading.tone)
+        var request = SuggestionRequestBuilder.make(id: id, context: context, policy: policy, settings: settings(),
                                                     environment: environment)
+        request.input.toneDiagnostic = toneDiagnostic(tone, context: context, policy: policy,
+                                                      style: environment.style?.name)
         evalCapture.noteRequest(context, screen: request.input.screenContext)
         // Screen timing (perf.log only): how old the screen this request carries is, "none" when it
         // carries none though screen context is allowed here, "off" when it isn't.
@@ -1910,16 +2418,19 @@ final class SuggestionCoordinator {
         let policy = policy(bundleID: context.app.bundleID, urlHost: context.urlHost)
         let settings = settings()
         let instructions = settings.customInstructions.trimmingCharacters(in: .whitespacesAndNewlines)
+        let excerpt = screen?.excerptText(for: context.field, policy: policy)
+        let tone = threadToneReading(for: context, screen: excerpt)
         var input = PromptInput(
             before: textBefore, after: textAfter,
             surface: policy.omitSurfaceContext ? .unknown : context.metadata.surface,
-            globalInstructions: instructions.isEmpty || Self.replacesGlobal(policy) ? nil : instructions,
-            appInstructions: policy.customInstructions,
+            globalInstructions: instructions.isEmpty ? nil : instructions,
+            appInstructions: SuggestionRequestBuilder.placeInstructions(
+                policy: policy, threadTone: tone.reading.tone, styled: false),
             aboutWriter: settings.usePersonalInfo && policy.personalInfoAllowed
                 ? Self.aboutWriter(aboutMe: settings.aboutMe) : nil,
             preferredLanguages: InputMethodState.shared.promptLanguages,
             maxWords: 0, allowNewlines: true,
-            screenContext: screen?.excerptText(for: context.field, policy: policy),
+            screenContext: excerpt,
             clipboard: clipboard?.excerpt(for: context, policy: policy),
             appName: context.app.localizedName,
             domain: context.urlHost,
@@ -1928,6 +2439,9 @@ final class SuggestionCoordinator {
             preferredHanScript: InputSourceScripts.shared.preferredHan,
             fieldLabel: context.metadata.label ?? context.metadata.placeholder,
             quoteStyle: policy.smartQuotesEnabled ? .matchField : .straight)
+        // For telling my messages from theirs in name-labeled chats (never put into the prompt by itself).
+        input.writerName = NSFullUserName()
+        input.toneDiagnostic = toneDiagnostic(tone, context: context, policy: policy, style: nil)
         if let learning {
             let appKey = AppKey.make(bundleID: context.app.bundleID, urlHost: context.urlHost)
             let allowed = CodeSurfaceRules.learningAllowed(policy: policy, surface: context.metadata.surface)

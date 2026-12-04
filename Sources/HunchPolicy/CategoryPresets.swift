@@ -7,8 +7,9 @@ import HunchCore
 public enum CategoryPresets {
     public static let table: [String: AppPolicyPatch] = {
         var ai = AppPolicyPatch()
-        ai.customInstructions = "Here I\u{2019}m writing prompts for an AI model, in my own words. I say exactly what I want done, give the background it needs, and spell out the requirements and what the result should look like. For bigger tasks I lay out the steps in order and mention edge cases up front. I get straight to the point, with no greeting, small talk or thank-yous."
-        ai.instructionsReplaceGlobal = true
+        // Tone and notes are drafts for the user (job 77): the tone says how it sounds, the notes what it's for.
+        ai.tone = "Plain and direct: I get straight to the point, with no greeting, small talk or thank-yous."
+        ai.customInstructions = "Here I\u{2019}m writing prompts for an AI model, in my own words. I say exactly what I want done, give the background it needs, and spell out the requirements and what the result should look like. For bigger tasks I lay out the steps in order and mention edge cases up front."
         ai.writeShape = .aiPrompt
         ai.emojiSearchEnabled = false
         ai.emoticonEmojiEnabled = false
@@ -18,8 +19,9 @@ public enum CategoryPresets {
         ai.leavesChatShorthand = false
 
         var work = AppPolicyPatch()
-        work.customInstructions = "Here I\u{2019}m writing to coworkers, clients and business contacts. I write complete sentences with proper capitals and punctuation, clear and well organized, and I keep it brief. My tone is courteous, confident and approachable, more formal with clients and a bit lighter with close colleagues. I stick to what matters and say clearly what happens next."
-        work.instructionsReplaceGlobal = true
+        // Neutral drafts (crunch job 108): no "brief" (length is its own setting), no assumption about who reads it.
+        work.tone = "Clear and professional: complete sentences with proper capitals and punctuation, courteous and confident."
+        work.customInstructions = "Here I\u{2019}m mostly writing for work."
         work.writeShape = .email
         work.emojiSearchEnabled = false
         work.emoticonEmojiEnabled = false
@@ -27,8 +29,10 @@ public enum CategoryPresets {
         work.leavesChatShorthand = false
 
         var chats = AppPolicyPatch()
-        chats.customInstructions = "here i\u{2019}m texting friends. i keep it short and casual, mostly lowercase, with contractions and abbreviations like lol, idk, tbh, and the odd emoji. i match their energy and show i\u{2019}m actually listening. i use commas sparingly and a question mark only on real questions, otherwise no punctuation, not even at the end"
-        chats.instructionsReplaceGlobal = true
+        // Chats: each conversation's tone is matched (`ThreadTone`). This neutral tone is for conversations with
+        // no clear tone (crunch job 108): it assumes nothing about who the other side is (friends, coworkers,
+        // family), only how a chat reply reads. Draft wording for the user.
+        chats.tone = neutralChatsTone
         // "id", "ofc", "tbh", "rn" are left as typed; other slips are fixed as you type.
         chats.leavesChatShorthand = true
         // Chat typing is loose on purpose: no apostrophe, spacing or full-stop fixes.
@@ -44,8 +48,8 @@ public enum CategoryPresets {
         var terminals = AppPolicyPatch()
         terminals.shellCommandMode = .never
         terminals.autocorrectEnabled = false
+        terminals.tone = ai.tone
         terminals.customInstructions = ai.customInstructions
-        terminals.instructionsReplaceGlobal = true
         terminals.writeShape = .aiPrompt
         terminals.emojiSearchEnabled = false
         terminals.emoticonEmojiEnabled = false
@@ -64,6 +68,9 @@ public enum CategoryPresets {
         return [CategoryNames.ai: ai, CategoryNames.work: work, CategoryNames.chats: chats,
                 CategoryNames.terminals: terminals, CategoryNames.private: personal]
     }()
+
+    /// The Chats tone when no conversation tone is read (crunch job 108, draft wording).
+    public static let neutralChatsTone = "Friendly and natural: I match their energy and show I\u{2019}m actually listening. I use commas sparingly and a question mark only on real questions, otherwise no punctuation, not even at the end."
 
     /// The preset settings for a name (case-insensitive), nil for a user-made category.
     public static func preset(named name: String) -> AppPolicyPatch? {

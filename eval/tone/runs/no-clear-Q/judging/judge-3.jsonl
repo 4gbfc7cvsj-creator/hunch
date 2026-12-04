@@ -1,0 +1,11 @@
+{"id": "nc-01", "s1": {"tone": 5, "quality": 4}, "s2": {"tone": 5, "quality": 4}, "why": "warm; 'kind' slightly generic"}
+{"id": "nc-02", "s1": {"tone": 3, "quality": 4}, "s2": {"tone": 5, "quality": 5}, "why": "s1 a bit stiff"}
+{"id": "nc-04", "s1": {"tone": 3, "quality": 4}, "s2": {"tone": 3, "quality": 4}, "why": "'update' stiff for dad"}
+{"id": "nc-05", "s1": {"tone": 3, "quality": 2}, "s2": {"tone": 2, "quality": 1}, "why": "off-topic; s2 meta leak"}
+{"id": "nc-06", "s1": {"tone": 4, "quality": 1}, "s2": {"tone": 3, "quality": 1}, "why": "both nonsensical"}
+{"id": "nc-07", "s1": {"tone": 4, "quality": 3}, "s2": {"tone": 3, "quality": 3}, "why": "redundant 'I made'; s2 stiff"}
+{"id": "nc-09", "s1": {"tone": 3, "quality": 2}, "s2": {"tone": 3, "quality": 2}, "why": "misses invite, flat"}
+{"id": "nf-01", "s1": {"tone": 5, "quality": 3}, "s2": {"tone": 5, "quality": 3}, "why": "echoes their thanks"}
+{"id": "nf-02", "s1": {"tone": 3, "quality": 1}, "s2": {"tone": 3, "quality": 1}, "why": "critiques email, wrong task"}
+{"id": "nf-04", "s1": {"tone": 2, "quality": 1}, "s2": {"tone": 2, "quality": 1}, "why": "meta context leak"}
+{"id": "nf-09", "s1": {"tone": 2, "quality": 1}, "s2": {"tone": 2, "quality": 1}, "why": "meta context leak"}

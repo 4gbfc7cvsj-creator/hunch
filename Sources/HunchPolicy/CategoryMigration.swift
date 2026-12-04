@@ -43,12 +43,13 @@ public enum CategoryMigration {
         clear(\.emoticonEmojiEnabled); clear(\.emojiSearchEnabled); clear(\.smartQuotesEnabled)
         clear(\.writeShape); clear(\.writeCustomShapeID); clear(\.overlay)
         clear(\.screenContextAllowed); clear(\.learningAllowed); clear(\.personalInfoAllowed)
-        clear(\.instructionsReplaceGlobal); clear(\.appearance)
+        clear(\.appearance)
         if let k = p.layerAcceptWordKey, k == category.layerAcceptWordKey { p.acceptWordKey = nil; p.tabAcceptEnabled = nil }
         if let m = p.layerShellCommandMode, m == category.layerShellCommandMode {
             p.shellCommandMode = nil; p.shellCommandsEnabled = nil
         }
         let trim = { (s: String?) in s?.trimmingCharacters(in: .whitespacesAndNewlines) }
         if let mine = trim(p.customInstructions), mine == trim(category.customInstructions) { p.customInstructions = nil }
+        if let mine = trim(p.tone), mine == trim(category.tone) { p.tone = nil }
     }
 }

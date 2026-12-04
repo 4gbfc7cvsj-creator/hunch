@@ -487,7 +487,7 @@ final class SuggestedRepliesController {
         let s = models.settings
         let use: ModelUse = s.useWritingModel ? .writing : .autocomplete
         let config = s.useWritingModel ? s.writeEndpoint : s.endpoint
-        if policy.engineOverride != .local, let endpoint = router.slot(use).available,
+        if LocalOnly.endpointAllowed(policy), let endpoint = router.slot(use).available,
            let config, EndpointURLPolicy.isLoopback(config.baseURL) {
             return endpoint
         }

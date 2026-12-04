@@ -57,7 +57,8 @@ public enum URLHostExtractor {
         guard let url = URL(string: string.trimmingCharacters(in: .whitespacesAndNewlines)),
               let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https",
               let host = url.host(percentEncoded: false), !host.isEmpty else { return nil }
-        return host.lowercased()
+        guard GoogleAppSites.enabled else { return host.lowercased() }
+        return GoogleAppSites.site(host: host.lowercased(), path: url.path(percentEncoded: false))
     }
 }
 

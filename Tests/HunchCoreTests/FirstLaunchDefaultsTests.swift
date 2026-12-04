@@ -25,6 +25,7 @@ struct FirstLaunchDefaultsTests {
         // Plain defaults (files missing a key, tests, evals) stay off.
         #expect(!HunchSettings().dynamicLength && !HunchSettings().dynamicPower.enabled)
         #expect(s.suggestedRepliesEnabled && s.suggestedRepliesLayout == .inlineAtCaret)
+        #expect(!s.showWhileWriting && HunchSettings().showWhileWriting)
     }
 
     @Test func shipsThePawsEffect() {

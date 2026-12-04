@@ -1,6 +1,8 @@
 import AppKit
 import HunchCore
 import HunchPolicy
+import HunchSettingsStore
+import HunchOverlay
 import SwiftUI
 
 /// Opt-in, for looking at the Apps & Sites grid without the app running: with
@@ -46,6 +48,39 @@ enum AppsGridSnapshot {
                            to: dir.appendingPathComponent("grid-\(name)-\(dark ? "dark" : "light").png"), dark: dark)
                 }
             }
+        }
+        // `GT_SNAPSHOT_DOCS_SCREEN=1`: Docs' sheet with screen context off (job 121's warning).
+        if ProcessInfo.processInfo.environment["GT_SNAPSHOT_DOCS_SCREEN"] == "1" {
+            model.selection = .domain(pattern: "docs.google.com")
+            AppsToneSnapshot.render(model: model, to: dir, name: "apps-docs-context") { view, size, url, dark in
+                render(view, size: size, to: url, dark: dark)
+            }
+        }
+        if ProcessInfo.processInfo.environment["GT_SNAPSHOT_TONE"] == "1" {
+            model.selection = .app(bundleID: "com.apple.mail")
+            model.setCategory(CategoryNames.work, for: .app(bundleID: "com.apple.mail"))
+            AppsToneSnapshot.render(model: model, to: dir) { view, size, url, dark in render(view, size: size, to: url, dark: dark) }
+            // The tour page and the style keys hint card.
+            let settingsFile = dir.appendingPathComponent("settings-sample.json")
+            try? FileManager.default.removeItem(at: settingsFile)
+            let store = JSONSettingsStore(fileURL: settingsFile)
+            try? store.update { $0 = HunchSettings.firstLaunch }
+            let settingsModel = SettingsModel(store: store)
+            for dark in [false, true] {
+                render(PersonalizePage(settings: settingsModel).padding(30), size: CGSize(width: 700, height: 600),
+                       to: dir.appendingPathComponent("tour-personalize-\(dark ? "dark" : "light").png"), dark: dark)
+            }
+            let card = StyleKeysHintPanel().makeContent(body: StyleKeysHint.body(next: settingsModel.settings.bindings.styleNext?.displayName,
+                                                                            previous: settingsModel.settings.bindings.stylePrevious?.displayName))
+            card.layoutSubtreeIfNeeded()
+            let cardSize = card.fittingSize
+            card.frame = CGRect(origin: .zero, size: cardSize)
+            if let rep = card.bitmapImageRepForCachingDisplay(in: card.bounds) {
+                card.cacheDisplay(in: card.bounds, to: rep)
+                try? rep.representation(using: .png, properties: [:])?.write(to: dir.appendingPathComponent("style-keys-hint.png"))
+            }
+            try? FileManager.default.removeItem(at: settingsFile)
+            exit(0)
         }
         model.selection = .app(bundleID: "com.apple.Notes")
         // The sheet in the default-size window and in a big one (it grows with the pane).

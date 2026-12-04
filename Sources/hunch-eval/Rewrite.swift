@@ -34,7 +34,22 @@ private struct PassRecord: Codable {
     /// `--own-fix-arbiter score`: the disagreements scored, and the scoring time (live scores only).
     var disputes: [DisputeRecord]? = nil
     var arbiterMs: Double? = nil
+    /// `--rescans N`: the later scans on the held text (scan 1 is the pass itself).
+    var scans: [ScanRecord]? = nil
 }
+
+/// One later scan (`--rescans`): what it read (the held text after the scans before it), what the
+/// model answered, and the changes that may go in, guarded against what was typed (combined).
+private struct ScanRecord: Codable {
+    var input: String
+    var revised: String
+    var applied: [String]
+    var ms: Double
+    /// Whether this scan's answer was taken (false: its combined change lost earlier changes wholesale).
+    var taken: Bool
+}
+
+private func editKey(_ e: RewriteEdit) -> String { "\(e.range.lowerBound):\(e.original)→\(e.replacement)" }
 
 /// One own-fix disagreement scored by `--own-fix-arbiter score`.
 private struct DisputeRecord: Codable {
@@ -114,6 +129,13 @@ private struct ReplayedPasses {
                     if answers[key] == nil {
                         answers[key] = PassAnswer(revised: p.revised, ms: p.ms, prefillMs: p.prefillMs,
                                                   promptTokens: p.promptTokens, reusedTokens: p.reusedTokens)
+                    }
+                    // Later scans (`--rescans`) answer the same way, by the text they read.
+                    for s in p.scans ?? [] {
+                        let k = Self.key(mode: r.mode ?? "app", target: s.input)
+                        if answers[k] == nil {
+                            answers[k] = PassAnswer(revised: s.revised, ms: s.ms, prefillMs: 0, promptTokens: 0, reusedTokens: 0)
+                        }
                     }
                 }
             }
@@ -265,7 +287,7 @@ func runRewriteCommand(_ args: [String]) async -> Int32 {
                                                  "--after", "--out", "--only", "--switches", "--replay", "--as-typed", "--own-fix-rules",
                                                  "--fix-capacity", "--kept-typed", "--history-terms",
                                                  "--own-fix-arbiter", "--arbiter-kinds", "--arbiter-margin", "--arbiter-slip-weight",
-                                                 "--arbiter-scores", "--arbiter-context", "--fix-confidence"])
+                                                 "--arbiter-scores", "--arbiter-context", "--fix-confidence", "--rescans"])
     // Recorded passes (`--replay rewrite-results.jsonl`, repeatable): the model's answer for a pass
     // with the same switches and target is reused, so a guard change is scored without the model.
     let replay: ReplayedPasses
@@ -495,6 +517,15 @@ func runRewriteCommand(_ args: [String]) async -> Int32 {
         return rewriter
     }
     var replayedPasses = 0, ranPasses = 0, unansweredPasses = 0
+    // `--rescans N` (default 0): after a pass that changed something, up to N more scans run back to back
+    // on the held text (the pass's changes applied, nothing shown), stopping at a scan that changes
+    // nothing. Each later answer is guarded against what was typed, the combined change under the same
+    // rules and limits, so drift can't add up; the last answer taken goes in once.
+    let rescans = max(0, Int(parsed.value("--rescans") ?? "0") ?? 0)
+    // `--rescan-if-nonword`: a later scan runs only while the held text still has a word that is no real
+    // word (`RewriteRescan.hasNonword`, the app's check: the spell checker with learned words; words inside
+    // quotes, tokens with digits, @ or a slash, and the unfinished word at the caret don't count).
+    let rescanIfNonword = parsed.flags.contains("--rescan-if-nonword")
     if let model, replay.isEmpty, await liveRewriter() == nil {
         printErr("cannot load \(model)")
         return ExitCode.failure
@@ -577,12 +608,56 @@ func runRewriteCommand(_ args: [String]) async -> Int32 {
                     unansweredPasses += 1
                     continue
                 }
-                let result = FieldRewrite.edits(target: sent.target, revised: pass.revised, options: opts)
+                var result = FieldRewrite.edits(target: sent.target, revised: pass.revised, options: opts)
+                var scanRecords: [ScanRecord]?
+                var finalRevised = pass.revised
+                if rescans > 0, !result.edits.isEmpty {
+                    var records: [ScanRecord] = []
+                    var current = result
+                    var input = RewriteRescan.heldText(result.edits, on: sent.target)
+                    for _ in 0..<rescans {
+                        if rescanIfNonword,
+                           !RewriteRescan.wantsScan(after: current, held: input, target: sent.target, isKnownWord: isKnownWord) { break }
+                        let req = RewriteRequest(target: input, before: target.before, surface: c.surface, appName: c.app,
+                                                 screenWords: screenTerms(c.screen), fixesCapitals: opts.fixesCapitals,
+                                                 fixesPunctuation: opts.fixesPunctuation, keepsShorthand: opts.leavesShorthand)
+                        let scan: PassAnswer
+                        if let recorded = replay.answer(mode: mode, target: input) {
+                            scan = recorded
+                            replayedPasses += 1
+                        } else if let live = await liveRewriter() {
+                            let answer: LocalRewriter.Pass
+                            do { answer = try await live.rewrite(req) } catch {
+                                try? await Task.sleep(for: .seconds(2))
+                                answer = try await live.rewrite(req)
+                            }
+                            scan = PassAnswer(answer)
+                            ranPasses += 1
+                        } else {
+                            unansweredPasses += 1
+                            break
+                        }
+                        let step = RewriteRescan.combine(revised: scan.revised, target: sent.target, previousHeld: input,
+                                                         options: opts)
+                        guard case .taken(let combined, let next, let changed) = step else {
+                            records.append(ScanRecord(input: input, revised: scan.revised, applied: [], ms: scan.ms, taken: false))
+                            break
+                        }
+                        records.append(ScanRecord(input: input, revised: scan.revised, applied: combined.edits.map(editKey),
+                                                  ms: scan.ms, taken: true))
+                        current = combined
+                        finalRevised = scan.revised
+                        input = next
+                        if !changed { break }
+                    }
+                    result = current
+                    scanRecords = records
+                }
                 var passDisputes: [DisputeRecord]?
                 var passArbiterMs: Double?
                 var applied = result.edits.map { "\($0.original.isEmpty ? "+" : $0.original) → \($0.replacement.isEmpty ? "∅" : $0.replacement.trimmingCharacters(in: .whitespaces)) [\($0.kind.rawValue)]" }
                 if let asTyped {
-                    var mapped = RewriteOwnFixes.mapBack(result, revised: pass.revised, on: sent, options: opts, kept: .revert,
+                    var mapped = RewriteOwnFixes.mapBack(result, revised: finalRevised, on: sent, options: opts, kept: .revert,
                                                          isKnownWord: knownWord, isCommonWord: commonWord, rules: ownFixRules)
                     if asTyped == .keepFix {
                         let reverts = mapped.filter(\.revertsFix).flatMap(\.replacesFixes)
@@ -591,7 +666,7 @@ func runRewriteCommand(_ args: [String]) async -> Int32 {
                         }
                         // As the app: only a fix that is no known word is taken back.
                         var disputes: [OwnFixDispute] = []
-                        mapped = RewriteOwnFixes.mapBack(result, revised: pass.revised, on: sent, options: opts, kept: .keepFix,
+                        mapped = RewriteOwnFixes.mapBack(result, revised: finalRevised, on: sent, options: opts, kept: .keepFix,
                                                          isKnownWord: knownWord, isCommonWord: commonWord, rules: ownFixRules,
                                                          keptRules: keptRules, writerTerms: writerTerms,
                                                          arbitrated: arbiterKinds, disputes: { disputes.append($0) })
@@ -637,7 +712,7 @@ func runRewriteCommand(_ args: [String]) async -> Int32 {
                             passDisputes = records
                             if liveMs > 0 { passArbiterMs = liveMs; arbiterTimes.append(liveMs) }
                             if !verdicts.isEmpty {
-                                mapped = RewriteOwnFixes.mapBack(result, revised: pass.revised, on: sent, options: opts, kept: .keepFix,
+                                mapped = RewriteOwnFixes.mapBack(result, revised: finalRevised, on: sent, options: opts, kept: .keepFix,
                                                                  isKnownWord: knownWord, isCommonWord: commonWord, rules: ownFixRules,
                                                                  keptRules: keptRules, writerTerms: writerTerms,
                                                                  arbitrated: arbiterKinds, verdicts: verdicts)
@@ -645,7 +720,7 @@ func runRewriteCommand(_ args: [String]) async -> Int32 {
                         }
                         for id in mapped.filter(\.revertsFix).flatMap(\.replacesFixes) { keptTyped.remove(id) }
                         if ownFixDump != nil {
-                            let free = RewriteOwnFixes.mapBack(result, revised: pass.revised, on: sent, options: opts, kept: .keepFix,
+                            let free = RewriteOwnFixes.mapBack(result, revised: finalRevised, on: sent, options: opts, kept: .keepFix,
                                                                isKnownWord: knownWord, isCommonWord: commonWord, rules: [])
                             let took = Set(mapped.flatMap(\.replacesFixes))
                             for id in sent.placed.compactMap(\.fix.id) { offered[id] = nil }
@@ -670,7 +745,8 @@ func runRewriteCommand(_ args: [String]) async -> Int32 {
                                          applied: applied,
                                          rejected: result.rejected.map { "\($0.original) → \($0.replacement) [\($0.reason.rawValue)]" },
                                          ms: pass.ms, prefillMs: pass.prefillMs, promptTokens: pass.promptTokens,
-                                         reusedTokens: pass.reusedTokens, disputes: passDisputes, arbiterMs: passArbiterMs))
+                                         reusedTokens: pass.reusedTokens, disputes: passDisputes, arbiterMs: passArbiterMs,
+                                         scans: scanRecords))
                 passTimes.append(pass.ms + (passArbiterMs ?? 0))
             } catch {
                 printErr("\(c.id): \(error)")

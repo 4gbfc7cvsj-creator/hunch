@@ -62,16 +62,16 @@ private func tempFile() -> URL {
     #expect(KnownPlacesStore.siteKey(fromInput: "*.") == nil)
 }
 
-@Test func instructionsReplaceGlobalLayers() {
-    var app = AppPolicyPatch(); app.customInstructions = "Formal."; app.instructionsReplaceGlobal = true
+@Test func toneLayers() {
+    var app = AppPolicyPatch(); app.customInstructions = "Formal."; app.tone = "Polite."
     var site = AppPolicyPatch(); site.customInstructions = "Short replies."
     let patches: [PolicyKey: AppPolicyPatch] = [.app(bundleID: "com.apple.Safari"): app, .domain(pattern: "chat.example.com"): site]
     let r = DefaultPolicyResolver(completionsEnabledByDefault: true, seeds: [:], userPatches: { patches })
-    #expect(r.resolve(bundleID: "com.apple.Safari", urlHost: nil).policy.instructionsReplaceGlobal == true)
-    // A site in that browser keeps the browser's choice unless it sets its own.
+    #expect(r.resolve(bundleID: "com.apple.Safari", urlHost: nil).policy.tone == "Polite.")
+    // A site in that browser keeps the browser's tone unless it sets its own.
     let p = r.resolve(bundleID: "com.apple.Safari", urlHost: "chat.example.com").policy
-    #expect(p.customInstructions == "Short replies." && p.instructionsReplaceGlobal == true)
-    #expect(r.resolve(bundleID: "com.example.notes", urlHost: nil).policy.instructionsReplaceGlobal == false)
+    #expect(p.customInstructions == "Short replies." && p.tone == "Polite.")
+    #expect(r.resolve(bundleID: "com.example.notes", urlHost: nil).policy.tone == nil)
 }
 
 @Test func writeShapeLayersLikeOtherChoices() {
@@ -106,4 +106,10 @@ private func tempFile() -> URL {
     #expect(mail.writeCustomShapeID == nil && mail.writeShape == .email)
     // Paragraph is no longer a choice: an older file's Paragraph reads as Default.
     #expect(r.resolve(bundleID: "com.old", urlHost: nil).policy.writeShape == .adaptive)
+}
+
+/// Hunch's own prompt boxes are fields now, but Hunch is never listed as an app (code-review-3 P2-13).
+@Test func hunchItselfIsNeverListed() {
+    #expect(!KnownPlacesStore.listable(bundleID: "local.hunch.app", ownBundleID: "local.hunch.app"))
+    #expect(KnownPlacesStore.listable(bundleID: "com.apple.MobileSMS", ownBundleID: "local.hunch.app"))
 }

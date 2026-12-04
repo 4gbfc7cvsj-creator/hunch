@@ -46,6 +46,44 @@ enum PrefaceEcho {
         TextMeasure.normalizedWords(text).joined(separator: " ")
     }
 
+    /// How the chat framer wordings lead into the place line (v1/i1g1: "I am typing in <place>."; v2: "The place I am
+    /// typing this: <place>."). A copy, like `builtInPhrases`: keep in step with `ChatPrefillFramer.Wording`.
+    static let placeLeadIns = ["I am typing in", "The place I am typing this"]
+
+    /// The suggestion continues the prompt's place line: 3+ consecutive words of "<lead-in> <place>" that include at
+    /// least one word of the place ("am typing in Google", "typing in Slack"), and the typed text doesn't already hold
+    /// that run (crunch job 84). Mentioning the app alone, or "I am typing in" alone, never trips it.
+    static func echoesPlace(_ suggestion: String, place: String?, before: String) -> Bool {
+        guard DefaultPostProcessor.placeEchoCheck, let place else { return false }
+        let p = TextMeasure.normalizedWords(place)
+        let words = TextMeasure.normalizedWords(suggestion)
+        guard !p.isEmpty, words.count >= 3 else { return false }
+        let typed = " " + TextMeasure.normalizedWords(String(before.suffix(400))).joined(separator: " ") + " "
+        for lead in placeLeadIns {
+            let l = TextMeasure.normalizedWords(lead)
+            let line = l + p
+            for i in 0...(words.count - 3) {
+                let run = Array(words[i..<(i + 3)])
+                let hit = (0...(line.count - 3)).contains { k in k + 2 >= l.count && Array(line[k..<(k + 3)]) == run }
+                if hit, !typed.contains(" " + run.joined(separator: " ") + " ") { return true }
+            }
+        }
+        return false
+    }
+
+    /// Phrases only the thread tone note uses (`ThreadTone.instruction`, crunch job 92): Qwen3 1.7B continued "The "
+    /// with "conversation is formal: write". Whole phrases, not 3-word runs: "the way I" or "in complete sentences"
+    /// alone are ordinary writing.
+    static let toneNotePhrases = ["conversation is casual", "conversation is formal", "write the way i write in it",
+                                  "lowercase and short replies", "proper capitals and punctuation"]
+
+    /// The suggestion repeats a tone-note phrase that the typed text doesn't already hold.
+    static func echoesToneNote(_ suggestion: String, before: String) -> Bool {
+        let text = " " + normalized(suggestion) + " "
+        let typed = " " + normalized(String(before.suffix(400))) + " "
+        return toneNotePhrases.contains { text.contains(" " + $0 + " ") && !typed.contains(" " + $0 + " ") }
+    }
+
     static func echoes(_ suggestion: String, phrases: [String]) -> Bool {
         let words = TextMeasure.normalizedWords(suggestion)
         if words.count >= 4 {

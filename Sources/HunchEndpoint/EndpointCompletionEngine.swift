@@ -89,8 +89,8 @@ public final class EndpointCompletionEngine: CompletionEngine {
         }
     }
 
-    /// The prompt input as it may leave this Mac: after-caret, screen, clipboard, style examples, and
-    /// where-you-write details only go to loopback hosts. Text sent to any other host is redacted in
+    /// The prompt input as it may leave this Mac: after-caret, screen, clipboard, style examples,
+    /// learned words, and where-you-write details only go to loopback hosts. Text sent to any other host is redacted in
     /// full, including the characters right at the caret the framer otherwise keeps exact.
     static func outbound(_ original: PromptInput, isLoopback: Bool) -> PromptInput {
         var input = original
@@ -102,6 +102,7 @@ public final class EndpointCompletionEngine: CompletionEngine {
             input.windowTitle = nil
             input.domain = nil      // which sites the user writes on stays on this Mac
             input.appName = nil
+            input.vocabulary = []   // learned words are writing data (and picked by what's on screen)
             func redact(_ text: String) -> String { SecretSanitizer.redact(text, surface: input.surface) }
             input.before = redact(input.before)
             input.globalInstructions = input.globalInstructions.map(redact)
@@ -126,14 +127,15 @@ public final class EndpointCompletionEngine: CompletionEngine {
         let prompt = EndpointRequestBuilder.prompt(from: framed, api: config.api)
         let body = try EndpointRequestBuilder.body(config: config, prompt: prompt, decode: request.decode,
                                                    allowNewlines: allowNewlines)
-        var urlRequest = URLRequest(url: EndpointRequestBuilder.endpointURL(base: config.baseURL, api: config.api))
+        let url = EndpointRequestBuilder.endpointURL(config: config, prompt: prompt)
+        var urlRequest = URLRequest(url: url)
         urlRequest.httpMethod = "POST"
         urlRequest.httpBody = body
         urlRequest.timeoutInterval = config.timeoutSeconds
         urlRequest.setValue("application/json", forHTTPHeaderField: "Content-Type")
         urlRequest.setValue("text/event-stream", forHTTPHeaderField: "Accept")
-        if let account = config.keychainAccount, let key = keys.apiKey(forAccount: account) {
-            urlRequest.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
+        if let bearer = try EndpointAuth.bearer(for: config, keys: keys) {
+            urlRequest.setValue(bearer, forHTTPHeaderField: "Authorization")
         }
         let framing = clock.now - framingStart
         let wireRequest = urlRequest
@@ -144,24 +146,34 @@ public final class EndpointCompletionEngine: CompletionEngine {
         let timeout = config.timeoutSeconds
         let maxWords = request.decode.maxWords
 
-        let streamed: StreamOutcome = try await withThrowingTaskGroup(of: StreamOutcome?.self) { group in
-            group.addTask {
-                try await Self.stream(session: session, request: wireRequest, required: required,
-                                      allowNewlines: allowNewlines, maxWords: maxWords, start: start,
-                                      clock: clock, partial: partial)
+        let recorder = DiagnosticRecorder.shared
+        let streamed: StreamOutcome
+        do {
+            streamed = try await withThrowingTaskGroup(of: StreamOutcome?.self) { group in
+                group.addTask {
+                    try await Self.stream(session: session, request: wireRequest, required: required,
+                                          allowNewlines: allowNewlines, maxWords: maxWords, start: start,
+                                          clock: clock, partial: partial)
+                }
+                group.addTask {
+                    try await Task.sleep(for: .seconds(timeout))
+                    throw EndpointError.timeout
+                }
+                defer { group.cancelAll() }
+                guard let first = try await group.next(), let value = first else { throw EndpointError.badResponse }
+                return value
             }
-            group.addTask {
-                try await Task.sleep(for: .seconds(timeout))
-                throw EndpointError.timeout
+        } catch {
+            if recorder.isEnabled, !(error is CancellationError), !Task.isCancelled {
+                recorder.record(EndpointDiagnostics.failedSuggestion(request, framed: framed, config: config, url: url,
+                                                                     error: error, elapsed: clock.now - start))
             }
-            defer { group.cancelAll() }
-            guard let first = try await group.next(), let value = first else { throw EndpointError.badResponse }
-            return value
+            throw error
         }
 
         var outcome: PostOutcome = .suppress(.empty)
         if !streamed.mismatch, let text = streamed.text {
-            let context = PostContext(before: request.input.before, after: request.input.after,
+            var context = PostContext(before: request.input.before, after: request.input.after,
                                       requiredPrefix: required, allowNewlines: allowNewlines,
                                       maxWords: request.decode.maxWords,
                                       styleExamples: input.styleExamples,
@@ -170,15 +182,25 @@ public final class EndpointCompletionEngine: CompletionEngine {
                                       quoteStyle: request.input.quoteStyle,
                                       allowsURLs: PostContext.allowsURLs(on: request.input.surface),
                                       surface: request.input.surface, screenText: input.screenContext)
+            // What the prompt held: online, no app, site or title (code-review-3 P2-22).
+            context.placeText = placeDescription(appName: input.appName, domain: input.domain,
+                                                 windowTitle: input.windowTitle, field: input.fieldLabel)
             outcome = postProcessor.process(text, meanLogProb: nil, context: context)
         }
         let timings = CompletionTimings(framing: framing, promptSync: .zero, firstVisible: streamed.firstVisible,
                                         total: clock.now - start, decodedPromptTokens: 0)
+        if recorder.isEnabled {
+            recorder.record(EndpointDiagnostics.suggestion(request, framed: framed, config: config, url: url,
+                                                           raw: streamed.raw, mismatch: streamed.mismatch,
+                                                           outcome: outcome, timings: timings))
+        }
         return CompletionResult(id: request.id, outcome: outcome, path: .fresh, timings: timings)
     }
 
     struct StreamOutcome: Sendable {
         var text: String?
+        /// Everything the model sent, before the required prefix was taken off.
+        var raw: String
         var mismatch: Bool
         var firstVisible: Duration?
     }
@@ -253,7 +275,7 @@ public final class EndpointCompletionEngine: CompletionEngine {
         }
         try Task.checkCancellation()
         let final = EndpointRequestBuilder.stripRequiredPrefix(accumulated, required: required)
-        return StreamOutcome(text: final.text, mismatch: mismatch || final.mismatch, firstVisible: firstVisible)
+        return StreamOutcome(text: final.text, raw: accumulated, mismatch: mismatch || final.mismatch, firstVisible: firstVisible)
     }
 
     static func map(_ error: URLError) -> Error {
@@ -282,7 +304,10 @@ extension EndpointCompletionEngine: WriteGenerating {
     /// Longest draft, in tokens, and the shortest time a draft may take before it counts as failed
     /// (a long draft streams for a while; the suggestion timeout is far too short for it).
     static let writeMaxTokens = 1200
-    static let writeMinTimeoutSeconds: Double = 90
+    /// Longest wait with nothing arriving for a draft (thinking events count as arriving).
+    static let writeMinTimeoutSeconds: Double = 60
+    /// Longest draft in all.
+    static let writeMaxTotalSeconds: Double = 300
 
     public func cancelWrites() {
         writes.withLock { $0?.cancel() }
@@ -311,6 +336,11 @@ extension EndpointCompletionEngine: WriteGenerating {
             dictation.context.screenNames = []
             dictation.context.textBefore = nil
             dictation.context.aboutMe = nil
+            // Learned spellings, names from the window title and the app stay on this Mac too, as for
+            // suggestions.
+            dictation.context.spellings = []
+            dictation.context.titleNames = []
+            dictation.context.appName = nil
             dictation.transcript = SecretSanitizer.redact(dictation.transcript, surface: request.context.surface)
             out.dictation = dictation
         }
@@ -340,14 +370,15 @@ extension EndpointCompletionEngine: WriteGenerating {
                                                         // A dictation cleanup is a fixed transform: no sampling.
                                                         temperature: request.dictation == nil ? 0.3 : 0)
         let timeout = max(config.timeoutSeconds, Self.writeMinTimeoutSeconds)
-        var urlRequest = URLRequest(url: EndpointRequestBuilder.endpointURL(base: config.baseURL, api: config.api))
+        let url = EndpointRequestBuilder.endpointURL(config: config, prompt: prompt)
+        var urlRequest = URLRequest(url: url)
         urlRequest.httpMethod = "POST"
         urlRequest.httpBody = body
         urlRequest.timeoutInterval = timeout
         urlRequest.setValue("application/json", forHTTPHeaderField: "Content-Type")
         urlRequest.setValue("text/event-stream", forHTTPHeaderField: "Accept")
-        if let account = config.keychainAccount, let key = keys.apiKey(forAccount: account) {
-            urlRequest.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
+        if let bearer = try EndpointAuth.bearer(for: config, keys: keys) {
+            urlRequest.setValue(bearer, forHTTPHeaderField: "Authorization")
         }
         let wire = urlRequest
         let session = self.session
@@ -355,67 +386,30 @@ extension EndpointCompletionEngine: WriteGenerating {
         // Suggested replies are a list the app parses: no draft clean-up.
         let isReplies = request.replies != nil
         let clean: @Sendable (String) -> String = { isReplies ? $0 : DraftCleanup.clean($0, mode: mode, shape: shape) }
-        let raw: String = try await withThrowingTaskGroup(of: String?.self) { group in
-            group.addTask {
-                try await Self.streamWrite(session: session, request: wire) { text in
-                    partial(clean(text))
-                }
+        let recorder = DiagnosticRecorder.shared
+        let started = ContinuousClock.now
+        let raw: String
+        do {
+            raw = try await IdleDeadline.run(idle: timeout, total: Self.writeMaxTotalSeconds) { touch in
+                try await EndpointStream.read(session: session, request: wire, cap: Self.writeMaxTokens * 8,
+                                              progress: { partial(clean($0)) }, activity: touch)
             }
-            group.addTask {
-                try await Task.sleep(for: .seconds(timeout))
-                throw EndpointError.timeout
+            try Task.checkCancellation()
+        } catch {
+            if recorder.isEnabled, !(error is CancellationError), !Task.isCancelled {
+                recorder.record(EndpointDiagnostics.write(request, framed: framed, config: config, url: url, raw: nil,
+                                                          cleaned: nil, error: error, elapsed: ContinuousClock.now - started))
             }
-            defer { group.cancelAll() }
-            guard let first = try await group.next(), let value = first else { throw EndpointError.badResponse }
-            return value
+            throw error
         }
-        try Task.checkCancellation()
-        return clean(raw)
+        let cleaned = clean(raw)
+        if recorder.isEnabled {
+            recorder.record(EndpointDiagnostics.write(request, framed: framed, config: config, url: url, raw: raw,
+                                                      cleaned: cleaned, error: nil, elapsed: ContinuousClock.now - started))
+        }
+        return cleaned
     }
 
-    private static func streamWrite(session: URLSession, request: URLRequest,
-                                    progress: @Sendable (String) -> Void) async throws -> String {
-        let bytes: URLSession.AsyncBytes
-        let response: URLResponse
-        do {
-            (bytes, response) = try await session.bytes(for: request, delegate: NoRedirectDelegate())
-        } catch let error as URLError {
-            throw map(error)
-        }
-        guard let http = response as? HTTPURLResponse else { throw EndpointError.badResponse }
-        guard (200..<300).contains(http.statusCode) else { throw EndpointError.http(status: http.statusCode) }
-        var parser = SSEParser()
-        var accumulated = ""
-        var pending = Data()
-        let cap = writeMaxTokens * 8
-        func consume(_ events: [SSEEvent]) -> Bool {
-            for event in events {
-                if event.isDone { return true }
-                guard let piece = EndpointRequestBuilder.delta(fromEventData: event.data) else { continue }
-                accumulated += piece
-                if accumulated.count > cap { accumulated = String(accumulated.prefix(cap)); return true }
-                progress(accumulated)
-            }
-            return false
-        }
-        do {
-            var finished = false
-            for try await byte in bytes {
-                pending.append(byte)
-                if byte == 0x0A {
-                    finished = consume(parser.feed(pending))
-                    pending.removeAll(keepingCapacity: true)
-                    if finished { break }
-                }
-            }
-            if !finished, !pending.isEmpty { _ = consume(parser.feed(pending)) }
-            if !finished { _ = consume(parser.feed(Data("\n\n".utf8))) }
-        } catch let error as URLError {
-            throw map(error)
-        }
-        try Task.checkCancellation()
-        return accumulated
-    }
 }
 
 /// Where a base-style (completions API) write document goes on past the draft.

@@ -44,6 +44,9 @@ public struct PostContext: Sendable, Equatable {
     /// of the half-typed word that starts one of them but ends as neither it nor a dictionary word is
     /// dropped (`TypoDetector`), so "microsp" never becomes "microspeak".
     public var learnedWords: [String] = []
+    /// Where the prompt said the text is typed ("Google Chrome (mail.google.com)"): a completion that repeats it
+    /// is the model continuing the prompt's own place line, not the writer's text (crunch job 84).
+    public var placeText: String? = nil
     public init(before: String, after: String, requiredPrefix: String, allowNewlines: Bool, maxWords: Int,
                 styleExamples: [String] = [], allowedScripts: Set<String>? = nil,
                 preferredHanScript: HanVariant? = nil, quoteStyle: QuotePreference = .matchField,

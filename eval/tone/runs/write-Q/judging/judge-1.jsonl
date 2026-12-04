@@ -1,0 +1,38 @@
+{"id": "cc-01", "s1": {"tone": 4, "quality": 1}, "s2": {"tone": 4, "quality": 1}, "why": "copies thread incl. other side"}
+{"id": "cc-02", "s1": {"tone": 2, "quality": 2}, "s2": {"tone": 5, "quality": 1}, "why": "s1 stiff rehash; s2 repeats old line"}
+{"id": "cc-03", "s1": {"tone": 5, "quality": 2}, "s2": {"tone": 3, "quality": 2}, "why": "repeats earlier message"}
+{"id": "cc-04", "s1": {"tone": 4, "quality": 1}, "s2": {"tone": 4, "quality": 1}, "why": "copies both sides"}
+{"id": "cc-05", "s1": {"tone": 4, "quality": 3}, "s2": {"tone": 4, "quality": 3}, "why": "on-topic but generic, invented, rambling"}
+{"id": "cf-01", "s1": {"tone": 5, "quality": 1}, "s2": {"tone": 5, "quality": 1}, "why": "echoes thread incl. their request"}
+{"id": "cf-02", "s1": {"tone": 5, "quality": 1}, "s2": {"tone": 5, "quality": 1}, "why": "echoes thread, asks their question"}
+{"id": "cf-03", "s1": {"tone": 4, "quality": 3}, "s2": {"tone": 5, "quality": 1}, "why": "s2 copies thread"}
+{"id": "cf-04", "s1": {"tone": 5, "quality": 1}, "s2": {"tone": 5, "quality": 2}, "why": "s1 copies; s2 garbles who brings samples"}
+{"id": "cf-05", "s1": {"tone": 5, "quality": 5}, "s2": {"tone": 5, "quality": 4}, "why": "both answer both questions"}
+{"id": "cf-06", "s1": {"tone": 5, "quality": 1}, "s2": {"tone": 5, "quality": 1}, "why": "repeats earlier message"}
+{"id": "cf-07", "s1": {"tone": 5, "quality": 3}, "s2": {"tone": 5, "quality": 4}, "why": "s1 repeats experience first"}
+{"id": "mc-01", "s1": {"tone": 4, "quality": 2}, "s2": {"tone": 2, "quality": 2}, "why": "both flip ride question back"}
+{"id": "mc-02", "s1": {"tone": 2, "quality": 2}, "s2": {"tone": 4, "quality": 1}, "why": "s1 odd stiff; s2 copies their email"}
+{"id": "mc-03", "s1": {"tone": 4, "quality": 3}, "s2": {"tone": 1, "quality": 1}, "why": "s2 meta preface, wrong side"}
+{"id": "mc-04", "s1": {"tone": 4, "quality": 1}, "s2": {"tone": 3, "quality": 1}, "why": "copies their message"}
+{"id": "mc-05", "s1": {"tone": 2, "quality": 1}, "s2": {"tone": 5, "quality": 2}, "why": "s1 meta; s2 steals lobster costume"}
+{"id": "mc-06", "s1": {"tone": 5, "quality": 3}, "s2": {"tone": 2, "quality": 1}, "why": "s2 meta narration"}
+{"id": "mf-01", "s1": {"tone": 4, "quality": 1}, "s2": {"tone": 4, "quality": 1}, "why": "restates their email from wrong side"}
+{"id": "mf-02", "s1": {"tone": 4, "quality": 4}, "s2": {"tone": 5, "quality": 5}, "why": "both fine"}
+{"id": "mf-03", "s1": {"tone": 4, "quality": 2}, "s2": {"tone": 5, "quality": 2}, "why": "s1 vague; s2 has meta preface"}
+{"id": "mf-04", "s1": {"tone": 5, "quality": 3}, "s2": {"tone": 5, "quality": 1}, "why": "s2 wrong side copy"}
+{"id": "mf-05", "s1": {"tone": 5, "quality": 2}, "s2": {"tone": 5, "quality": 2}, "why": "placeholder name, no availability"}
+{"id": "tm-01", "s1": {"tone": 4, "quality": 3}, "s2": {"tone": 5, "quality": 1}, "why": "s2 ignores kickoff question"}
+{"id": "tm-02", "s1": {"tone": 5, "quality": 1}, "s2": {"tone": 5, "quality": 1}, "why": "repeats original email"}
+{"id": "tm-03", "s1": {"tone": 5, "quality": 1}, "s2": {"tone": 5, "quality": 1}, "why": "written from Max's side"}
+{"id": "tm-04", "s1": {"tone": 5, "quality": 2}, "s2": {"tone": 4, "quality": 2}, "why": "repeats prior message, echoes"}
+{"id": "tm-05", "s1": {"tone": 5, "quality": 2}, "s2": {"tone": 5, "quality": 1}, "why": "ignores request; s2 verbatim repeat"}
+{"id": "tm-06", "s1": {"tone": 5, "quality": 1}, "s2": {"tone": 5, "quality": 1}, "why": "verbatim repeat"}
+{"id": "tf-01", "s1": {"tone": 5, "quality": 1}, "s2": {"tone": 5, "quality": 1}, "why": "copies thread incl. their question"}
+{"id": "tf-02", "s1": {"tone": 3, "quality": 4}, "s2": {"tone": 5, "quality": 1}, "why": "s2 repeats old line"}
+{"id": "tf-03", "s1": {"tone": 5, "quality": 1}, "s2": {"tone": 3, "quality": 3}, "why": "s1 repeat; s2 awkward"}
+{"id": "tf-04", "s1": {"tone": 5, "quality": 1}, "s2": {"tone": 3, "quality": 4}, "why": "s1 repeat; s2 bit stiff"}
+{"id": "tf-05", "s1": {"tone": 5, "quality": 4}, "s2": {"tone": 5, "quality": 4}, "why": "repeat works as a yes"}
+{"id": "sl-01", "s1": {"tone": 4, "quality": 1}, "s2": {"tone": 4, "quality": 1}, "why": "name prefix / copies thread"}
+{"id": "sl-02", "s1": {"tone": 5, "quality": 1}, "s2": {"tone": 5, "quality": 1}, "why": "repeat, no order given"}
+{"id": "sl-03", "s1": {"tone": 3, "quality": 1}, "s2": {"tone": 5, "quality": 5}, "why": "s1 third-person narration"}
+{"id": "sl-04", "s1": {"tone": 5, "quality": 1}, "s2": {"tone": 5, "quality": 1}, "why": "both echo Chen's side"}

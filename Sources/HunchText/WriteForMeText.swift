@@ -411,9 +411,23 @@ public enum DraftCleanup {
             let first = text[..<firstBreak].trimmingCharacters(in: .whitespaces)
             let lower = first.lowercased()
             let preface = ["here's", "here is", "sure", "certainly", "of course", "okay", "ok,"]
-            if first.hasSuffix(":"), preface.contains(where: { lower.hasPrefix($0) }) {
+            // Narration that ends in the hand-off (crunch job 91, Qwen3 1.7B): "I'll reply to Mom's message with a
+            // polite and professional response. Here's the reply:". Only as the line's ending: "Sam, here's the
+            // draft agenda for Friday:" opens a real email (code-review-3 P2-6).
+            let flat = lower.replacingOccurrences(of: "\u{2019}", with: "'")
+            let handOff = ["here's the reply", "here is the reply", "here's the draft", "here is the draft",
+                           "here's the response", "here is the response", "here's the message", "here is the message",
+                           "here's my reply", "here is my reply"]
+            if first.hasSuffix(":"), preface.contains(where: { flat.hasPrefix($0) })
+                || handOff.contains(where: { flat.hasSuffix($0 + ":") }) {
                 text = String(text[firstBreak...]).trimmingCharacters(in: .whitespacesAndNewlines)
             }
+        }
+        // A label in front of the draft ("Reply: Sounds good"), never part of the message (job 91).
+        for label in ["Reply:", "Response:", "Draft:", "Me:", "My reply:"] where text.hasPrefix(label) {
+            let rest = text.dropFirst(label.count).trimmingCharacters(in: .whitespaces)
+            if !rest.isEmpty { text = rest }
+            break
         }
         // A subject line at the top of an email body.
         if mode == .write, shape == .email, let firstBreak = text.firstIndex(of: "\n") {

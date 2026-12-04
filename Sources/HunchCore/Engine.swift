@@ -190,12 +190,19 @@ public struct EndpointConfig: Codable, Sendable, Equatable {
     public var baseURL: URL
     public var model: String
     public var api: EndpointAPI
-    /// Decision 6: loopback only at first. Remote hosts stay off unless this is set.
+    /// Remote hosts are refused unless this is set (and then only over https).
     public var allowNonLoopback: Bool
     public var keychainAccount: String?
     public var timeoutSeconds: Double
+    /// The hosted service this was set up from (nil: a custom server, or a file from before presets).
+    public var provider: EndpointProvider?
+    /// The `ProviderAccount` this model was picked from (Settings → Providers).
+    public var providerID: UUID?
     public init(baseURL: URL, model: String, api: EndpointAPI = .completions, allowNonLoopback: Bool = false,
-                keychainAccount: String? = nil, timeoutSeconds: Double = 10) {
+                keychainAccount: String? = nil, timeoutSeconds: Double = 10, provider: EndpointProvider? = nil,
+                providerID: UUID? = nil) {
+        self.provider = provider
+        self.providerID = providerID
         self.baseURL = baseURL
         self.model = model
         self.api = api

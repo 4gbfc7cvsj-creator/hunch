@@ -115,7 +115,8 @@ public enum DiagnosticSections {
         }
         if let han = input.preferredHanScript { style.append(.init("Chinese characters", han.rawValue)) }
         if input.quoteStyle == .straight { style.append(.init("Quotes", "always straight")) }
-        if let text = item("How I write", input.globalInstructions) { style.append(text) }
+        if let text = item("Writing habits", input.globalInstructions) { style.append(text) }
+        if let text = item("Tone", input.toneDiagnostic) { style.append(text) }
         if let text = item("Notes for this app", input.appInstructions) { style.append(text) }
         if let text = item("About me", input.aboutWriter) { style.append(text) }
         for (index, example) in input.styleExamples.enumerated() {

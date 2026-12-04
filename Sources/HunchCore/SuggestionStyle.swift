@@ -32,6 +32,12 @@ public struct SuggestionStyle: Codable, Sendable, Equatable, Identifiable {
             complete grammatical sentences, no contractions, no slang, abbreviations or emoji. \
             Courteous and businesslike.
             """),
+    ]
+
+    public static func builtIn(id: String) -> SuggestionStyle? { builtIns.first { $0.id == id } }
+
+    /// Built-ins that no longer ship (length is dynamic length's job now), word for word as they shipped.
+    public static let retiredBuiltIns: [SuggestionStyle] = [
         SuggestionStyle(id: "concise", name: "Concise", instructions: """
             Be as brief as possible: the fewest, plainest words that make the point. \
             No filler, hedging, pleasantries or extra detail; end the sentence as soon as the point is made.
@@ -42,7 +48,17 @@ public struct SuggestionStyle: Codable, Sendable, Equatable, Identifiable {
             """, length: .ultra),
     ]
 
-    public static func builtIn(id: String) -> SuggestionStyle? { builtIns.first { $0.id == id } }
+    /// Saved styles without the retired built-ins the user never edited (name, wording and length as
+    /// shipped; on or off doesn't matter). Settings are saved whole, so every install that saved has
+    /// them; an edited one is the user's own and stays.
+    public static func droppingUneditedRetired(_ styles: [SuggestionStyle]) -> [SuggestionStyle] {
+        styles.filter { style in
+            !retiredBuiltIns.contains {
+                $0.id == style.id && $0.name == style.name && $0.instructions == style.instructions
+                    && $0.length == style.length
+            }
+        }
+    }
 
     /// A built-in whose wording or length differs from what ships.
     public var isEditedBuiltIn: Bool {

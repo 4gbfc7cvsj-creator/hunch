@@ -358,3 +358,55 @@ struct FieldRewriteTests {
         #expect(run("it' been a busy week", "it's been a busy week", options: o).0 == "it's been a busy week")
     }
 }
+
+/// Strong never closes (or opens) a bracket or quote the writer didn't type (crunch job 123).
+struct FieldRewriteMarksTests {
+    private func run(_ typed: String, _ revised: String, options: RewriteOptions = .init()) -> (String, FieldRewrite.Result) {
+        let target = RewriteTarget.find(before: typed, finished: true)!
+        let result = FieldRewrite.edits(target: target, revised: revised, options: options)
+        return (FieldRewrite.apply(result.edits, to: typed), result)
+    }
+
+    @Test func openParenthesisStaysOpen() {
+        let (out, r) = run("I said (maybe we go there", "I said (maybe we go there)")
+        #expect(out == "I said (maybe we go there")
+        #expect(r.rejected.contains { $0.reason == .addedMark })
+    }
+
+    @Test func openQuoteStaysOpenStraightAndCurly() {
+        #expect(run("she wrote \"hello there", "she wrote \"hello there\"").0 == "she wrote \"hello there")
+        #expect(run("she wrote \u{201C}hello there", "she wrote \u{201C}hello there\u{201D}").0 == "she wrote \u{201C}hello there")
+        #expect(run("she wrote 'hello there", "she wrote 'hello there'").0 == "she wrote 'hello there")
+    }
+
+    @Test func otherBracketsAndCJK() {
+        #expect(run("see note [one is here", "see note [one is here]").0 == "see note [one is here")
+        #expect(run("the set {a, b is here", "the set {a, b is here}").0 == "the set {a, b is here")
+        // CJK text gets no whole-field pass (`RewriteTarget` wants Latin text); the marks themselves:
+        #expect(BracketMarks.withoutAdded(original: "「你好", replacement: "「你好」") == "「你好")
+        #expect(BracketMarks.withoutAdded(original: "（好", replacement: "（好）") == "（好")
+    }
+
+    @Test func fixInsideKeepsTheFixWithoutTheCloser() {
+        #expect(run("I said (mabye we go there", "I said (maybe we go there)").0 == "I said (maybe we go there")
+        #expect(run("she wrote \"helo there", "she wrote \"hello there\"").0 == "she wrote \"hello there")
+    }
+
+    /// The model closed and ended the sentence ("version)."): neither goes in.
+    @Test func closerWithAFullStopAddsNeither() {
+        #expect(run("Please see the atached file (the second version", "Please see the attached file (the second version).").0
+                == "Please see the attached file (the second version")
+        #expect(run("Could you chekc the numbers (especially the totals", "Could you check the numbers (especially the totals)?").0
+                == "Could you check the numbers (especially the totals")
+    }
+
+    @Test func noAddedOpenerEither() {
+        #expect(run("maybe we go there) today", "(maybe we go there) today").0 == "maybe we go there) today")
+    }
+
+    @Test func apostrophesAndOtherFixesStillGoIn() {
+        #expect(run("I dont think so", "I don't think so").0 == "I don't think so")
+        #expect(run("its (a test) of teh thing", "its (a test) of the thing").0 == "its (a test) of the thing")
+        #expect(run("she said \"hi\" to teh team", "she said \"hi\" to the team").0 == "she said \"hi\" to the team")
+    }
+}

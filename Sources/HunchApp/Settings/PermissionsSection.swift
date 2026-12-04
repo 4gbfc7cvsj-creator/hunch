@@ -102,53 +102,38 @@ final class PermissionsModel {
 
 extension PermissionsModel {
     /// One short paragraph per permission, worded from the current permission and settings state.
-    nonisolated static func privacyParagraphs(granted: [Kind: Bool], settings: HunchSettings) -> [String] {
-        var out: [String] = []
+    /// "What Hunch can see" for each permission, following whether it is granted and the settings.
+    nonisolated static func privacyItems(granted: [Kind: Bool], settings: HunchSettings) -> [PrivacySummary.Item] {
+        var out: [PrivacySummary.Item] = []
         if granted[.accessibility] ?? false {
-            var text = "Accessibility \u{2013} Hunch reads the text around your cursor in the field you're typing in, "
-                + "plus the field's position and font and the app or website name, to make suggestions. It's read "
-                + "when needed, kept in memory only while you're in that field, and never sent anywhere: "
-                + "suggestions are made by the model on this Mac. Secret-looking text such as API keys, tokens, "
-                + "and passwords is redacted from the surrounding context before it reaches the model, your saved "
-                + "history, or a remote endpoint; the text right at your cursor is used as typed."
+            var text = "The text around the cursor, the field\u{2019}s position and font, and the app or site name. "
+                + "Read when needed and kept in memory only. Secret-looking text (API keys, tokens, passwords) is "
+                + "removed from the surrounding text before it\u{2019}s used."
             if settings.learning.enabled {
-                text += " Because learning is on, words you use and sentences you typed are saved encrypted on this "
-                    + "Mac; see \(SettingsLinks.md("Personalization", "personalization.learnWords"))."
+                text += " Because learning is on, words you use and sentences you typed are saved encrypted on "
+                    + "this Mac; see \(SettingsLinks.md("Personalization", "personalization.learnWords"))."
             }
-            out.append(text)
+            out.append(.init("Text near your cursor (Accessibility)", text))
         } else {
-            out.append("Accessibility \u{2013} Not allowed: Hunch can't read text, so it makes no suggestions.")
+            out.append(.init("Text near your cursor (Accessibility)",
+                             "Not allowed: Hunch can\u{2019}t read text, so it makes no suggestions."))
         }
-        if granted[.inputMonitoring] ?? false {
-            out.append("Input Monitoring \u{2013} Hunch watches key presses only to know when you're typing and to accept "
-                       + "suggestions with Tab and the other shortcuts. Keys aren't recorded or stored.")
-        } else {
-            out.append("Input Monitoring \u{2013} Not allowed: Hunch can't see Tab or your shortcuts, so suggestions can't be accepted.")
-        }
+        out.append(.init("Key presses (Input Monitoring)", granted[.inputMonitoring] ?? false
+            ? "Only to know when you\u{2019}re typing and to catch Tab and your shortcuts. Keys aren\u{2019}t recorded."
+            : "Not allowed: Hunch can\u{2019}t see Tab or your shortcuts, so suggestions can\u{2019}t be accepted."))
+        let screen: String
         if granted[.screenRecording] ?? false {
-            if settings.screenContextEnabled {
-                out.append("Screen Recording \u{2013} Hunch captures only the window you're typing in (never other apps, "
-                           + "notifications, or menus), reads the text near the cursor on this Mac, and discards the "
-                           + "image immediately; only a short cleaned-up passage is kept in memory for the current "
-                           + "field. It also measures a small strip of your typed text to match the ghost text's size "
-                           + "and height.")
-            } else {
-                out.append("Screen Recording \u{2013} Allowed, but Screen Awareness is off: Hunch only measures a small "
-                           + "strip of your typed text next to the cursor to match the ghost text's size and height, "
-                           + "and discards it immediately.")
-            }
+            screen = settings.screenContextEnabled
+                ? "Only the window you\u{2019}re typing in, never other apps, notifications or menus. The text near "
+                    + "the cursor is read on this Mac and the image is thrown away at once; a short passage is kept in "
+                    + "memory for the current field. A small strip of your typed text is also measured to match the "
+                    + "suggestion\u{2019}s size."
+                : "Allowed, but Screen Awareness is off: only a small strip of your typed text is measured to match "
+                    + "the suggestion\u{2019}s size, then thrown away."
         } else {
-            out.append("Screen Recording \u{2013} Not allowed: Hunch doesn't capture the screen; ghost text size and "
-                       + "position use the app's reported values.")
+            screen = "Not allowed: Hunch doesn\u{2019}t capture the screen, and sizes suggestions from what the app reports."
         }
-        if settings.engine == .endpoint, let host = settings.endpoint?.baseURL.host {
-            out.append("Suggestions are currently made by your local server at \(host); text near the cursor is sent to it.")
-        }
-        // Writing uses its own endpoint only while "Use a writing model" is on; off, it follows Autocomplete.
-        if settings.useWritingModel, settings.writeEngine == .endpoint, let host = settings.writeEndpoint?.baseURL.host {
-            out.append("Write for me drafts are currently made by your local server at \(host); your request and the "
-                       + "text you're polishing are sent to it.")
-        }
+        out.append(.init("Screen (Screen Recording)", screen))
         return out
     }
 }

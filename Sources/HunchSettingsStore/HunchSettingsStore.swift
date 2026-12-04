@@ -284,8 +284,11 @@ public final class JSONSettingsStore: SettingsStoring {
                 merged = candidate
             }
         }
-        guard let d = try? JSONSerialization.data(withJSONObject: merged) else { return nil }
-        return try? decoder.decode(HunchSettings.self, from: d)
+        guard let d = try? JSONSerialization.data(withJSONObject: merged),
+              var settings = try? decoder.decode(HunchSettings.self, from: d) else { return nil }
+        // Concise and Detailed no longer ship: unedited saved copies go.
+        settings.suggestionStyles = SuggestionStyle.droppingUneditedRetired(settings.suggestionStyles)
+        return settings
     }
 
     /// Files from before write for me: Shift+Option+Tab was the default "pause in current app" key and

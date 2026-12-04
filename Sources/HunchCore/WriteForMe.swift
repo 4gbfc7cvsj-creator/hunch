@@ -92,6 +92,13 @@ public struct WriteRequest: Sendable {
     /// Set for suggested replies: the writers frame it with the replies prompt instead and return the
     /// model's text uncleaned (`SuggestedReplies.parse` reads it). `source` is empty, `mode` is write.
     public var replies: ReplyRequest?
+    /// A second try after the first draft copied the conversation (crunch job 96): the write task gets one more line
+    /// asking for an answer in the writer's own words. Eval only (`hunch-eval tone --write`, arm `retryCopy`): the app
+    /// shows a note instead of retrying (the retry rescued 1 draft in 11).
+    public var avoidCopying = false
+    /// Name the other side's newest message (after my last one) as the one to answer (crunch job 98). Eval only
+    /// (`hunch-eval tone --write`, arm `latest`): real-thread drafts kept repeating the writer's sent lines.
+    public var answerLatest = false
     public init(id: RequestID, mode: WriteMode, source: String, shape: WriteShape, refinements: [String] = [],
                 previousDraft: String? = nil, context: PromptInput, dictation: DictationCleanup? = nil,
                 shapeText: String? = nil, instruction: String? = nil) {

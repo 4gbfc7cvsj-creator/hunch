@@ -1,0 +1,4 @@
+[
+  {"id": "S", "mode": "app"},
+  {"id": "R", "mode": "app", "retryCopy": true}
+]

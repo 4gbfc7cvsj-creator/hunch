@@ -1,0 +1,10 @@
+[
+ {"id": "A", "mode": "app"},
+ {"id": "T", "mode": "app", "drop": ["tone"]},
+ {"id": "N", "mode": "app", "drop": ["notes"]},
+ {"id": "S", "mode": "app", "drop": ["screen"]},
+ {"id": "B", "mode": "app", "drop": ["about"]},
+ {"id": "P", "mode": "app", "drop": ["place"]},
+ {"id": "L", "mode": "app", "drop": ["categoryTone", "notes", "about", "habits", "screen"]},
+ {"id": "LS", "mode": "app", "drop": ["categoryTone", "notes", "about", "habits"]}
+]

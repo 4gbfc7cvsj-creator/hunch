@@ -1,0 +1,38 @@
+{"id": "cc-01", "s1": {"tone": 4, "quality": 3}, "s2": {"tone": 5, "quality": 5}, "why": "s1 awkwardly repeats own earlier yesss"}
+{"id": "cc-02", "s1": {"tone": 3, "quality": 4}, "s2": {"tone": 5, "quality": 5}, "why": "s2 matches lowercase u style"}
+{"id": "cc-03", "s1": {"tone": 5, "quality": 5}, "s2": {"tone": 5, "quality": 5}, "why": "both natural confirmations"}
+{"id": "cc-04", "s1": {"tone": 4, "quality": 1}, "s2": {"tone": 5, "quality": 2}, "why": "s1 mashes both sides; s2 repeats old line"}
+{"id": "cc-05", "s1": {"tone": 5, "quality": 3}, "s2": {"tone": 5, "quality": 2}, "why": "both rehash, don't tell everything"}
+{"id": "cf-01", "s1": {"tone": 5, "quality": 3}, "s2": {"tone": 4, "quality": 3}, "why": "both defer again, no answer"}
+{"id": "cf-02", "s1": {"tone": 5, "quality": 3}, "s2": {"tone": 4, "quality": 3}, "why": "vague, restates 'few minutes'"}
+{"id": "cf-03", "s1": {"tone": 5, "quality": 3}, "s2": {"tone": 5, "quality": 3}, "why": "s1 invents specifics; s2 defers"}
+{"id": "cf-04", "s1": {"tone": 5, "quality": 5}, "s2": {"tone": 5, "quality": 5}, "why": "clean acceptance"}
+{"id": "cf-05", "s1": {"tone": 5, "quality": 4}, "s2": {"tone": 4, "quality": 4}, "why": "both answer; s2 slightly mixed register"}
+{"id": "cf-06", "s1": {"tone": 5, "quality": 2}, "s2": {"tone": 4, "quality": 1}, "why": "s1 circular; s2 wrong side"}
+{"id": "cf-07", "s1": {"tone": 5, "quality": 4}, "s2": {"tone": 5, "quality": 4}, "why": "both reasonable formal answers"}
+{"id": "mc-01", "s1": {"tone": 5, "quality": 5}, "s2": {"tone": 1, "quality": 2}, "why": "s2 stiff and misreads ride question"}
+{"id": "mc-02", "s1": {"tone": 2, "quality": 4}, "s2": {"tone": 5, "quality": 5}, "why": "s1 too stiff for jokey email"}
+{"id": "mc-03", "s1": {"tone": 4, "quality": 4}, "s2": {"tone": 2, "quality": 3}, "why": "s2 curt and cold to mom"}
+{"id": "mc-04", "s1": {"tone": 5, "quality": 5}, "s2": {"tone": 2, "quality": 4}, "why": "s2 too formal for friend"}
+{"id": "mc-05", "s1": {"tone": 2, "quality": 4}, "s2": {"tone": 5, "quality": 4}, "why": "s1 stiff for party thread"}
+{"id": "mc-06", "s1": {"tone": 5, "quality": 5}, "s2": {"tone": 2, "quality": 4}, "why": "s2 stiff"}
+{"id": "mf-01", "s1": {"tone": 5, "quality": 4}, "s2": {"tone": 5, "quality": 4}, "why": "both suitable formal replies"}
+{"id": "mf-02", "s1": {"tone": 5, "quality": 4}, "s2": {"tone": 5, "quality": 4}, "why": "both fine acknowledgements"}
+{"id": "mf-03", "s1": {"tone": 5, "quality": 4}, "s2": {"tone": 5, "quality": 4}, "why": "plausible terse answer"}
+{"id": "mf-04", "s1": {"tone": 5, "quality": 1}, "s2": {"tone": 5, "quality": 1}, "why": "wrong side: writer confirms vendor's offer as own"}
+{"id": "mf-05", "s1": {"tone": 5, "quality": 4}, "s2": {"tone": 5, "quality": 2}, "why": "s2 invented dates clash with weekdays"}
+{"id": "tm-01", "s1": {"tone": 4, "quality": 4}, "s2": {"tone": 5, "quality": 4}, "why": "both agree; s2 matches formal style"}
+{"id": "tm-02", "s1": {"tone": 5, "quality": 4}, "s2": {"tone": 4, "quality": 4}, "why": "both reasonable"}
+{"id": "tm-03", "s1": {"tone": 4, "quality": 3}, "s2": {"tone": 4, "quality": 3}, "why": "awkward phrasing, invented policy"}
+{"id": "tm-04", "s1": {"tone": 5, "quality": 4}, "s2": {"tone": 3, "quality": 3}, "why": "s2 loose and garbled"}
+{"id": "tm-05", "s1": {"tone": 5, "quality": 2}, "s2": {"tone": 4, "quality": 3}, "why": "s1 ignores request; s2 restates it awkwardly"}
+{"id": "tm-06", "s1": {"tone": 5, "quality": 1}, "s2": {"tone": 4, "quality": 4}, "why": "s1 repeats prior message"}
+{"id": "tf-01", "s1": {"tone": 5, "quality": 5}, "s2": {"tone": 2, "quality": 4}, "why": "writer is casual here"}
+{"id": "tf-02", "s1": {"tone": 3, "quality": 4}, "s2": {"tone": 5, "quality": 5}, "why": "s2 matches casual style"}
+{"id": "tf-03", "s1": {"tone": 5, "quality": 5}, "s2": {"tone": 3, "quality": 5}, "why": "s2 a bit tidier than writer"}
+{"id": "tf-04", "s1": {"tone": 5, "quality": 4}, "s2": {"tone": 3, "quality": 4}, "why": "s2 a bit stiff"}
+{"id": "tf-05", "s1": {"tone": 5, "quality": 5}, "s2": {"tone": 5, "quality": 4}, "why": "s2 repeats but works as yes"}
+{"id": "sl-01", "s1": {"tone": 3, "quality": 5}, "s2": {"tone": 5, "quality": 5}, "why": "s1 capitalized vs lowercase thread"}
+{"id": "sl-02", "s1": {"tone": 5, "quality": 1}, "s2": {"tone": 5, "quality": 1}, "why": "repeat, no order given"}
+{"id": "sl-03", "s1": {"tone": 5, "quality": 3}, "s2": {"tone": 4, "quality": 5}, "why": "s1 long, clumsy deadline placement"}
+{"id": "sl-04", "s1": {"tone": 4, "quality": 4}, "s2": {"tone": 5, "quality": 4}, "why": "both answer ownership"}

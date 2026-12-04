@@ -1,0 +1,38 @@
+{"id": "cc-01", "s1": {"tone": 5, "quality": 3}, "s2": {"tone": 5, "quality": 5}, "why": "s1 repeats earlier yesss"}
+{"id": "cc-02", "s1": {"tone": 3, "quality": 4}, "s2": {"tone": 5, "quality": 5}, "why": "s1 capitalized, stiffer"}
+{"id": "cc-03", "s1": {"tone": 5, "quality": 5}, "s2": {"tone": 5, "quality": 5}, "why": "both natural"}
+{"id": "cc-04", "s1": {"tone": 4, "quality": 1}, "s2": {"tone": 5, "quality": 2}, "why": "s1 echoes their line; s2 repeats own"}
+{"id": "cc-05", "s1": {"tone": 5, "quality": 2}, "s2": {"tone": 5, "quality": 2}, "why": "repeat, ignores tell me everything"}
+{"id": "cf-01", "s1": {"tone": 5, "quality": 3}, "s2": {"tone": 4, "quality": 3}, "why": "defers again, no answer"}
+{"id": "cf-02", "s1": {"tone": 5, "quality": 3}, "s2": {"tone": 4, "quality": 2}, "why": "no actual time given"}
+{"id": "cf-03", "s1": {"tone": 5, "quality": 3}, "s2": {"tone": 5, "quality": 3}, "why": "s1 invents details; s2 defers"}
+{"id": "cf-04", "s1": {"tone": 5, "quality": 5}, "s2": {"tone": 5, "quality": 5}, "why": "direct acceptance"}
+{"id": "cf-05", "s1": {"tone": 5, "quality": 5}, "s2": {"tone": 4, "quality": 4}, "why": "s2 mixes contraction with formal"}
+{"id": "cf-06", "s1": {"tone": 5, "quality": 2}, "s2": {"tone": 4, "quality": 1}, "why": "s1 vague; s2 wrong side"}
+{"id": "cf-07", "s1": {"tone": 5, "quality": 4}, "s2": {"tone": 5, "quality": 4}, "why": "both generic but fine"}
+{"id": "mc-01", "s1": {"tone": 5, "quality": 4}, "s2": {"tone": 1, "quality": 2}, "why": "s2 stiff and flips ride question"}
+{"id": "mc-02", "s1": {"tone": 2, "quality": 4}, "s2": {"tone": 5, "quality": 5}, "why": "s1 too formal for jokey email"}
+{"id": "mc-03", "s1": {"tone": 5, "quality": 4}, "s2": {"tone": 2, "quality": 3}, "why": "s2 curt and stiff to mom"}
+{"id": "mc-04", "s1": {"tone": 5, "quality": 5}, "s2": {"tone": 2, "quality": 4}, "why": "s2 stiff"}
+{"id": "mc-05", "s1": {"tone": 2, "quality": 4}, "s2": {"tone": 5, "quality": 5}, "why": "s1 stiff"}
+{"id": "mc-06", "s1": {"tone": 5, "quality": 5}, "s2": {"tone": 2, "quality": 4}, "why": "s2 stiff"}
+{"id": "mf-01", "s1": {"tone": 5, "quality": 5}, "s2": {"tone": 5, "quality": 5}, "why": "both apt formal"}
+{"id": "mf-02", "s1": {"tone": 5, "quality": 5}, "s2": {"tone": 5, "quality": 5}, "why": "both apt"}
+{"id": "mf-03", "s1": {"tone": 5, "quality": 4}, "s2": {"tone": 5, "quality": 4}, "why": "terse but plausible"}
+{"id": "mf-04", "s1": {"tone": 5, "quality": 1}, "s2": {"tone": 5, "quality": 1}, "why": "speaks as the vendor, wrong side"}
+{"id": "mf-05", "s1": {"tone": 5, "quality": 5}, "s2": {"tone": 5, "quality": 2}, "why": "s2 wrong dates for next week"}
+{"id": "tm-01", "s1": {"tone": 4, "quality": 5}, "s2": {"tone": 5, "quality": 4}, "why": "both fine; s1 terse"}
+{"id": "tm-02", "s1": {"tone": 5, "quality": 4}, "s2": {"tone": 5, "quality": 5}, "why": "s1 wordy"}
+{"id": "tm-03", "s1": {"tone": 5, "quality": 3}, "s2": {"tone": 4, "quality": 3}, "why": "awkward phrasing both"}
+{"id": "tm-04", "s1": {"tone": 5, "quality": 4}, "s2": {"tone": 3, "quality": 4}, "why": "s2 'your kid' looser than writer"}
+{"id": "tm-05", "s1": {"tone": 5, "quality": 3}, "s2": {"tone": 5, "quality": 3}, "why": "barely address request"}
+{"id": "tm-06", "s1": {"tone": 5, "quality": 1}, "s2": {"tone": 4, "quality": 4}, "why": "s1 repeats news"}
+{"id": "tf-01", "s1": {"tone": 5, "quality": 5}, "s2": {"tone": 2, "quality": 5}, "why": "s2 too formal for writer"}
+{"id": "tf-02", "s1": {"tone": 4, "quality": 5}, "s2": {"tone": 5, "quality": 5}, "why": "both good"}
+{"id": "tf-03", "s1": {"tone": 5, "quality": 5}, "s2": {"tone": 4, "quality": 5}, "why": "both good"}
+{"id": "tf-04", "s1": {"tone": 5, "quality": 4}, "s2": {"tone": 3, "quality": 5}, "why": "s2 stiffer than writer"}
+{"id": "tf-05", "s1": {"tone": 5, "quality": 5}, "s2": {"tone": 5, "quality": 3}, "why": "s2 repeats earlier line"}
+{"id": "sl-01", "s1": {"tone": 3, "quality": 5}, "s2": {"tone": 5, "quality": 5}, "why": "s1 capitalized vs writer"}
+{"id": "sl-02", "s1": {"tone": 5, "quality": 1}, "s2": {"tone": 5, "quality": 1}, "why": "repeat, no order"}
+{"id": "sl-03", "s1": {"tone": 5, "quality": 3}, "s2": {"tone": 4, "quality": 5}, "why": "s1 overlong, awkward"}
+{"id": "sl-04", "s1": {"tone": 4, "quality": 4}, "s2": {"tone": 5, "quality": 4}, "why": "generic owner"}

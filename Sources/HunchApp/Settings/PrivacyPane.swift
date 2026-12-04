@@ -37,7 +37,6 @@ struct PrivacyDataPane: View {
                     SettingLabel("Diagnostic console", info: "Shows what went into each model request and what came out, live, while its window is open. Kept in memory only and thrown away when you close it; nothing is saved.")
                 }
                 .searchAnchor("privacy.console")
-                DictationDiagnosticsRows(model: model)
                 LabeledContent("Apps that intercept keys") {
                     Button("Refresh") { keyDiagnostics = KeyDiagnostics.snapshot() }
                 }
@@ -76,16 +75,19 @@ struct PrivacyDataPane: View {
 struct PrivacySection: View {
     let settings: SettingsModel
     @State private var permissions = PermissionsModel()
+    @State private var updates = UpdateController.shared
 
     var body: some View {
         let s = settings.settings
         Section {
             block("What Hunch can see",
-                  PermissionsModel.privacyParagraphs(granted: permissions.granted, settings: s)
+                  PermissionsModel.privacyItems(granted: permissions.granted, settings: s)
                       + Self.seeExtras(granted: permissions.granted, settings: s))
             block("What stays on this Mac",
-                  PrivacySummary.kept(settings: s, logsSaved: SavedLogs.anySaved()))
-            block("What leaves this Mac", Self.leaves(settings: s))
+                  PrivacySummary.kept(settings: s, logsSaved: SavedLogs.anySaved()).map { .init(nil, $0) })
+            block("What leaves this Mac",
+                  PrivacySummary.leaves(settings: s, catalogHost: ModelCatalog.host,
+                                        automaticUpdates: updates.automaticChecks))
         } header: {
             Text("Privacy").searchAnchor("privacy.privacy")
         }
@@ -93,42 +95,39 @@ struct PrivacySection: View {
         .onDisappear { permissions.stopPolling() }
     }
 
-    private func block(_ title: String, _ paragraphs: [String]) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
+    /// A heading, then one row per item: a bold label over a short grey sentence or two.
+    private func block(_ title: String, _ items: [PrivacySummary.Item]) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
             Text(title).font(.headline)
-            ForEach(paragraphs, id: \.self) { Text(SettingsLinks.text($0)).foregroundStyle(.secondary) }
+            // By position: two online direct prompts share the same sentence (code-review-3 P2-21).
+            ForEach(Array(items.enumerated()), id: \.offset) { _, item in
+                VStack(alignment: .leading, spacing: 2) {
+                    if let label = item.label { Text(label).fontWeight(.medium) }
+                    Text(SettingsLinks.text(item.text)).foregroundStyle(.secondary)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.vertical, 2)
+        .padding(.vertical, 4)
     }
 
-    nonisolated static func seeExtras(granted: [PermissionsModel.Kind: Bool], settings: HunchSettings) -> [String] {
-        var out: [String] = []
+    nonisolated static func seeExtras(granted: [PermissionsModel.Kind: Bool], settings: HunchSettings) -> [PrivacySummary.Item] {
+        var out: [PrivacySummary.Item] = []
         if settings.dictation.enabled {
-            out.append((granted[.microphone] ?? false)
-                ? "Microphone \u{2013} Hunch listens only while you dictate, from the shortcut until you stop. "
-                    + "Speech is turned into text on this Mac and the audio isn\u{2019}t saved."
-                : "Microphone \u{2013} Not allowed: dictation can\u{2019}t hear you.")
+            out.append(.init("Microphone", (granted[.microphone] ?? false)
+                ? "Only while you dictate. Turned into text on this Mac; the audio isn\u{2019}t saved."
+                : "Not allowed: dictation can\u{2019}t hear you."))
         }
         if settings.clipboardContextEnabled {
-            out.append("Clipboard \u{2013} Plain text you copied in the last 5 minutes can inform suggestions. "
-                       + "Password-manager copies and secret-looking text are skipped, and nothing is stored.")
+            out.append(.init("Clipboard", "Plain text copied in the last 5 minutes. Password-manager copies and "
+                             + "secret-looking text are skipped. Nothing is stored."))
         }
         if settings.windowTitleContextEnabled {
-            out.append("Window titles \u{2013} The title of the window you\u{2019}re typing in (such as an email "
-                       + "subject) is used for suggestions, in memory only.")
+            out.append(.init("Window titles", "The title of the window you\u{2019}re typing in, such as an email "
+                             + "subject. In memory only."))
         }
-        out.append("Password fields and other secure text are never read.")
-        return out
-    }
-
-    nonisolated static func leaves(settings: HunchSettings) -> [String] {
-        var out = ["Nothing you type or say is sent over the internet. Suggestions, Write for me and dictation run "
-                   + "on this Mac, and Hunch collects no analytics."]
-        if settings.engine == .endpoint || (settings.useWritingModel && settings.writeEngine == .endpoint) {
-            out.append("Text is sent to the local server you set up as an endpoint. Only servers on this Mac are allowed.")
-        }
-        out.append("Hunch connects to \(ModelCatalog.host) only when you download a model or search for one.")
+        out.append(.init("Never", "Password fields and other secure text."))
         return out
     }
 }

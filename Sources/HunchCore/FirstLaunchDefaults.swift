@@ -24,6 +24,9 @@ extension HunchSettings {
         s.bindings.styleNext = KeyChord(keyCode: 124, modifiers: 0x40000 | 0x80000 | 0x20000)
         s.bindings.stylePrevious = KeyChord(keyCode: 123, modifiers: 0x40000 | 0x80000 | 0x20000)
 
+        // Stream suggestions: off, so a suggestion shows once, finished (the user, 2026-12-02).
+        s.showWhileWriting = false
+
         // Quick replies, shown at the caret
         s.suggestedRepliesEnabled = true
         s.suggestedRepliesLayout = .inlineAtCaret

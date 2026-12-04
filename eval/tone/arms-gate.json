@@ -1,0 +1,4 @@
+[
+  {"id": "A", "mode": "preset"},
+  {"id": "B", "mode": "text", "text": "Match the tone of my own earlier messages in this conversation; if there are none, match theirs."}
+]

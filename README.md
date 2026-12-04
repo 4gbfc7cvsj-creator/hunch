@@ -118,14 +118,16 @@ Run the tests with `swift test`. `scripts/make-dmg.sh` packages the built app as
 
 ## Updates
 
-What's new in **1.0.4** ([download](../../releases/latest)):
+What's new in **1.0.5** ([download](../../releases/latest)):
 
-- "Start suggesting after" has a new **Auto** setting, the default for new installs: past the first word, Hunch's own confidence decides, and the first words of a line need a surer guess, so early suggestions show less often but are right more often.
-- Quick replies first check whether anything on screen is actually waiting for a reply, and no longer offer back a copy of an earlier message.
-- Quick replies read Chinese on screen (simplified and traditional), so they answer in the right language.
-- Dynamic length suggests at least two words.
-- Models: delete a model to the Trash with a swipe, right-click or the Delete key; the Dynamic Power pickers offer models you haven't downloaded yet.
-- Fixes: a suggestion stops at the text box's edge when the caret sits on it; the Fade in and Materialize previews animate again; Apps & Sites tiles show one focus ring and the settings sheet grows with the window; Quick Start's Open at login switch lines up with the card.
+- **Tone from where you write**: Hunch reads on your Mac whether a conversation is casual or formal and matches it. Styles are now Auto, Casual and Formal (length is dynamic length's job, so Concise and Detailed are gone).
+- **Write for me** answers the other side's newest message in chats and email drafts, and shows a note instead of a draft that only copies the screen.
+- **Online models**: add an online provider with its address and key, and send a prompt to any model by typing its prefix and pressing Tab (Direct Prompts). A new **Local only** switch per app, site and category keeps that place's text on this Mac, and the Privacy pane lists what goes online.
+- **Google Docs in Chrome** gets inline suggestions (turn on Docs' braille support); Gmail's Smart Compose stays out of the way, and Sheets stays quiet while you type a formula.
+- New apps start with Hunch on, with a one-time chip to turn things off (one per browser, not per site).
+- Strong autocorrect keeps fixing while a misspelled word is left, shows it as one correction, and never adds brackets or quotes.
+- Settings: tidier Suggestions and Dictation panes, collapsible Apps & Sites, and a **What's new** sheet the first time Settings opens after an update.
+- Fixes: quick replies no longer offer a copied sender header, avatar initials or timestamp; floating cards hide when you leave the text box.
 
 Earlier versions are on the wiki's [Updates](../../wiki/Updates) page.
 

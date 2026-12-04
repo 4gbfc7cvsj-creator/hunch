@@ -58,6 +58,10 @@ extension ChatSides {
     static let maxIndentLeft: CGFloat = 4
     /// Name letters needed for a name to count as read (a one-letter name is often missed or misread).
     static let minNameLetters = 3
+    /// A gap this many line heights tall inside a group (header to first line, or between lines) may
+    /// hide a header OCR missed (Discord: a one-letter name and a time, about 3 line heights of room).
+    /// Messages of one run sit about 0.45 apart; an image or GIF leaves a bigger gap too.
+    static let missedHeaderGap: CGFloat = 1.5
 
     /// - Parameters:
     ///   - lines: screen lines in reading order, rects top-left origin.
@@ -92,8 +96,8 @@ extension ChatSides {
             }
         }
 
-        // Groups: a header and the lines under it.
-        struct Group { var header: Int; var lines: [Int] }
+        // Groups: a header and the lines under it (no header: split off below a gap, see below).
+        struct Group { var header: Int?; var lines: [Int] }
         var groups: [Group] = []
         var groupOf = [Int?](repeating: nil, count: lines.count)
         for i in lines.indices {
@@ -101,11 +105,41 @@ extension ChatSides {
                 groups.append(Group(header: i, lines: []))
                 groupOf[i] = groups.count - 1
             } else if !skip.contains(i), let g = groups.indices.last,
-                      lines[i].rect.minX >= lines[groups[g].header].rect.minX - h * maxIndentLeft {
+                      let header = groups[g].header, lines[i].rect.minX >= lines[header].rect.minX - h * maxIndentLeft {
                 // Only lines in the group's text column: not a sidebar or server list let in beside it.
                 groups[g].lines.append(i)
                 groupOf[i] = g
             }
+        }
+
+        // Sent messages: groups holding one are the writer's, and teach their avatar. A sent message
+        // below a tall gap in its group may sit under a header OCR missed (the writer's own, under
+        // someone else's run): it splits off from the gap as a group of its own, the writer's, with
+        // no header or avatar, so the header above never gets learned as theirs.
+        let sentKeys = sent.map(matchKey).filter { $0.count >= minMatchCharacters }
+        var confirmed = Set<Int>()
+        if !sentKeys.isEmpty {
+            for k in groups.indices {
+                guard let header = groups[k].header,
+                      let start = sentStart(groups[k].lines.map { lines[$0].text }, sentKeys) else { continue }
+                let members = groups[k].lines
+                let gapBefore = { (j: Int) -> CGFloat in
+                    lines[members[j]].rect.minY - (j == 0 ? lines[header] : lines[members[j - 1]]).rect.maxY
+                }
+                if let cut = (0...start).last(where: { gapBefore($0) > h * missedHeaderGap }) {
+                    groups[k].lines = Array(members[..<cut])
+                    groups.append(Group(header: nil, lines: Array(members[cut...])))
+                    confirmed.insert(groups.count - 1)
+                } else {
+                    confirmed.insert(k)
+                }
+            }
+            // Keep groups in reading order (split-off ones go right after the group they came from).
+            let order = groups.indices.sorted {
+                (groups[$0].header ?? groups[$0].lines.first ?? 0) < (groups[$1].header ?? groups[$1].lines.first ?? 0)
+            }
+            groups = order.map { groups[$0] }
+            confirmed = Set(order.indices.filter { confirmed.contains(order[$0]) })
         }
 
         // The usual message line height, for the avatar patch.
@@ -113,8 +147,8 @@ extension ChatSides {
         let textH = textHeights.isEmpty ? h : textHeights[textHeights.count / 2]
 
         func avatarOf(_ g: Group) -> AvatarPrint? {
-            guard let avatar else { return nil }
-            let header = lines[g.header].rect
+            guard let avatar, let headerIndex = g.header else { return nil }
+            let header = lines[headerIndex].rect
             let left = ([header.minX] + g.lines.map { lines[$0].rect.minX }).min()!
             let top = header.minY - textH * avatarPatchUp
             let bottom = min(header.minY + textH * avatarPatchDown, above ?? .infinity)
@@ -124,14 +158,8 @@ extension ChatSides {
             return avatar(patch, textH * avatarMinSide, textH * avatarMaxSide)
         }
         let prints = groups.map(avatarOf)
-        let names = groups.map { g -> String in readName(headerNames[g.header] ?? nil) }
+        let names = groups.map { g -> String in readName(g.header.flatMap { headerNames[$0] } ?? nil) }
 
-        // Sent messages: groups holding one are the writer's, and teach their avatar.
-        let sentKeys = sent.map(matchKey).filter { $0.count >= minMatchCharacters }
-        var confirmed = Set<Int>()
-        for (k, g) in groups.enumerated() where !sentKeys.isEmpty && holdsSent(g.lines.map { lines[$0].text }, sentKeys) {
-            confirmed.insert(k)
-        }
         var known = mine
         var learned: [MyAvatar] = []
         for k in confirmed.sorted() {
@@ -168,7 +196,8 @@ extension ChatSides {
         }
         let notes = groups.indices.map { k -> String in
             let d = prints[k].flatMap { p in known.map { $0.print.distance(to: p) }.min() }
-            return "group y=\(Int(lines[groups[k].header].rect.minY)) lines=\(groups[k].lines.count) "
+            let top = groups[k].header ?? groups[k].lines.first ?? 0
+            return "group y=\(Int(lines[top].rect.minY))\(groups[k].header == nil ? " split" : "") lines=\(groups[k].lines.count) "
                 + "nameRead=\(!names[k].isEmpty) avatar=\(prints[k] != nil) nearest=\(d.map { String(format: "%.0f", $0) } ?? "-") "
                 + "sent=\(confirmed.contains(k)) side=\(sides[k].map { $0 == .me ? "me" : "them" } ?? "-")"
         }
@@ -180,7 +209,7 @@ extension ChatSides {
         for (k, g) in groups.enumerated() {
             block += 1
             guard let side = sides[k] else { continue }
-            assignments[g.header] = Assignment(block: block, speaker: nil, isNameLine: true)
+            if let header = g.header { assignments[header] = Assignment(block: block, speaker: nil, isNameLine: true) }
             var prev: Int?
             for i in g.lines {
                 if let p = prev, lines[i].rect.minY - lines[p].rect.maxY > h * listLineGap
@@ -206,14 +235,16 @@ extension ChatSides {
         return list
     }
 
-    /// A group's lines hold a sent message: one to four consecutive lines match it (`matches`).
-    static func holdsSent(_ texts: [String], _ sentKeys: [String]) -> Bool {
-        for start in texts.indices {
+    /// Where a group's lines hold a sent message: the first of one to four consecutive lines that
+    /// match it (`matches`), nil when none do. The latest such start, so a line above the message
+    /// that a joined window also covers doesn't count as part of it.
+    static func sentStart(_ texts: [String], _ sentKeys: [String]) -> Int? {
+        for start in texts.indices.reversed() {
             for end in start..<min(texts.count, start + 4) {
-                if matches(matchKey(texts[start...end].joined(separator: " ")), sentKeys) { return true }
+                if matches(matchKey(texts[start...end].joined(separator: " ")), sentKeys) { return start }
             }
         }
-        return false
+        return nil
     }
 
     // MARK: Header rows

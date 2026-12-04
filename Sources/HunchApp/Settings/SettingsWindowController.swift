@@ -113,6 +113,26 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         if window?.isMiniaturized == true { window?.deminiaturize(nil) }
         window?.makeKeyAndOrderFront(nil)
         window?.orderFrontRegardless()
+        showWhatsNewIfNeeded()
+    }
+
+    /// The first time Settings opens after an update: the new versions' notes, once.
+    private func showWhatsNewIfNeeded() {
+        guard let window, window.attachedSheet == nil else { return }
+        let running = WhatsNew.runningVersion
+        let entries = WhatsNew.toShow(
+            running: running, seen: UserDefaults.standard.string(forKey: WhatsNew.seenKey),
+            onboarded: settingsModel.settings.onboardingCompletedVersion != nil)
+        guard !entries.isEmpty else { return }
+        // Recorded as soon as it shows, so a crash or quit doesn't bring it back.
+        WhatsNew.markSeen(running: running)
+        let sheet = NSWindow(contentViewController: NSHostingController(rootView: WhatsNewSheet(
+            entries: entries,
+            onContinue: { [weak window] in
+                guard let window, let sheet = window.attachedSheet else { return }
+                window.endSheet(sheet)
+            })))
+        window.beginSheet(sheet)
     }
 
     /// Opens Settings on the Model pane (the menu's "Download recommended model…").
@@ -230,14 +250,13 @@ private final class ModelFileChoice: NSObject {
 }
 
 private enum SettingsPane: String, CaseIterable, Identifiable {
-    case general, personalization, autocorrect, appearance, shortcuts, apps, model, privacy, about
+    case general, suggestions, dictation, personalization, autocorrect, appearance, shortcuts, apps, model, privacy, about
     var id: String { rawValue }
 
     /// Old persisted values ("writing", "learning", "context") open Personalization; "endpoint" opens Model.
     init(stored raw: String) {
         switch raw {
         case "writing", "learning", "context": self = .personalization
-        case "dictation": self = .general
         case "endpoint": self = .model
         default: self = SettingsPane(rawValue: raw) ?? .general
         }
@@ -246,6 +265,8 @@ private enum SettingsPane: String, CaseIterable, Identifiable {
     var title: String {
         switch self {
         case .general: "General"
+        case .suggestions: "Suggestions"
+        case .dictation: "Dictation"
         case .appearance: "Appearance"
         case .personalization: "Personalization"
         case .autocorrect: "Autocorrect"
@@ -260,6 +281,8 @@ private enum SettingsPane: String, CaseIterable, Identifiable {
     var symbol: String {
         switch self {
         case .general: "gearshape"
+        case .suggestions: "text.cursor"
+        case .dictation: "mic.fill"
         case .appearance: "paintbrush.fill"
         case .personalization: "sparkles"
         case .autocorrect: "text.badge.checkmark"
@@ -274,6 +297,8 @@ private enum SettingsPane: String, CaseIterable, Identifiable {
     var color: Color {
         switch self {
         case .general: .gray
+        case .suggestions: .cyan
+        case .dictation: .red
         case .appearance: .teal
         case .personalization: .purple
         case .autocorrect: .green
@@ -286,7 +311,7 @@ private enum SettingsPane: String, CaseIterable, Identifiable {
     }
 
     static let groups: [[SettingsPane]] = [
-        [.general, .personalization, .autocorrect, .appearance, .shortcuts],
+        [.general, .suggestions, .dictation, .personalization, .autocorrect, .appearance, .shortcuts],
         [.apps, .model, .privacy, .about],
     ]
 }
@@ -445,8 +470,10 @@ private struct SettingsRoot: View {
     @ViewBuilder private var detail: some View {
         switch current {
         case .general: GeneralPane(model: settings)
+        case .suggestions: SuggestionsPane(model: settings)
+        case .dictation: DictationPane(model: settings)
         case .appearance: AppearancePane(model: settings)
-        case .personalization: PersonalizationPane(model: settings, learning: learning, screen: screen)
+        case .personalization: PersonalizationPane(model: settings, learning: learning, screen: screen, models: models)
         case .autocorrect: AutocorrectPane(model: settings)
         case .shortcuts: ShortcutsPane(model: settings)
         case .apps: AppsPane(model: apps)

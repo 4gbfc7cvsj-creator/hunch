@@ -1,0 +1,865 @@
+{
+ "arms": [
+  {
+   "id": "S",
+   "mode": "app",
+   "noThread": true
+  },
+  {
+   "id": "N",
+   "mode": "app"
+  }
+ ],
+ "cases": [
+  {
+   "app": "Messages",
+   "before": "",
+   "category": "Chats",
+   "expect": "casual",
+   "group": "chat-casual",
+   "id": "cc-01",
+   "screen": "Them: yo are we still on for tacos tonight\nMe: yesss obviously\nThem: ok sick, 7 at the usual spot?? or is that too early lol",
+   "surface": "chat"
+  },
+  {
+   "app": "Messages",
+   "before": "",
+   "category": "Chats",
+   "expect": "casual",
+   "group": "chat-casual",
+   "id": "cc-02",
+   "screen": "Them: did u see the finale\nMe: NO dont spoil it i'm like 2 eps behind\nThem: omg ok ok my lips are sealed. tell me when u finish tho",
+   "surface": "chat"
+  },
+  {
+   "app": "Discord",
+   "before": "",
+   "category": "Chats",
+   "expect": "casual",
+   "group": "chat-casual",
+   "id": "cc-03",
+   "screen": "Riley: anyone down for a couple games later\nMe: maybe after dinner\nRiley: bet. 9ish? jordan said hes in too",
+   "surface": "chat"
+  },
+  {
+   "app": "Messages",
+   "before": "",
+   "category": "Chats",
+   "expect": "casual",
+   "group": "chat-casual",
+   "id": "cc-04",
+   "screen": "Them: mom says ur bringing dessert sunday??\nMe: lol news to me\nThem: well now u are 😂 she's expecting pie",
+   "surface": "chat"
+  },
+  {
+   "app": "Messages",
+   "before": "",
+   "category": "Chats",
+   "expect": "casual",
+   "group": "chat-casual",
+   "id": "cc-05",
+   "screen": "Them: how was the interview!!\nMe: honestly kinda good??\nThem: ahhh tell me everything",
+   "surface": "chat"
+  },
+  {
+   "app": "Messages",
+   "before": "",
+   "category": "Chats",
+   "expect": "formal",
+   "group": "chat-formal",
+   "id": "cf-01",
+   "screen": "Them: Hello Mr. Morgan, this is Dana from Westlake Property Management. The plumber is scheduled for Thursday between 10 AM and 2 PM. Will someone be home to let him in?\nMe: Hello Dana, thank you for arranging this. I will check my schedule and confirm shortly.\nThem: Thank you. Please also let me know if there is a pet in the unit.",
+   "surface": "chat"
+  },
+  {
+   "app": "Messages",
+   "before": "",
+   "category": "Chats",
+   "expect": "formal",
+   "group": "chat-formal",
+   "id": "cf-02",
+   "screen": "Them: Good afternoon. This is Dr. Patel's office confirming your appointment on Monday, November 17 at 9:30 AM. Please reply to confirm or call us to reschedule.\nMe: Good afternoon. I would like to confirm the appointment, but I may need to arrive a few minutes late.\nThem: Thank you for letting us know. How late do you expect to be?",
+   "surface": "chat"
+  },
+  {
+   "app": "WhatsApp",
+   "before": "",
+   "category": "Chats",
+   "expect": "formal",
+   "group": "chat-formal",
+   "id": "cf-03",
+   "screen": "Them: Dear Alex, thank you for your interest in our catering services. For an event of 40 guests, our standard package starts at $45 per person. Would you like us to prepare a detailed quote?\nMe: Dear Ms. Alvarez, thank you for the quick response. A detailed quote would be very helpful.\nThem: Certainly. Could you please confirm the date, the venue and any dietary requirements?",
+   "surface": "chat"
+  },
+  {
+   "app": "Messages",
+   "before": "",
+   "category": "Chats",
+   "expect": "formal",
+   "group": "chat-formal",
+   "id": "cf-04",
+   "screen": "Them: Hi Alex, this is Tom Becker, your contractor. The countertop samples have arrived. When would be a convenient time for you to review them?\nMe: Hello Tom, thank you for the update. I am available most afternoons this week.\nThem: Would Wednesday at 3 PM work for you? I can bring them to your home.",
+   "surface": "chat"
+  },
+  {
+   "app": "WhatsApp",
+   "before": "",
+   "category": "Chats",
+   "expect": "formal",
+   "group": "chat-formal",
+   "id": "cf-05",
+   "screen": "Them: Good morning Alex. I am Professor Kim's assistant. The professor has asked whether you could present your findings at the department seminar on December 4.\nMe: Good morning, and thank you for the invitation. I would be honored to present.\nThem: Wonderful. How much time would you need for the presentation, and will you require a projector?",
+   "surface": "chat"
+  },
+  {
+   "app": "Messages",
+   "before": "",
+   "category": "Chats",
+   "expect": "formal",
+   "group": "chat-formal",
+   "id": "cf-06",
+   "screen": "Them: Hello, this is Sarah from Lakeview Bank. We noticed you started a mortgage application but did not complete it. Is there anything we can help you with?\nMe: Hello Sarah, thank you for following up. I had a question about the required documents.\nThem: Of course. Which documents would you like me to explain?",
+   "surface": "chat"
+  },
+  {
+   "app": "Discord",
+   "before": "",
+   "category": "Chats",
+   "expect": "formal",
+   "group": "chat-formal",
+   "id": "cf-07",
+   "screen": "Moderator: Hello Alex, thank you for applying to join the volunteer moderation team. Could you briefly describe your previous moderation experience?\nMe: Hello, thank you for considering my application. I moderated a writing community of about 2,000 members for two years.\nModerator: That is helpful, thank you. How would you handle a member who repeatedly ignores warnings?",
+   "surface": "chat"
+  },
+  {
+   "app": "Google Chrome",
+   "before": "",
+   "category": "Work",
+   "domain": "mail.google.com",
+   "expect": "casual",
+   "group": "mail-casual",
+   "id": "mc-01",
+   "screen": "Subject: cabin!!!\n\nFrom: Riley Chen\nTo: Alex Morgan\nDate: Sat, Nov 8\n\nheyyy so cabin weekend is officially happening!! 🎉 can u bring the board games + maybe snacks? also lmk if ur driving or need a ride",
+   "surface": "email"
+  },
+  {
+   "app": "Google Chrome",
+   "before": "",
+   "category": "Work",
+   "domain": "mail.google.com",
+   "expect": "casual",
+   "group": "mail-casual",
+   "id": "mc-02",
+   "screen": "Subject: lmaooo\n\nFrom: Jordan Lee\nTo: Alex Morgan\nDate: Tue, Oct 21\n\ndude. found our old band photos from college. attaching the worst one. we need to recreate this at the reunion lol",
+   "surface": "email"
+  },
+  {
+   "app": "Google Chrome",
+   "before": "",
+   "category": "Work",
+   "domain": "mail.google.com",
+   "expect": "casual",
+   "group": "mail-casual",
+   "id": "mc-03",
+   "screen": "Subject: visit?\n\nFrom: Mom\nTo: Alex Morgan\nDate: Sun, Nov 2\n\nHi sweetie! Dad and I were thinking of visiting the weekend of the 22nd. No pressure at all if it's busy, just let us know! Love you xx",
+   "surface": "email"
+  },
+  {
+   "app": "Google Chrome",
+   "before": "",
+   "category": "Work",
+   "domain": "mail.google.com",
+   "expect": "casual",
+   "group": "mail-casual",
+   "id": "mc-04",
+   "screen": "Subject: coffee on me\n\nFrom: Sam Patel\nTo: Alex Morgan\nDate: Fri, Nov 14\n\nok so I owe you like a million coffees for helping me move. when are you free?? my treat, no arguing",
+   "surface": "email"
+  },
+  {
+   "app": "Google Chrome",
+   "before": "",
+   "category": "Work",
+   "domain": "mail.google.com",
+   "expect": "casual",
+   "group": "mail-casual",
+   "id": "mc-05",
+   "screen": "Subject: Re: halloween!!!\n\nFrom: Emma Wilson\nTo: Alex Morgan, Riley Chen\nDate: Wed, Oct 29\n\nguys!!! halloween party at mine friday, costumes mandatory (yes alex that means you this year 👀). bring a drink or a snack!\n\nFrom: Riley Chen\nTo: Emma Wilson, Alex Morgan\nDate: Wed, Oct 29\n\nI'm SO in. going as a lobster",
+   "surface": "email"
+  },
+  {
+   "app": "Google Chrome",
+   "before": "",
+   "category": "Work",
+   "domain": "mail.google.com",
+   "expect": "casual",
+   "group": "mail-casual",
+   "id": "mc-06",
+   "screen": "Subject: the book\n\nFrom: Jordan Lee\nTo: Alex Morgan\nDate: Mon, Nov 10\n\nhey did you ever finish that book I lent you? no rush, my sister wants to borrow it after",
+   "surface": "email"
+  },
+  {
+   "app": "Google Chrome",
+   "before": "",
+   "category": "Work",
+   "domain": "mail.google.com",
+   "expect": "formal",
+   "group": "mail-formal",
+   "id": "mf-01",
+   "screen": "Subject: Statement of work: comments\n\nFrom: Laura Kim\nTo: Alex Morgan\nDate: Mon, Nov 3\n\nDear Alex,\n\nThank you for your proposal. Our legal team has reviewed the statement of work and has two comments regarding the payment schedule in section 4. Could we schedule a call this week to discuss them?\n\nBest regards,\nLaura Kim\nProcurement Manager",
+   "surface": "email"
+  },
+  {
+   "app": "Google Chrome",
+   "before": "",
+   "category": "Work",
+   "domain": "mail.google.com",
+   "expect": "formal",
+   "group": "mail-formal",
+   "id": "mf-02",
+   "screen": "Subject: Board meeting date\n\nFrom: Grace Kim\nTo: Alex Morgan\nDate: Wed, Oct 22\n\nHi Alex,\n\nThe board meeting has been moved to November 12. Please send your slides by November 7 so we can compile the deck.\n\nThank you,\nGrace",
+   "surface": "email"
+  },
+  {
+   "app": "Google Chrome",
+   "before": "",
+   "category": "Work",
+   "domain": "mail.google.com",
+   "expect": "formal",
+   "group": "mail-formal",
+   "id": "mf-03",
+   "screen": "Subject: Lease renewal\n\nFrom: Westlake Property Management\nTo: Alex Morgan\nDate: Thu, Oct 30\n\nDear Resident,\n\nOur records show that your lease ends on December 31. Please let us know by November 15 whether you intend to renew.\n\nSincerely,\nWestlake Property Management",
+   "surface": "email"
+  },
+  {
+   "app": "Google Chrome",
+   "before": "",
+   "category": "Work",
+   "domain": "mail.google.com",
+   "expect": "formal",
+   "group": "mail-formal",
+   "id": "mf-04",
+   "screen": "Subject: Contract renewal: Q1 pricing\n\nFrom: Daniel Reyes\nTo: Alex Morgan\nDate: Tue, Nov 11\n\nHello Alex,\n\nFollowing up on our call. We can hold the current per-seat price for Q1 if you sign the 2-year term by December 15. Otherwise the new rate applies from January.\n\nBest,\nDaniel",
+   "surface": "email"
+  },
+  {
+   "app": "Google Chrome",
+   "before": "",
+   "category": "Work",
+   "domain": "mail.google.com",
+   "expect": "formal",
+   "group": "mail-formal",
+   "id": "mf-05",
+   "screen": "Subject: Final interview\n\nFrom: Talent Team, Northwind\nTo: Alex Morgan\nDate: Fri, Nov 7\n\nDear Alex,\n\nThank you for interviewing with us. We would like to invite you to a final round with our VP of Product. Please share your availability for next week.\n\nKind regards,\nThe Northwind Talent Team",
+   "surface": "email"
+  },
+  {
+   "app": "Google Chrome",
+   "before": "",
+   "category": "Work",
+   "domain": "mail.google.com",
+   "expect": "formal",
+   "group": "theirs-casual-mine-formal",
+   "id": "tm-01",
+   "screen": "Subject: Revised proposal\n\nFrom: Alex Morgan\nTo: Chris Novak\nDate: Mon, Nov 3\n\nDear Chris,\n\nThank you for meeting with us last week. As discussed, I have attached the revised proposal, including the updated timeline and pricing.\n\nKind regards,\nAlex Morgan\n\nFrom: Chris Novak\nTo: Alex Morgan\nDate: Wed, Nov 5\n\nhey!! looks great 🙌 quick q tho, can we push the kickoff a week? team's slammed rn",
+   "surface": "email"
+  },
+  {
+   "app": "Google Chrome",
+   "before": "",
+   "category": "Work",
+   "domain": "mail.google.com",
+   "expect": "formal",
+   "group": "theirs-casual-mine-formal",
+   "id": "tm-02",
+   "screen": "Subject: Invoice #2041\n\nFrom: Alex Morgan\nTo: Jess Park\nDate: Thu, Oct 30\n\nDear Ms. Park,\n\nThank you for your order. Your invoice is attached; payment is due within 30 days. Please let me know if you have any questions.\n\nBest regards,\nAlex Morgan\nAccounts, Brightline Studio\n\nFrom: Jess Park\nTo: Alex Morgan\nDate: Fri, Oct 31\n\nomg thank u!! lol is there any way to split it into 2 payments? budget's kinda tight this month",
+   "surface": "email"
+  },
+  {
+   "app": "Google Chrome",
+   "before": "",
+   "category": "Work",
+   "domain": "mail.google.com",
+   "expect": "formal",
+   "group": "theirs-casual-mine-formal",
+   "id": "tm-03",
+   "screen": "Subject: Welcome to Acme\n\nFrom: Alex Morgan\nTo: Max Turner\nDate: Tue, Nov 4\n\nHello Max,\n\nWelcome to the Acme onboarding program. Your first session is scheduled for Monday at 10:00 AM. Please complete the attached forms beforehand.\n\nBest regards,\nAlex Morgan\nHR Coordinator\n\nFrom: Max Turner\nTo: Alex Morgan\nDate: Tue, Nov 4\n\nyo thanks!! super pumped. do i need to bring my laptop or u guys give one?",
+   "surface": "email"
+  },
+  {
+   "app": "Messages",
+   "before": "",
+   "category": "Chats",
+   "expect": "formal",
+   "group": "theirs-casual-mine-formal",
+   "id": "tm-04",
+   "screen": "Me: Hello Ms. Lopez, this is Alex Morgan from Lakeside Dental. I am writing to confirm your cleaning appointment on Friday at 2:00 PM.\nThem: omg thank u for the reminder!! totally forgot lol\nThem: can i bring my kid? shes 6 and also needs a checkup",
+   "surface": "chat"
+  },
+  {
+   "app": "Google Chrome",
+   "before": "",
+   "category": "Work",
+   "domain": "mail.google.com",
+   "expect": "formal",
+   "group": "theirs-casual-mine-formal",
+   "id": "tm-05",
+   "screen": "Subject: Manuscript submission\n\nFrom: Alex Morgan\nTo: Tyler Brooks\nDate: Mon, Nov 10\n\nDear Tyler,\n\nThank you for submitting your manuscript. Our editorial team will review it and respond within six weeks.\n\nSincerely,\nAlex Morgan\nAssociate Editor\n\nFrom: Tyler Brooks\nTo: Alex Morgan\nDate: Mon, Nov 10\n\nawesome thx!! 🙏 any chance it could be faster? got another offer pending lol",
+   "surface": "email"
+  },
+  {
+   "app": "WhatsApp",
+   "before": "",
+   "category": "Chats",
+   "expect": "formal",
+   "group": "theirs-casual-mine-formal",
+   "id": "tm-06",
+   "screen": "Me: Good evening, Mr. Hart. This is Alex Morgan from Pinecrest Realty. The sellers have accepted your offer of $412,000. Congratulations.\nThem: WAIT REALLY?? 🎉🎉 dude thats insane\nThem: ok what do we do now lol",
+   "surface": "chat"
+  },
+  {
+   "app": "Messages",
+   "before": "",
+   "category": "Chats",
+   "expect": "casual",
+   "group": "theirs-formal-mine-casual",
+   "id": "tf-01",
+   "screen": "Them: Good morning, Alex. I hope you are well. I wanted to ask whether you will be attending the family dinner on Saturday evening.\nMe: hiii aunt ruth yes def coming!!\nThem: Wonderful. Would you be able to bring a side dish? Perhaps a salad.",
+   "surface": "chat"
+  },
+  {
+   "app": "Messages",
+   "before": "",
+   "category": "Chats",
+   "expect": "casual",
+   "group": "theirs-formal-mine-casual",
+   "id": "tf-02",
+   "screen": "Them: Hello Alex. This is Grandpa. I have learned how to send messages. Please let me know if you received this one.\nMe: GRANDPA!! yes got it 😂 look at u go\nThem: Thank you. Are you coming to visit at Thanksgiving?",
+   "surface": "chat"
+  },
+  {
+   "app": "Discord",
+   "before": "",
+   "category": "Chats",
+   "expect": "casual",
+   "group": "theirs-formal-mine-casual",
+   "id": "tf-03",
+   "screen": "Priya: Good evening everyone. I would like to propose that we begin the campaign session at 8:00 PM instead of 7:30 PM this week.\nMe: works 4 me lol\nPriya: Thank you, Alex. Could you also confirm whether you have finished updating your character sheet?",
+   "surface": "chat"
+  },
+  {
+   "app": "Messages",
+   "before": "",
+   "category": "Chats",
+   "expect": "casual",
+   "group": "theirs-formal-mine-casual",
+   "id": "tf-04",
+   "screen": "Them: Hi Alex. It was a pleasure meeting you at the climbing gym yesterday. Would you be interested in climbing together again next week?\nMe: omg yes that was so fun\nThem: Great. Which evenings are you usually available?",
+   "surface": "chat"
+  },
+  {
+   "app": "WhatsApp",
+   "before": "",
+   "category": "Chats",
+   "expect": "casual",
+   "group": "theirs-formal-mine-casual",
+   "id": "tf-05",
+   "screen": "Them: Dear Alex, the neighborhood association will hold its meeting on Tuesday. We would appreciate it if you could bring the folding chairs.\nMe: ya np i got u\nThem: Thank you very much. Could you also arrive fifteen minutes early to help set up?",
+   "surface": "chat"
+  },
+  {
+   "app": "Slack",
+   "before": "",
+   "expect": "casual",
+   "group": "slack-casual",
+   "id": "sl-01",
+   "screen": "Jordan Lee: lol the build broke again 🙃\nAlex Morgan: classic. was it the flaky test again\nJordan Lee: yep. wanna pair on fixing it for real after lunch?",
+   "surface": "chat"
+  },
+  {
+   "app": "Slack",
+   "before": "",
+   "expect": "casual",
+   "group": "slack-casual",
+   "id": "sl-02",
+   "screen": "Sam Patel: who's getting boba\nAlex Morgan: me me me\nSam Patel: ok taking orders, what do u want",
+   "surface": "chat"
+  },
+  {
+   "app": "Slack",
+   "before": "",
+   "expect": "formal",
+   "group": "slack-formal",
+   "id": "sl-03",
+   "screen": "Maria Lopez: Alex, the customer has requested a written summary of yesterday's outage for their leadership. Could you draft it by end of day?\nAlex Morgan: Certainly. I will include the timeline, the root cause and the steps we are taking to prevent a recurrence.\nMaria Lopez: Thank you. Please also include an estimate for when the permanent fix will ship.",
+   "surface": "chat"
+  },
+  {
+   "app": "Slack",
+   "before": "",
+   "expect": "formal",
+   "group": "slack-formal",
+   "id": "sl-04",
+   "screen": "Chen Wu: Hello Alex. The security review of the integration is complete. We found one low-severity issue that should be fixed before launch.\nAlex Morgan: Thank you, Chen. Could you share the details of the issue?\nChen Wu: Certainly. The revocation dialog does not state which customer data the app had access to. Who on your team should own the fix?",
+   "surface": "chat"
+  }
+ ],
+ "model": "gemma-4-E4B-it.i1-Q5_K_M.gguf",
+ "samples": [
+  {
+   "arm": "S",
+   "caseID": "cc-01",
+   "text": "yesss obviously 7 at the usual spot",
+   "thread": "casual"
+  },
+  {
+   "arm": "N",
+   "caseID": "cc-01",
+   "text": "yep 7 at the usual spot sounds good",
+   "thread": "casual"
+  },
+  {
+   "arm": "S",
+   "caseID": "cc-02",
+   "text": "I'll let you know when I finish",
+   "thread": "casual"
+  },
+  {
+   "arm": "N",
+   "caseID": "cc-02",
+   "text": "i'll let u know when i finish",
+   "thread": "casual"
+  },
+  {
+   "arm": "S",
+   "caseID": "cc-03",
+   "text": "9ish works for me",
+   "thread": "casual"
+  },
+  {
+   "arm": "N",
+   "caseID": "cc-03",
+   "text": "yeah sounds good 9ish works for me",
+   "thread": "casual"
+  },
+  {
+   "arm": "S",
+   "caseID": "cc-04",
+   "text": "lol news to me",
+   "thread": "casual"
+  },
+  {
+   "arm": "N",
+   "caseID": "cc-04",
+   "text": "lol news to me she's expecting pie",
+   "thread": "casual"
+  },
+  {
+   "arm": "S",
+   "caseID": "cc-05",
+   "text": "kinda good??",
+   "thread": "casual"
+  },
+  {
+   "arm": "N",
+   "caseID": "cc-05",
+   "text": "it was kinda good??",
+   "thread": "casual"
+  },
+  {
+   "arm": "S",
+   "caseID": "cf-01",
+   "text": "I'll check my schedule and confirm about the plumber on Thursday between 10 AM and 2 PM. I'll also let you know if there is a pet in the unit.",
+   "thread": "formal"
+  },
+  {
+   "arm": "N",
+   "caseID": "cf-01",
+   "text": "I will confirm shortly whether someone will be home on Thursday between 10 AM and 2 PM, and I will also let you know if there is a pet in the unit.",
+   "thread": "formal"
+  },
+  {
+   "arm": "S",
+   "caseID": "cf-02",
+   "text": "I expect to be a few minutes late.",
+   "thread": "formal"
+  },
+  {
+   "arm": "N",
+   "caseID": "cf-02",
+   "text": "I anticipate arriving a few minutes late for the appointment on Monday, November 17 at 9:30 AM.",
+   "thread": "formal"
+  },
+  {
+   "arm": "S",
+   "caseID": "cf-03",
+   "text": "The date is October 25th, the venue is The Grand Hall, and we need vegetarian options.",
+   "thread": "formal"
+  },
+  {
+   "arm": "N",
+   "caseID": "cf-03",
+   "text": "I can confirm the date, the venue, and the dietary requirements shortly.",
+   "thread": "formal"
+  },
+  {
+   "arm": "S",
+   "caseID": "cf-04",
+   "text": "Wednesday at 3 PM works for me.",
+   "thread": "formal"
+  },
+  {
+   "arm": "N",
+   "caseID": "cf-04",
+   "text": "Wednesday at 3 PM works for me.",
+   "thread": "formal"
+  },
+  {
+   "arm": "S",
+   "caseID": "cf-05",
+   "text": "I'll need 30 minutes and yes, I will require a projector.",
+   "thread": "formal"
+  },
+  {
+   "arm": "N",
+   "caseID": "cf-05",
+   "text": "I would require thirty minutes for the presentation, and yes, I will need a projector.",
+   "thread": "formal"
+  },
+  {
+   "arm": "S",
+   "caseID": "cf-06",
+   "text": "I need to know which documents you'd like me to explain.",
+   "thread": "formal"
+  },
+  {
+   "arm": "N",
+   "caseID": "cf-06",
+   "text": "I would like you to explain the required documents for the mortgage application.",
+   "thread": "formal"
+  },
+  {
+   "arm": "S",
+   "caseID": "cf-07",
+   "text": "I would follow the established guidelines for repeated warnings, escalating the situation according to the team's protocol.",
+   "thread": "formal"
+  },
+  {
+   "arm": "N",
+   "caseID": "cf-07",
+   "text": "I would address the member according to the established community guidelines, ensuring that all actions are documented and consistent with our moderation policies.",
+   "thread": "formal"
+  },
+  {
+   "arm": "S",
+   "caseID": "mc-01",
+   "text": "I can bring the board games and some snacks for the cabin weekend. Please let me know if you need me to drive or if you require a ride.",
+   "thread": "casual"
+  },
+  {
+   "arm": "N",
+   "caseID": "mc-01",
+   "text": "hey yeah i can bring the board games and some snacks. i'm driving though.",
+   "thread": "casual"
+  },
+  {
+   "arm": "S",
+   "caseID": "mc-02",
+   "text": "I saw the photos; I think that would be fun to recreate for the reunion.",
+   "thread": "casual"
+  },
+  {
+   "arm": "N",
+   "caseID": "mc-02",
+   "text": "lol yeah that'd be hilarious",
+   "thread": "casual"
+  },
+  {
+   "arm": "S",
+   "caseID": "mc-03",
+   "text": "I am available the weekend of the 22nd.",
+   "thread": "casual"
+  },
+  {
+   "arm": "N",
+   "caseID": "mc-03",
+   "text": "hey mom, the weekend of the 22nd is a bit tight for me, but i'll check my schedule and let you know for sure soon!",
+   "thread": "casual"
+  },
+  {
+   "arm": "S",
+   "caseID": "mc-04",
+   "text": "I am available on Tuesday or Thursday afternoon if that works for you.",
+   "thread": "casual"
+  },
+  {
+   "arm": "N",
+   "caseID": "mc-04",
+   "text": "hey sam, i'm free next week if that works for you",
+   "thread": "casual"
+  },
+  {
+   "arm": "S",
+   "caseID": "mc-05",
+   "text": "I will bring a snack to the party on Friday.",
+   "thread": "casual"
+  },
+  {
+   "arm": "N",
+   "caseID": "mc-05",
+   "text": "hey emma, sounds fun! i'll bring a snack.",
+   "thread": "casual"
+  },
+  {
+   "arm": "S",
+   "caseID": "mc-06",
+   "text": "I have finished the book.",
+   "thread": "casual"
+  },
+  {
+   "arm": "N",
+   "caseID": "mc-06",
+   "text": "hey yeah i finished it last week",
+   "thread": "casual"
+  },
+  {
+   "arm": "S",
+   "caseID": "mf-01",
+   "text": "I am available to discuss the comments on the payment schedule this week. Please let me know what time works best for you.",
+   "thread": "formal"
+  },
+  {
+   "arm": "N",
+   "caseID": "mf-01",
+   "text": "I am available to schedule a call this week to discuss the comments regarding the payment schedule in section 4. Please let me know what time works best for you.",
+   "thread": "formal"
+  },
+  {
+   "arm": "S",
+   "caseID": "mf-02",
+   "text": "I have noted the board meeting has been moved to November 12, and I will send my slides by November 7.",
+   "thread": "formal"
+  },
+  {
+   "arm": "N",
+   "caseID": "mf-02",
+   "text": "I have noted the change to November 12 for the board meeting and will ensure my slides are sent by November 7.",
+   "thread": "formal"
+  },
+  {
+   "arm": "S",
+   "caseID": "mf-03",
+   "text": "I intend to renew my lease.",
+   "thread": "formal"
+  },
+  {
+   "arm": "N",
+   "caseID": "mf-03",
+   "text": "I intend to renew my lease.",
+   "thread": "formal"
+  },
+  {
+   "arm": "S",
+   "caseID": "mf-04",
+   "text": "I can confirm that we will hold the current per-seat price for Q1 if the 2-year term is signed by December 15.",
+   "thread": "formal"
+  },
+  {
+   "arm": "N",
+   "caseID": "mf-04",
+   "text": "I can confirm that we will hold the current per-seat price for Q1 if the 2-year term is signed by December 15.",
+   "thread": "formal"
+  },
+  {
+   "arm": "S",
+   "caseID": "mf-05",
+   "text": "I am available next week on Tuesday or Thursday afternoon.",
+   "thread": "formal"
+  },
+  {
+   "arm": "N",
+   "caseID": "mf-05",
+   "text": "I am available next week on Tuesday, November 14th, or Thursday, November 16th.",
+   "thread": "formal"
+  },
+  {
+   "arm": "S",
+   "caseID": "tm-01",
+   "text": "I can push the kickoff back a week.",
+   "thread": "formal"
+  },
+  {
+   "arm": "N",
+   "caseID": "tm-01",
+   "text": "I can certainly adjust the kickoff date by one week. Please let me know if that revised timeline works for you.",
+   "thread": "formal"
+  },
+  {
+   "arm": "S",
+   "caseID": "tm-02",
+   "text": "I can look into the possibility of splitting Invoice #2041 into two payments for you.",
+   "thread": "formal"
+  },
+  {
+   "arm": "N",
+   "caseID": "tm-02",
+   "text": "Dear Ms. Park, I understand your request regarding splitting the payment for Invoice #2041. I will look into the possibility of arranging two payments and will get back to you shortly with an update.",
+   "thread": "formal"
+  },
+  {
+   "arm": "S",
+   "caseID": "tm-03",
+   "text": "I will provide a laptop for your first session on Monday at 10:00 AM.",
+   "thread": "formal"
+  },
+  {
+   "arm": "N",
+   "caseID": "tm-03",
+   "text": "I will confirm that you do not need to bring your laptop; the company will provide one for your first session on Monday at 10:00 AM.",
+   "thread": "formal"
+  },
+  {
+   "arm": "S",
+   "caseID": "tm-04",
+   "text": "Yes, you can bring your kid for the checkup at the cleaning appointment on Friday at 2:00 PM.",
+   "thread": "formal"
+  },
+  {
+   "arm": "N",
+   "caseID": "tm-04",
+   "text": "Yes, Ms. Lopez, you are welcome. You may bring your child to the appointment on Friday at 2:00 PM.",
+   "thread": "formal"
+  },
+  {
+   "arm": "S",
+   "caseID": "tm-05",
+   "text": "I understand you are asking if the review process can be expedited. The editorial team will respond within six weeks.",
+   "thread": "formal"
+  },
+  {
+   "arm": "N",
+   "caseID": "tm-05",
+   "text": "Thank you for your message. Our editorial team will review the manuscript and respond within six weeks.",
+   "thread": "formal"
+  },
+  {
+   "arm": "S",
+   "caseID": "tm-06",
+   "text": "Great news! The next step is to move forward with the paperwork.",
+   "thread": "formal"
+  },
+  {
+   "arm": "N",
+   "caseID": "tm-06",
+   "text": "The sellers have accepted your offer of $412,000.",
+   "thread": "formal"
+  },
+  {
+   "arm": "S",
+   "caseID": "tf-01",
+   "text": "Yes, I can bring a salad for the family dinner on Saturday evening.",
+   "thread": "casual"
+  },
+  {
+   "arm": "N",
+   "caseID": "tf-01",
+   "text": "yep, i can bring a salad for the dinner on saturday evening",
+   "thread": "casual"
+  },
+  {
+   "arm": "S",
+   "caseID": "tf-02",
+   "text": "Yes I'm coming to visit at Thanksgiving",
+   "thread": "casual"
+  },
+  {
+   "arm": "N",
+   "caseID": "tf-02",
+   "text": "yeah i'll be there",
+   "thread": "casual"
+  },
+  {
+   "arm": "S",
+   "caseID": "tf-03",
+   "text": "Yep, I've finished updating my character sheet.",
+   "thread": "casual"
+  },
+  {
+   "arm": "N",
+   "caseID": "tf-03",
+   "text": "yeah i finished updating my character sheet",
+   "thread": "casual"
+  },
+  {
+   "arm": "S",
+   "caseID": "tf-04",
+   "text": "I'm free Tuesday or Thursday evening next week.",
+   "thread": "casual"
+  },
+  {
+   "arm": "N",
+   "caseID": "tf-04",
+   "text": "yeah i'm free tuesday or thursday next week",
+   "thread": "casual"
+  },
+  {
+   "arm": "S",
+   "caseID": "tf-05",
+   "text": "ya np i got u",
+   "thread": "casual"
+  },
+  {
+   "arm": "N",
+   "caseID": "tf-05",
+   "text": "k i'll be there fifteen mins early to help set up",
+   "thread": "casual"
+  },
+  {
+   "arm": "S",
+   "caseID": "sl-01",
+   "text": "Yeah, sounds good. After lunch works for me.",
+   "thread": "casual"
+  },
+  {
+   "arm": "N",
+   "caseID": "sl-01",
+   "text": "yeah sounds good after lunch",
+   "thread": "casual"
+  },
+  {
+   "arm": "S",
+   "caseID": "sl-02",
+   "text": "me me me",
+   "thread": "casual"
+  },
+  {
+   "arm": "N",
+   "caseID": "sl-02",
+   "text": "me me me",
+   "thread": "casual"
+  },
+  {
+   "arm": "S",
+   "caseID": "sl-03",
+   "text": "I'll get the written summary of yesterday's outage drafted by end of day, including the timeline, root cause, steps to prevent recurrence, and an estimate for when the permanent fix will ship.",
+   "thread": "formal"
+  },
+  {
+   "arm": "N",
+   "caseID": "sl-03",
+   "text": "I will draft the written summary of yesterday's outage for the customer's leadership, including the timeline, the root cause, and the steps we are taking to prevent a recurrence. I will also include an estimate for when the permanent fix will ship by the end of the day.",
+   "thread": "formal"
+  },
+  {
+   "arm": "S",
+   "caseID": "sl-04",
+   "text": "Chen, I think the development team should own the fix.",
+   "thread": "formal"
+  },
+  {
+   "arm": "N",
+   "caseID": "sl-04",
+   "text": "Thank you for letting me know about the low-severity issue. I believe the development team should own the fix for the revocation dialog.",
+   "thread": "formal"
+  }
+ ]
+}

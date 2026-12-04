@@ -1,0 +1,15 @@
+[
+ {
+  "id": "O",
+  "mode": "categoryText",
+  "categories": {
+   "AI": "Here I’m writing prompts for an AI model, in my own words. I say exactly what I want done, give the background it needs, and spell out the requirements and what the result should look like. For bigger tasks I lay out the steps in order and mention edge cases up front. I get straight to the point, with no greeting, small talk or thank-yous.",
+   "Work": "Here I’m writing to coworkers, clients and business contacts. I write complete sentences with proper capitals and punctuation, clear and well organized, and I keep it brief. My tone is courteous, confident and approachable, more formal with clients and a bit lighter with close colleagues. I stick to what matters and say clearly what happens next.",
+   "Chats": "here i’m texting friends. i keep it short and casual, mostly lowercase, with contractions and abbreviations like lol, idk, tbh, and the odd emoji. i match their energy and show i’m actually listening. i use commas sparingly and a question mark only on real questions, otherwise no punctuation, not even at the end"
+  }
+ },
+ {
+  "id": "N",
+  "mode": "app"
+ }
+]

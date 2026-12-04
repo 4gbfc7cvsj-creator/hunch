@@ -47,8 +47,9 @@ final class EngineRouter {
     private func apply(_ use: ModelUse, source: EngineKind, config: EndpointConfig?) {
         let slot = slot(use)
         if source != slot.source, slot.source == .endpoint {
-            // Switching away from the endpoint: stop its in-flight streams. (Its cancellation only
-            // affects requests already running, so per-app endpoint overrides keep working.)
+            // Switching away from the endpoint: stop its in-flight streams. (Per-app endpoint
+            // overrides don't take effect while the global choice is local: `kind(for:)` needs the
+            // endpoint to be available.)
             Self.cancelInFlight(slot.engine)
         }
         slot.source = source

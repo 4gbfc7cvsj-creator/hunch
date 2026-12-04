@@ -301,7 +301,26 @@ struct PersonalizePage: View {
                 message: "Optional: a few lines about you and how you write help suggestions and drafts fit. "
                     + "It stays on this Mac. Leave them empty to skip.")
             field("About me", \.aboutMe, PersonalizationPane.aboutMePlaceholder)
-            field("How I write", \.customInstructions, PersonalizationPane.howIWritePlaceholder)
+            field("Writing habits", \.customInstructions, PersonalizationPane.howIWritePlaceholder)
+            // Draft copy for the user (job 77).
+            TourCard {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("Hunch matches your tone").font(.headline)
+                        .padding(.horizontal, 14).padding(.top, 10)
+                    Text("In a chat or an email thread, suggestions sound the way you write in that conversation: "
+                         + "casual with friends, formal with a client. Want a different tone for now? "
+                         + "With a suggestion showing, press:")
+                        .font(.callout).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .padding(.horizontal, 14)
+                    ShortcutRow(title: "Next style", chord: settings.bind(\.bindings.styleNext))
+                    ShortcutRow(title: "Previous style", chord: settings.bind(\.bindings.stylePrevious))
+                    Text("With Window title on in Settings \u{2192} Personalization, Hunch remembers the style you pick for each chat.")
+                        .font(.caption).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .padding(.horizontal, 14).padding(.bottom, 10)
+                }
+            }
         }
     }
 
@@ -310,9 +329,9 @@ struct PersonalizePage: View {
         VStack(alignment: .leading, spacing: 6) {
             Text(title).font(.headline).padding(.horizontal, 4)
             TextEditor(text: settings.bind(keyPath))
-                .settingsTextBox(minHeight: 92)
+                .settingsTextBox(minHeight: 64)
                 .settingsPlaceholder(placeholder, shown: settings.settings[keyPath: keyPath].isEmpty)
-                .frame(height: 92)
+                .frame(height: 64)
         }
     }
 }

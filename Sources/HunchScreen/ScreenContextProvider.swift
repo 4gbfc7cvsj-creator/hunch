@@ -193,7 +193,7 @@ public actor ScreenContextProvider: ScreenContextProviding {
     /// this one, at the same level, correction and languages, left none.
     /// A big capture is read in overlapping strips (`OCRStrips`): read whole, it is shrunk first and
     /// its text comes back garbled.
-    private static func recognize(_ image: CGImage, band: CGRect) async -> [OCRLine]? {
+    static func recognize(_ image: CGImage, band: CGRect) async -> [OCRLine]? {
         var request = RecognizeTextRequest()
         request.recognitionLevel = .accurate
         request.usesLanguageCorrection = true

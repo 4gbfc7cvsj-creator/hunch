@@ -138,6 +138,25 @@ private final class Collector: Sendable {
         #expect(stubState.headers.withLock { $0[id2] }?["Authorization"] == nil)
     }
 
+    @Test func hostedServiceWithoutAKeySendsNothing() async {
+        // A provider whose key was deleted (or removed with its key): refused before any request.
+        let id = "t-" + UUID().uuidString
+        stubState.behaviors.withLock { $0[id] = StubBehavior(chunks: sse([" a b"])) }
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.protocolClasses = [StubProtocol.self]
+        let config = EndpointConfig(baseURL: URL(string: "http://127.0.0.1:11434/\(id)/v1")!, model: "m",
+                                    api: .chatCompletions, keychainAccount: "provider.openAI", provider: .openAI)
+        let engine = EndpointCompletionEngine(config: config, session: URLSession(configuration: cfg),
+                                              keys: FixedKey(key: nil))
+        await #expect(throws: EndpointError.missingKey) {
+            _ = try await engine.complete(request()) { _ in }
+        }
+        await #expect(throws: EndpointError.missingKey) {
+            _ = try await engine.write(WriteRequest(id: RequestID(2), mode: .write, source: "say hi", shape: .message, context: PromptInput(before: ""))) { _ in }
+        }
+        #expect(stubState.bodies.withLock { $0[id] } == nil)
+    }
+
     @Test func chatDeltas() async throws {
         let id = "t-" + UUID().uuidString
         stubState.behaviors.withLock { $0[id] = StubBehavior(chunks: sse([" great", " news"], chat: true)) }
@@ -162,14 +181,14 @@ private final class Collector: Sendable {
         }
     }
 
-    @Test func nonLoopbackRejectedEvenWithFlag() async {
+    @Test func plainHTTPRemoteRejectedEvenWithFlag() async {
         let cfg = URLSessionConfiguration.ephemeral
         cfg.protocolClasses = [StubProtocol.self]
-        let config = EndpointConfig(baseURL: URL(string: "https://example.com/nl-flag/v1")!, model: "m",
+        let config = EndpointConfig(baseURL: URL(string: "http://example.com/nl-flag/v1")!, model: "m",
                                     allowNonLoopback: true)
         let engine = EndpointCompletionEngine(config: config, session: URLSession(configuration: cfg),
                                               keys: FixedKey(key: nil))
-        await #expect(throws: EndpointError.nonLoopbackNotAllowed) {
+        await #expect(throws: EndpointError.insecureRemote) {
             _ = try await engine.complete(request()) { _ in }
         }
         #expect(stubState.bodies.withLock { $0["nl-flag"] } == nil)
@@ -278,12 +297,17 @@ extension TextContext {
 }
 
 @Suite struct EndpointOutboundTests {
-    private let input = PromptInput(before: "Hi ", after: "bye", clipboard: "copied", appName: "Mail", domain: "x.com",
-                                    windowTitle: "t", styleExamples: ["I like kilns a lot."])
+    private let input: PromptInput = {
+        var input = PromptInput(before: "Hi ", after: "bye", clipboard: "copied", appName: "Mail", domain: "x.com",
+                                windowTitle: "t", styleExamples: ["I like kilns a lot."])
+        input.vocabulary = ["Kilnworks", "Alex Morgan"]
+        return input
+    }()
 
     @Test func nonLoopbackStripsStyleExamplesAndOtherBackground() {
         let out = EndpointCompletionEngine.outbound(input, isLoopback: false)
         #expect(out.styleExamples.isEmpty)
+        #expect(out.vocabulary.isEmpty)  // learned words stay on this Mac (review M3)
         #expect(out.after.isEmpty && out.clipboard == nil && out.appName == nil && out.domain == nil)
         #expect(out.before == "Hi ")
     }

@@ -135,6 +135,17 @@ final class FocusEngine: @unchecked Sendable {
         owner.log.debug("tick \(ContinuousClock.now - started)")
     }
 
+    /// One of Hunch's own text boxes marked for typing help (`OwnTextInputs`): the element, or the
+    /// text field a field editor belongs to.
+    private func isOwnTextInput(_ element: AXUIElement) -> Bool {
+        func marked(_ e: AXUIElement) -> Bool {
+            client.string(e, AXName.identifier)?.hasPrefix(OwnTextInputs.identifierPrefix) == true
+        }
+        if marked(element) { return true }
+        if let parent = client.element(element, "AXParent"), marked(parent) { return true }
+        return false
+    }
+
     private func runGatedRead() {
         // Stage 1: system state only. No element access.
         guard let front = owner.currentFrontmost else {
@@ -172,7 +183,7 @@ final class FocusEngine: @unchecked Sendable {
         }
         if pid != front.pid {
             // Focus lives in another process (e.g. a launcher panel): gate that app instead.
-            if pid == owner.ownPID {
+            if pid == owner.ownPID, !(owner.isOwnInputsOpen && isOwnTextInput(element)) {
                 // One of this app's panels has the keyboard for a moment: keep the field.
                 if owner.isLendingFocus { return }
                 forgetElement()
@@ -320,7 +331,8 @@ final class FocusEngine: @unchecked Sendable {
         guard systemBlock(app: app, policy: policy) == nil else { return nil }
 
         guard let element = focusedElement(frontPID: front.pid), !client.sawTimeout,
-              let pid = client.pid(element), pid == field.pid, pid != owner.ownPID else { return nil }
+              let pid = client.pid(element), pid == field.pid else { return nil }
+        if pid == owner.ownPID, !(owner.isOwnInputsOpen && isOwnTextInput(element)) { return nil }
         if pid != front.pid {
             app = reader.appIdentity(for: pid)
             policy = policies.resolve(bundleID: app.bundleID, urlHost: nil)
@@ -344,10 +356,16 @@ final class FocusEngine: @unchecked Sendable {
         return pass
     }
 
+    /// This app's own pid for the system gate, except for one of its own text inputs while a panel
+    /// is open (callers reach that app only after `isOwnTextInput` passed for the focused element).
+    private func ownPIDForGate(_ app: AppIdentity) -> pid_t {
+        app.pid == owner.ownPID && owner.isOwnInputsOpen ? -1 : owner.ownPID
+    }
+
     private func systemBlock(app: AppIdentity, policy: ResolvedPolicy) -> BlockReason? {
         let secure = owner.secureInput()
         let probe = SystemProbe(secureEventInputEnabled: secure.enabled, secureInputOwnerPID: secure.ownerPID,
-                                frontmost: app, ownPID: owner.ownPID, trackingPaused: owner.isPaused,
+                                frontmost: app, ownPID: ownPIDForGate(app), trackingPaused: owner.isPaused,
                                 globallyEnabled: owner.globallyEnabled(),
                                 autocorrectActive: owner.autocorrectActive())
         if case .block(let reason) = gate.evaluateSystem(probe, policy: policy) { return reason }

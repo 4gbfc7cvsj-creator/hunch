@@ -239,6 +239,9 @@ import Testing
     @Test func screenLabelsNeedAChatOrARepeat() {
         #expect(SpeakerLabel.labels(inScreen: "One gap left: the learned words\nJudges: steering") == ["Me", "Them"])
         #expect(SpeakerLabel.labels(inScreen: "Riley: hey\nRiley: you up?").contains("Riley"))
+        // code-review-3 P2-4: email headers are not speakers.
+        #expect(SpeakerLabel.labels(inScreen: "From: Alex Morgan\nTo: Jamie Fox\nSubject: Q3 plan\nHi Jamie,")
+                == ["Me", "Them"])
         #expect(SpeakerLabel.labels(inScreen: "Me: hey\nJordan Lee: yes").contains("Jordan Lee"))
         // Times and bullets are never labels.
         #expect(SpeakerLabel.labels(inScreen: "Me: hi\n5:05 PM\n• Profile: built") == ["Me", "Them"])

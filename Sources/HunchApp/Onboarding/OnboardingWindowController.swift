@@ -75,6 +75,8 @@ final class OnboardingWindowController: NSWindowController, NSWindowDelegate {
 
     private func finish() {
         try? store.update { $0.onboardingCompletedVersion = OnboardingFlow.currentVersion }
+        // A fresh install's tour covers this version: no "What's new" for it.
+        WhatsNew.markSeen(running: WhatsNew.runningVersion)
         close()
     }
 

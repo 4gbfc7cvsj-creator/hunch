@@ -104,7 +104,13 @@ public struct DefaultAIVoiceClassifier: AIVoiceClassifying {
         "the user", "your text", "the text you", "continuation", "autocomplete", "auto-complete",
         "the prompt", "complete the sentence", "completing the", "the following text", "the input text",
         "用户", "你的文本", "续写", "补全",
+        // Polite and Traditional forms (crunch job 87: "我将继续您的文本，保持一致的语气和风格。"). Not 您的指示:
+        // "我會按照您的指示辦理" is an ordinary formal reply.
+        "您的文本", "續寫",
     ]
+    /// "I'll continue as <Name>", "I will continue writing as <Name>" (also after a typed "I": "'ll continue as"),
+    /// with the name ending the line or a clause: "I will continue as Treasurer until June" is the writer's plan.
+    static let continueAsPattern = #"(?:\b(?:[Ii]|[Ll]et me)\s*(?:['’]ll|will|am going to|['’]m going to)?|^['’]ll|^ will)\s*continue(?: writing| replying)? as \p{Lu}\p{Ll}+(?=\s*$|[.,;:!?\u2026])"#
     /// Words in `before` that mean the writer is discussing AI or bots.
     static let aiTopicWords: Set<String> = [
         "ai", "bot", "bots", "chatbot", "chatbots", "llm", "llms", "gpt", "chatgpt", "assistant",
@@ -389,6 +395,12 @@ public struct DefaultAIVoiceClassifier: AIVoiceClassifying {
             guard !lowerBefore.contains(key),
                   let range = completion.range(of: phrase, options: .caseInsensitive) else { continue }
             if first.map({ range.lowerBound < $0 }) ?? true { first = range.lowerBound }
+        }
+        // "I'll continue as Alex": the model announcing it will write as the writer (Qwen 1.7B, crunch job 109).
+        // A capitalized word after "continue as" (a name); "I'll continue as planned / usual" stays.
+        if let range = completion.range(of: continueAsPattern, options: .regularExpression),
+           first.map({ range.lowerBound < $0 }) ?? true {
+            first = range.lowerBound
         }
         guard var start = first else { return nil }
         func isLatinWordChar(_ c: Character) -> Bool { (c.isLetter || c.isNumber) && !TextMeasure.isCJK(c) }

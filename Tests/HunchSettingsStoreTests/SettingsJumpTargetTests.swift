@@ -16,9 +16,28 @@ import HunchCore
     @Test func hiddenRowGoesToItsSwitch() {
         var s = HunchSettings()
         s.dictation.enabled = false
-        #expect(SettingsSearch.jumpTarget("general.cleanupOn", settings: s) == "general.dictation")
+        #expect(SettingsSearch.jumpTarget("dictation.cleanupOn", settings: s) == "dictation.enabled")
         s.dictation.enabled = true
-        #expect(SettingsSearch.jumpTarget("general.cleanupOn", settings: s) == "general.cleanupOn")
+        #expect(SettingsSearch.jumpTarget("dictation.cleanupOn", settings: s) == "dictation.cleanupOn")
+    }
+
+    @Test func movedAnchorsStillLand() {
+        // Rows that left General (2026-12-02) and Screen text amount keep working in older links.
+        var s = HunchSettings()
+        s.enabled = true
+        s.dictation.enabled = true
+        #expect(SettingsSearch.jumpTarget("general.length", settings: s) == "suggestions.length")
+        #expect(SettingsSearch.jumpTarget("general.cleanupOn", settings: s) == "dictation.cleanupOn")
+        #expect(SettingsSearch.jumpTarget("general.suggestions", settings: s) == "suggestions.enabled")
+        #expect(SettingsSearch.jumpTarget("personalization.screenAmount", settings: s) == "suggestions.screenAmount")
+        s.dictation.enabled = false
+        #expect(SettingsSearch.jumpTarget("general.cleanupOn", settings: s) == "dictation.enabled")
+        // Every old name points at a row that exists.
+        let anchors = Set(SettingsSearch.entries.map(\.anchor))
+        for (old, new) in SettingsSearch.movedAnchors {
+            #expect(anchors.contains(new), "\(old) → \(new)")
+            #expect(!anchors.contains(old), "\(old) is still a row")
+        }
     }
 
     @Test func everyAnchorFitsTheLinkShape() {

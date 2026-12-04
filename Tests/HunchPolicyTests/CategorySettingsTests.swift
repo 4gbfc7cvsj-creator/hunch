@@ -21,8 +21,8 @@ private func resolver(_ user: [PolicyKey: AppPolicyPatch],
     let user: [PolicyKey: AppPolicyPatch] = [.app(bundleID: "a.mail"): patch { $0.appCategory = "work" }]
     let r = resolver(user).resolve(bundleID: "a.mail", urlHost: nil)
     #expect(r.policy.writeShape == .email)
-    #expect(r.policy.instructionsReplaceGlobal)
-    #expect(r.policy.customInstructions?.hasPrefix("Here I\u{2019}m writing to coworkers") == true)
+    #expect(r.policy.tone?.hasPrefix("Clear and professional") == true)
+    #expect(r.policy.customInstructions?.hasPrefix("Here I\u{2019}m mostly writing for work") == true)
     #expect(!r.policy.emojiSearchEnabled && !r.policy.emoticonEmojiEnabled)
     #expect(r.sources.contains(.category(name: "Work")))
 }
@@ -65,7 +65,7 @@ private func resolver(_ user: [PolicyKey: AppPolicyPatch],
         .domain(pattern: "chat.example"): patch { $0.appCategory = "Chats" },
     ]
     let r = resolver(user).resolve(bundleID: "browser", urlHost: "chat.example")
-    #expect(r.policy.customInstructions?.hasPrefix("here i\u{2019}m texting") == true)
+    #expect(!r.policy.fixesPunctuation && r.policy.tone == CategoryPresets.neutralChatsTone)   // Chats: loose punctuation, the neutral tone (job 108)
     #expect(!r.policy.learningAllowed)  // Chats leaves learning on Default, so the browser's Private wins
     #expect(r.sources == [.category(name: "Private"), .app(bundleID: "browser"), .category(name: "Chats"),
                           .domain(pattern: "chat.example")])
@@ -75,7 +75,7 @@ private func resolver(_ user: [PolicyKey: AppPolicyPatch],
     let auto = AutoCategories(apps: ["m": "Work"], sites: ["*.chat.example": "Chats"])
     #expect(resolver([:], automatic: auto).resolve(bundleID: "m", urlHost: nil).policy.writeShape == .email)
     #expect(resolver([:], automatic: auto).resolve(bundleID: "b", urlHost: "eu.chat.example").policy
-        .customInstructions?.hasPrefix("here i") == true)
+        .fixesPunctuation == false)
 
     let none: [PolicyKey: AppPolicyPatch] = [.app(bundleID: "m"): patch { $0.appCategory = "" }]
     #expect(resolver(none, automatic: auto).resolve(bundleID: "m", urlHost: nil).policy.writeShape == .adaptive)
@@ -121,7 +121,7 @@ private func resolver(_ user: [PolicyKey: AppPolicyPatch],
     let s = HunchSettings()
     let work = CategoryPresets.preset(named: "Work")
     let i = InheritedPolicy(bundleID: "com.example.app", settings: s, category: work)
-    #expect(i.writeShape == .email && !i.emojiSearch && i.instructionsReplaceGlobal)
+    #expect(i.writeShape == .email && !i.emojiSearch && i.tone == work?.tone)
     #expect(i.customInstructions == work?.customInstructions)
     let bare = InheritedPolicy(bundleID: nil, settings: s)
     #expect(bare.writeShape == .adaptive && bare.customInstructions == nil)
@@ -147,7 +147,7 @@ private func resolver(_ user: [PolicyKey: AppPolicyPatch],
         .app(bundleID: "mail"): patch {
             $0.appCategory = "Work"
             $0.customInstructions = work.customInstructions! + "\n"   // trailing newline still matches
-            $0.instructionsReplaceGlobal = true
+            $0.tone = work.tone
             $0.emojiSearchEnabled = false
             $0.emoticonEmojiEnabled = true                             // differs: kept
             $0.writeShape = .email
@@ -162,7 +162,7 @@ private func resolver(_ user: [PolicyKey: AppPolicyPatch],
     ]
     CategoryMigration.migrate(&patches, mainAppearance: AppearanceSettings(), automatic: .none)
     let mail = patches[.app(bundleID: "mail")]!
-    #expect(mail.customInstructions == nil && mail.instructionsReplaceGlobal == nil && mail.writeShape == nil)
+    #expect(mail.customInstructions == nil && mail.tone == nil && mail.writeShape == nil)
     #expect(mail.emojiSearchEnabled == nil && mail.emoticonEmojiEnabled == true && mail.fontSizeAdjustmentFactor == 1.1)
     #expect(patches[.app(bundleID: "chrome")] == patch { $0.appCategory = "Private" })
     #expect(patches[.app(bundleID: "other")]?.emojiSearchEnabled == false)

@@ -5,6 +5,13 @@ import Foundation
 
 public enum PauseReason: Hashable, Sendable { case ownPanelOpen, userToggle, permissionsMissing, writePanelOpen }
 
+/// Hunch's own text boxes that work like any other app's field (suggestions, autocorrect) while
+/// their panel is open: the Write for me refine box and draft, the direct prompt's input. Their
+/// Accessibility identifier starts with `identifierPrefix`; every other window of Hunch stays blocked.
+public enum OwnTextInputs {
+    public static let identifierPrefix = "hunch.input."
+}
+
 public enum FocusEvent: Sendable {
     case context(TextContext, CaretGeometry)
     case blocked(BlockReason, AppIdentity?)
@@ -346,6 +353,22 @@ public enum HeldBackFit {
         guard let last = before.last(where: { !$0.isWhitespace && !closers.contains($0) }) else { return false }
         return ends.contains(last)
     }
+
+    /// True when the placeholder would be drawn over the field's own text, so it must not show:
+    /// - text follows the caret on its line (mid-line: an inline placeholder paints over those
+    ///   words, a card one is pointless there). Trailing spaces don't count. Not at the line's end
+    ///   with nothing read after the caret means the read was cut: unknown, so treated as text.
+    /// - `card` placement (the line below, in an opaque box) and the field has any text after the
+    ///   caret, which may be that line below.
+    /// Real suggestions are unaffected.
+    public static func coversText(after: String, caretAtLineEnd: Bool, card: Bool) -> Bool {
+        let hasText = after.contains { !$0.isWhitespace }
+        if card, hasText { return true }
+        guard !caretAtLineEnd else { return false }
+        guard !after.isEmpty else { return true }
+        let restOfLine = after.prefix { !$0.isNewline }
+        return restOfLine.contains { !$0.isWhitespace }
+    }
 }
 
 /// How the held-back placeholder appears: after `delayMs` it fades in over `fadeMs` while its blur
@@ -587,6 +610,11 @@ public struct HunchSettings: Codable, Sendable, Equatable {
     public var enabled: Bool
     /// Default for apps without a user override; per-app settings can enable or disable either way.
     public var completionsEnabledByDefault: Bool
+    /// Settings → General → "Add apps automatically": apps and sites Hunch lists by itself follow the
+    /// general settings, and the first suggestion or fix in a new app (a browser too, on any site)
+    /// shows the new-app chip (`NewAppChip`).
+    /// Off: apps Hunch adds under No category start with everything off (`UncategorizedApps`), no chip.
+    public var addAppsAutomatically: Bool = true
     public var escapeBehavior: EscapeBehavior
     /// Autocomplete's source: the local model or `endpoint`.
     public var engine: EngineKind
@@ -609,6 +637,11 @@ public struct HunchSettings: Codable, Sendable, Equatable {
     public var speechEndpoint: EndpointConfig?
     /// Model files added by hand or from Hugging Face search, with their category.
     public var addedModels: [AddedModel]
+    /// Direct prompts: the models a typed prefix sends a prompt to (Settings → Performance & Models → Direct Prompts).
+    public var directPrompts: [PromptModel] = []
+    /// Model providers set up once (Settings → Performance & Models → Providers), picked wherever a
+    /// model is chosen. Their keys are in the Keychain.
+    public var providers: [ProviderAccount] = []
     public var length: LengthPreset
     /// Settings → General → "Dynamic length": the model's confidence sets each suggestion's length
     /// (`DynamicLength.app`) instead of `length`, up to the room on the caret line. Off by default
@@ -616,8 +649,9 @@ public struct HunchSettings: Codable, Sendable, Equatable {
     public var dynamicLength: Bool = false
     public var bindings: AcceptBindings
     public var wordUnits: WordUnitOptions
-    /// Decision 7 (revised 2026-10-11): ONE user-editable "Custom instructions" box, like competitors':
-    /// who the writer is, languages, preferred style. Sent as `PromptInput.globalInstructions`.
+    /// "Writing habits" (About me; once "How I write"): spelling, languages, punctuation, always sent and never
+    /// replaced. Tone comes from the conversation, the place or a picked style (job 77). Sent as
+    /// `PromptInput.globalInstructions`.
     public var customInstructions: String
     /// Model file name → framer id.
     public var framerOverrides: [String: String]
@@ -730,7 +764,7 @@ public struct HunchSettings: Codable, Sendable, Equatable {
     /// the "About me" text. On by default; apps and sites can turn it off. Stays on the Mac with the
     /// local model.
     public var usePersonalInfo: Bool
-    /// "About me": who the user is (role, background), in their words. "How I write" is
+    /// "About me": who the user is (role, background), in their words. "Writing habits" is
     /// `customInstructions`.
     public var aboutMe: String
     /// Suggestion styles (Personalization → About me), in ring order: the style keys step through

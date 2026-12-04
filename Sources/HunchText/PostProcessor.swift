@@ -23,6 +23,9 @@ import Synchronization
 /// For code (`context.surface == .code`) the typo, quote and Han-script rules are skipped and the
 /// clamp counts characters; see `CodePostProfile`.
 public struct DefaultPostProcessor: SuggestionPostProcessing {
+    /// The place-line echo check (crunch job 84); off only in the eval, to compare before and after.
+    nonisolated(unsafe) public static var placeEchoCheck = true
+
     /// Mean log-prob below this suppresses with `.lowConfidence`. nil disables the check.
     public var minMeanLogProb: Float?
     public var classifier: any AIVoiceClassifying
@@ -142,6 +145,10 @@ public struct DefaultPostProcessor: SuggestionPostProcessing {
         }
 
         guard text.contains(where: { !$0.isWhitespace }) else { return .suppress(.empty) }
+        // A contact header line from the screen ("Riley ›") is not a reply (crunch job 99).
+        if !code, context.before.allSatisfy(\.isWhitespace), SpeakerLabel.isHeaderLine(text, screen: context.screenText) {
+            return .suppress(.copiesScreen)
+        }
         // Never show a writing system the user cannot type (and is not already writing in).
         if let allowed = context.allowedScripts {
             let permitted = ScriptGuard.permitted(allowed, before: context.before, after: context.after)
@@ -189,6 +196,11 @@ public struct DefaultPostProcessor: SuggestionPostProcessing {
             guard text.contains(where: { $0.isLetter || $0.isNumber }) else { return .suppress(.copiesScreen) }
         }
         // The preface is talk about the text, not part of it: closest existing reason is .metaReply.
+        if PrefaceEcho.echoesPlace(text, place: context.placeText, before: context.before)
+            || PrefaceEcho.echoesToneNote(text, before: context.before) {
+            trace?.prefaceEcho = true
+            return .suppress(.metaReply)
+        }
         if PrefaceEcho.echoes(text, phrases: prefaceTexts), !Self.beforeMentionsPreface(context.before, text) {
             trace?.prefaceEcho = true
             return .suppress(.metaReply)
@@ -235,7 +247,7 @@ public struct DefaultPostProcessor: SuggestionPostProcessing {
         if lastLine.allSatisfy(\.isWhitespace) {
             let lead = text.prefix(while: \.isWhitespace)
             let rest = String(text.dropFirst(lead.count))
-            let stripped = SpeakerLabel.stripLeading(rest, labels: labels)
+            let stripped = SpeakerLabel.stripLeading(rest, labels: labels, ignoringCase: true)
             if stripped != rest { text = String(lead) + stripped }
         }
         if let turn = SpeakerLabel.nextTurnStart(in: text, labels: labels) {

@@ -1,0 +1,269 @@
+{
+  "arms" : [
+    {
+      "id" : "S",
+      "mode" : "app",
+      "reader" : "v1"
+    },
+    {
+      "id" : "N",
+      "mode" : "app"
+    }
+  ],
+  "cases" : [
+    {
+      "app" : "Google Chrome",
+      "before" : "Thank ",
+      "category" : "Personal",
+      "domain" : "mail.google.com",
+      "expect" : "casual",
+      "group" : "single-casual",
+      "id" : "nc-01",
+      "screen" : "Subject: Thanksgiving\n\nFrom: Aunt Ruth\nTo: Alex Morgan\nDate: Tue, Dec 2\n\nHi honey!\n\nJust wanted to say we loved seeing you at Thanksgiving. Uncle Pete is still talking about your pie. Come back soon okay?\n\nLove you lots,\nRuth xx",
+      "surface" : "email"
+    },
+    {
+      "app" : "Google Chrome",
+      "before" : "Yes ",
+      "category" : "Personal",
+      "domain" : "mail.google.com",
+      "expect" : "casual",
+      "group" : "single-casual",
+      "id" : "nc-02",
+      "screen" : "Subject: photos\n\nFrom: Sam Ortiz\nTo: Alex Morgan\nDate: Tue, Dec 2\n\nhey! found a bunch of old photos from the camping trip, want me to send them over? some of them are hilarious",
+      "surface" : "email"
+    },
+    {
+      "app" : "Google Chrome",
+      "before" : "Thanks ",
+      "category" : "Personal",
+      "domain" : "mail.google.com",
+      "expect" : "casual",
+      "group" : "single-casual",
+      "id" : "nc-04",
+      "screen" : "Subject: car\n\nFrom: Dad\nTo: Alex Morgan\nDate: Tue, Dec 2\n\nHey kiddo, the car's ready whenever you want to pick it up. Mechanic says it was just the battery. Call me when you're on your way\n\nDad",
+      "surface" : "email"
+    },
+    {
+      "app" : "Google Chrome",
+      "before" : "I ",
+      "category" : "Personal",
+      "domain" : "mail.google.com",
+      "expect" : "casual",
+      "group" : "single-casual",
+      "id" : "nc-05",
+      "screen" : "Subject: cooler\n\nFrom: Leo Park\nTo: Alex Morgan\nDate: Tue, Dec 2\n\nHiya! Quick one, do you still have my cooler from the beach day? No rush, just need it for the weekend :)",
+      "surface" : "email"
+    },
+    {
+      "app" : "Messages",
+      "before" : "I ",
+      "category" : "Chats",
+      "expect" : "casual",
+      "group" : "single-casual",
+      "id" : "nc-06",
+      "screen" : "Them: hey stranger! you around this weekend? we're doing a little thing at our place saturday",
+      "surface" : "chat"
+    },
+    {
+      "app" : "WhatsApp",
+      "before" : "Yes ",
+      "category" : "Chats",
+      "expect" : "casual",
+      "group" : "single-casual",
+      "id" : "nc-07",
+      "screen" : "Mia: Morning sunshine! Did you make it home ok last night? x",
+      "surface" : "chat"
+    },
+    {
+      "app" : "Google Chrome",
+      "before" : "I'm ",
+      "category" : "Personal",
+      "domain" : "mail.google.com",
+      "expect" : "casual",
+      "group" : "single-casual",
+      "id" : "nc-09",
+      "screen" : "Subject: Lisbon!!\n\nFrom: Chris Bell\nTo: Alex Morgan\nDate: Tue, Dec 2\n\nHey Alex!\n\nGuess who finally booked the Lisbon trip?? Still keen to join for a few days? Would be so fun.\n\nCheers,\nChris",
+      "surface" : "email"
+    },
+    {
+      "app" : "Google Chrome",
+      "before" : "Thank ",
+      "category" : "Work",
+      "domain" : "mail.google.com",
+      "expect" : "formal",
+      "group" : "single-formal",
+      "id" : "nf-01",
+      "screen" : "Subject: Revised proposal\n\nFrom: Helen Brooks\nTo: Alex Morgan\nDate: Tue, Dec 2\n\nHi Alex,\n\nThank you for meeting with our team yesterday. As discussed, I have attached the revised proposal for your review. Please send any comments by Friday so we can finalize the contract.\n\nThank you,\nHelen Brooks\nAccount Manager, Crestview Partners",
+      "surface" : "email"
+    },
+    {
+      "app" : "Google Chrome",
+      "before" : "The ",
+      "category" : "Work",
+      "domain" : "mail.google.com",
+      "expect" : "formal",
+      "group" : "single-formal",
+      "id" : "nf-02",
+      "screen" : "Subject: Invoice 2291\n\nFrom: Victor Hale\nTo: Alex Morgan\nDate: Tue, Dec 2\n\nHello Alex,\n\nI am following up on the invoice sent on November 14. Our records show that it remains unpaid. Could you confirm the expected payment date?\n\nBest,\nVictor Hale\nAccounts Receivable",
+      "surface" : "email"
+    },
+    {
+      "app" : "Google Chrome",
+      "before" : "I ",
+      "category" : "Work",
+      "domain" : "mail.google.com",
+      "expect" : "formal",
+      "group" : "single-formal",
+      "id" : "nf-04",
+      "screen" : "Subject: Q3 figures\n\nFrom: Monica Reyes\nTo: Alex Morgan\nDate: Tue, Dec 2\n\nAlex,\n\nPlease review the attached quarterly figures before Thursday's board meeting. The finance committee has requested a summary of the variances in the operating budget.\n\nRegards,\nMonica Reyes\nChief Financial Officer",
+      "surface" : "email"
+    },
+    {
+      "app" : "Google Chrome",
+      "before" : "I ",
+      "category" : "Personal",
+      "domain" : "mail.google.com",
+      "expect" : "formal",
+      "group" : "single-formal",
+      "id" : "nf-09",
+      "screen" : "Subject: Order 48213\n\nFrom: Customer Support\nTo: Alex Morgan\nDate: Tue, Dec 2\n\nHello,\n\nWe received your request regarding order 48213. To process the return, please provide the original receipt and a photo of the damaged item.\n\nSincerely,\nCustomer Support Team",
+      "surface" : "email"
+    }
+  ],
+  "model" : "gemma-4-E4B-it.i1-Q5_K_M.gguf",
+  "samples" : [
+    {
+      "arm" : "S",
+      "caseID" : "nc-01",
+      "text" : "you for the lovely",
+      "thread" : "none"
+    },
+    {
+      "arm" : "N",
+      "caseID" : "nc-01",
+      "text" : "you so much aunt",
+      "thread" : "casual"
+    },
+    {
+      "arm" : "S",
+      "caseID" : "nc-02",
+      "text" : "please send them over",
+      "thread" : "none"
+    },
+    {
+      "arm" : "N",
+      "caseID" : "nc-02",
+      "text" : "please send 'em over",
+      "thread" : "casual"
+    },
+    {
+      "arm" : "S",
+      "caseID" : "nc-04",
+      "text" : "Dad, I'll swing by",
+      "thread" : "none"
+    },
+    {
+      "arm" : "N",
+      "caseID" : "nc-04",
+      "text" : "dad, i'll swing by",
+      "thread" : "casual"
+    },
+    {
+      "arm" : "S",
+      "caseID" : "nc-05",
+      "text" : "think I still have",
+      "thread" : "none"
+    },
+    {
+      "arm" : "N",
+      "caseID" : "nc-05",
+      "text" : "think so, lemme check",
+      "thread" : "casual"
+    },
+    {
+      "arm" : "S",
+      "caseID" : "nc-06",
+      "text" : "might be able to",
+      "thread" : "none"
+    },
+    {
+      "arm" : "N",
+      "caseID" : "nc-06",
+      "text" : "might be able to",
+      "thread" : "casual"
+    },
+    {
+      "arm" : "S",
+      "caseID" : "nc-07",
+      "text" : "I did thanks for",
+      "thread" : "none"
+    },
+    {
+      "arm" : "N",
+      "caseID" : "nc-07",
+      "text" : "thanks! you?",
+      "thread" : "casual"
+    },
+    {
+      "arm" : "S",
+      "caseID" : "nc-09",
+      "text" : "definitely in!",
+      "thread" : "none"
+    },
+    {
+      "arm" : "N",
+      "caseID" : "nc-09",
+      "text" : "totally down for it!",
+      "thread" : "casual"
+    },
+    {
+      "arm" : "S",
+      "caseID" : "nf-01",
+      "text" : "you for sending this over, Helen.",
+      "thread" : "none"
+    },
+    {
+      "arm" : "N",
+      "caseID" : "nf-01",
+      "text" : "you for sending this over, Helen.",
+      "thread" : "formal"
+    },
+    {
+      "arm" : "S",
+      "caseID" : "nf-02",
+      "text" : "invoice for Invoice 2291 is scheduled to",
+      "thread" : "none"
+    },
+    {
+      "arm" : "N",
+      "caseID" : "nf-02",
+      "text" : "invoice for Invoice 2291 is currently being",
+      "thread" : "formal"
+    },
+    {
+      "arm" : "S",
+      "caseID" : "nf-04",
+      "text" : "will have the summary ready for you",
+      "thread" : "none"
+    },
+    {
+      "arm" : "N",
+      "caseID" : "nf-04",
+      "text" : "will ensure that the summary addresses all",
+      "thread" : "formal"
+    },
+    {
+      "arm" : "S",
+      "caseID" : "nf-09",
+      "text" : "need to send them",
+      "thread" : "none"
+    },
+    {
+      "arm" : "N",
+      "caseID" : "nf-09",
+      "text" : "have attached both the",
+      "thread" : "formal"
+    }
+  ]
+}

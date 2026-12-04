@@ -43,7 +43,12 @@ public enum AcceptKey: Codable, Sendable, Hashable {
 public struct AppPolicy: Codable, Sendable, Equatable {
     public var enabled: Bool
     public var secureExcluded: Bool
+    /// Notes for this app or site (what's written here, who to, jargon). They add to About me and the tone,
+    /// never replace them.
     public var customInstructions: String?
+    /// The tone to write in here when no conversation on screen sets it ("Clear and professional").
+    /// Nil = no tone note. A conversation's own tone (`ThreadTone`) and a picked suggestion style win over it.
+    public var tone: String?
     public var insertion: InsertionMode
     /// "Accept next word with:" here.
     public var acceptWordKey: AcceptKey
@@ -58,6 +63,7 @@ public struct AppPolicy: Codable, Sendable, Equatable {
     public var dynamicLength: Bool?
     /// Words typed on the line before suggestions appear here; nil follows the general setting.
     public var minWordsBeforeSuggesting: Int?
+    /// `.local`: the Local only switch (Apps & Sites, `LocalOnly`); `.endpoint` only by a command URL.
     public var engineOverride: EngineKind?
     public var wakeChromiumAX: Bool
     public var injectionChunkSize: Int?
@@ -68,9 +74,6 @@ public struct AppPolicy: Codable, Sendable, Equatable {
     public var learningAllowed: Bool
     /// Per-app switch for the user's personal information (only effective when it is on globally).
     public var personalInfoAllowed: Bool
-    /// This app's or site's instructions replace "How I write" instead of adding to it (only when
-    /// it has instructions of its own).
-    public var instructionsReplaceGlobal: Bool
     /// Multiplies the ghost's point size (after the learned width scale) for hosts that report a
     /// misleading font size. 1 = unchanged.
     public var fontSizeAdjustmentFactor: Double
@@ -140,7 +143,7 @@ public struct AppPolicy: Codable, Sendable, Equatable {
                 maxWordsOverride: Int? = nil, engineOverride: EngineKind? = nil, wakeChromiumAX: Bool = false,
                 injectionChunkSize: Int? = nil, omitSurfaceContext: Bool = false, screenContextAllowed: Bool = true,
                 learningAllowed: Bool = true, personalInfoAllowed: Bool = true,
-                instructionsReplaceGlobal: Bool = false, fontSizeAdjustmentFactor: Double = 1,
+                tone: String? = nil, fontSizeAdjustmentFactor: Double = 1,
                 verticalAlignmentOffset: Double = 0, greySuggestionColorEnabled: Bool = false,
                 autocorrectEnabled: Bool = true, fixAutomaticallyAllowed: Bool = true,
                 leavesChatShorthand: Bool = false, autoCapitalizationAllowed: Bool = true,
@@ -163,7 +166,7 @@ public struct AppPolicy: Codable, Sendable, Equatable {
         self.verticalAlignmentOffset = verticalAlignmentOffset
         self.greySuggestionColorEnabled = greySuggestionColorEnabled
         self.personalInfoAllowed = personalInfoAllowed
-        self.instructionsReplaceGlobal = instructionsReplaceGlobal
+        self.tone = tone
         self.enabled = enabled
         self.secureExcluded = secureExcluded
         self.customInstructions = customInstructions
@@ -228,8 +231,8 @@ public struct AppPolicyPatch: Codable, Sendable, Equatable {
     public var learningAllowed: Bool?
     /// Per-app switch for "Use my personal information" (name and About me).
     public var personalInfoAllowed: Bool?
-    /// `customInstructions` replace "How I write" here (true) or add to it (nil/false).
-    public var instructionsReplaceGlobal: Bool?
+    /// The tone here when no conversation sets it; nil = the layer below (category), "" = explicitly none.
+    public var tone: String?
     /// User-named app category ("Work"): apps and sites in one category share saved sentences
     /// and learned-word strength (see `AppCategories`) and follow the category's settings.
     /// "" is an explicit None (no automatic category). Not a behavior; reset keeps it.

@@ -23,6 +23,17 @@ public enum CaretMath {
         return true
     }
 
+    /// True when `rect` (global AX/CG coordinates, top-left origin) touches one of `displays`.
+    /// Hosts that keep their real input box off-screen (Google Docs parks its "Document content"
+    /// box near y = -9880) report carets inside that box, which pass `isPlausible` against the
+    /// box's own frame but would put the ghost where nobody can see it. With no display list
+    /// (it couldn't be read) every rect counts as on screen.
+    public static func isOnAnyDisplay(_ rect: CGRect, displays: [CGRect]) -> Bool {
+        guard !displays.isEmpty else { return true }
+        let probe = CGRect(x: rect.minX, y: rect.minY, width: max(rect.width, 1), height: max(rect.height, 1))
+        return displays.contains { $0.intersects(probe) }
+    }
+
     /// Exact caret rect from a zero-length range: keep position and height, at least 1 pt wide.
     public static func caretFromInsertionBounds(_ rect: CGRect) -> CGRect {
         CGRect(x: rect.minX, y: rect.minY, width: 1, height: rect.height)

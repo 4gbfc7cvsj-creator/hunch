@@ -18,9 +18,14 @@ public enum SpeakerLabel {
             guard let label = lineLabel(line) else { continue }
             counts[label, default: 0] += 1
         }
-        // With a "Me:" or "Them:" line on screen it is a labeled chat: one line is enough for a name.
+        // With a "Me:" or "Them:" line on screen it is a labeled chat: one line is enough for a name. So is a
+        // screen of name-labeled lines from two or more people (Slack, Teams: "Jordan Lee: …"), where the
+        // writer's own name may show only once (crunch job 101).
+        // Email headers ("From:", "To:", "Subject:") are not people (code-review-3 P2-4).
+        let nameLines = counts.filter { !sideLabels.contains($0.key) && !headerWords.contains($0.key.lowercased()) }
         let chat = counts.keys.contains { sideLabels.contains($0) }
-        let names = counts.filter { chat || $0.value >= 2 }.map(\.key)
+            || (nameLines.count >= 2 && nameLines.values.reduce(0, +) >= 3)
+        let names = counts.filter { (chat || $0.value >= 2) && !headerWords.contains($0.key.lowercased()) }.map(\.key)
         return sideLabels.union(names)
     }
 
@@ -38,11 +43,67 @@ public enum SpeakerLabel {
 
     /// `text` without a leading speaker label: "Me: Sounds good" → "Sounds good". Unchanged when it
     /// starts with anything else, or when the label is all there is.
-    public static func stripLeading(_ text: String, labels: Set<String> = sideLabels) -> String {
-        guard let end = labelEnd(in: Substring(text), labels: labels) else { return text }
+    /// `ignoringCase`: also "me: sounds good" (a small model copying a lowercase thread writes the label in
+    /// lowercase too; crunch job 99). Only for a leading label: mid-text, "tell them: no" is real writing.
+    public static func stripLeading(_ text: String, labels: Set<String> = sideLabels,
+                                    ignoringCase: Bool = false) -> String {
+        guard let end = labelEnd(in: Substring(text), labels: labels, ignoringCase: ignoringCase) else { return text }
         let rest = text[end...].trimmingCharacters(in: .whitespaces)
         return rest.isEmpty ? text : rest
     }
+
+    /// Whether `text` is just a window-chrome line copied from the screen, which a small model sometimes offers
+    /// as the reply at an empty field. Only a whole screen line counts, and only these shapes:
+    /// - a contact header: the other person's name with a chevron ("Riley ›", crunch job 99), or as OCR reads
+    ///   the chevron ("Morgan )", "Morgan >", crunch job 115);
+    /// - the initials avatar above it ("SL"): 1–3 capital letters on one of the screen's first two lines, not a
+    ///   word people write on their own ("OK", "NO", "LOL");
+    /// - a day-and-time stamp between messages ("Today 10:27 PM", "Saturday 2:14 PM", "Yesterday 7:21 PM");
+    /// - a list-chat sender header ("Alex Morgan 9:40 AM", Slack) whose name heads a header line on the screen, even
+    ///   with another time or spacing (crunch job 118).
+    public static func isHeaderLine(_ text: String, screen: String?) -> Bool {
+        let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !t.isEmpty, t.count <= 40, let screen else { return false }
+        let lines = screen.split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces) }
+        if isSenderHeader(t, lines: lines) { return true }
+        guard let at = lines.firstIndex(of: t) else { return false }
+        if t.hasSuffix("›") { return true }
+        if t.range(of: #"^\p{L}[\p{L}.' -]{0,30} [)>]$"#, options: .regularExpression) != nil, !t.contains("(") {
+            return true
+        }
+        if t.range(of: #"^[A-Z]{1,3}$"#, options: .regularExpression) != nil, !initialsWords.contains(t) {
+            return at < 2
+        }
+        return t.range(of: stampPattern, options: [.regularExpression, .caseInsensitive]) != nil
+    }
+
+    /// "Name 9:40 AM" where some screen line is "Name" + spaces + a time (crunch job 118).
+    static func isSenderHeader(_ t: String, lines: [String]) -> Bool {
+        let time = #"\s+\d{1,2}:\d{2}(\s?[AaPp]\.?[Mm]\.?)?$"#
+        guard let r = t.range(of: time, options: .regularExpression) else { return false }
+        let name = t[..<r.lowerBound].trimmingCharacters(in: .whitespaces)
+        guard !name.isEmpty, name.count <= 32, name.first?.isLetter == true,
+              !name.contains(where: { ".,!?;:".contains($0) }) else { return false }
+        // Only on a list-chat screen (two or more header lines, as `ThreadTone.listMessages` asks): one
+        // "Dinner 7:00 PM" line is a message, and "Dinner 7:30" a reply to it (code-review-3 P2-1).
+        guard lines.filter({ ThreadTone.listHeaderName($0) != nil }).count >= 2 else { return false }
+        return lines.contains { line in
+            guard line.hasPrefix(name), let lr = line.range(of: time, options: .regularExpression) else { return false }
+            return line[..<lr.lowerBound].trimmingCharacters(in: .whitespaces) == name
+        }
+    }
+
+    /// Email and form header words: never speaker labels.
+    static let headerWords: Set<String> = ["from", "to", "cc", "bcc", "subject", "date", "sent", "reply-to"]
+
+    /// Capital-letter words people send on their own, never taken for an initials avatar.
+    static let initialsWords: Set<String> = ["OK", "K", "NO", "YES", "YA", "YO", "HI", "LOL", "OMG", "TY", "IDK",
+                                             "BRB", "ILY", "NP", "NVM", "IMO", "TBH", "FYI", "WTF", "OMW", "THX",
+                                             "Y", "N", "I", "A", "US", "UK", "AM", "PM", "OH", "AH", "HA", "OOF",
+                                             "GG", "JK", "ETA", "PTO", "EOD", "TBD", "SG", "WFH", "OOO", "ASAP"]
+    /// A message time stamp with its day: "Today 10:27 PM", "Yesterday 7:21 PM", "Saturday 2:14 PM",
+    /// "Mon, Nov 3 at 9:15 AM", "12/3/26, 4:11 PM". A bare time ("5:00 PM") is not enough: it could be a reply.
+    static let stampPattern = #"^(today|yesterday|(mon|tues|wednes|thurs|fri|satur|sun)day|(mon|tue|wed|thu|fri|sat|sun),? (jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]* \d{1,2}|(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]* \d{1,2}(, \d{4})?|\d{1,2}/\d{1,2}/\d{2,4}),? (at )?\d{1,2}:\d{2}( ?[ap]m)?$"#
 
     /// Where a completion turns into the next chat line: the index of the first speaker label after
     /// the start ("one? Me: Yes" → the index of "Me"). Nil when there is none. A label counts only
@@ -60,8 +121,9 @@ public enum SpeakerLabel {
     }
 
     /// End of a label at the very start of `text` (just past the colon), or nil.
-    static func labelEnd(in text: Substring, labels: Set<String>) -> String.Index? {
-        for label in labels where text.hasPrefix(label) {
+    static func labelEnd(in text: Substring, labels: Set<String>, ignoringCase: Bool = false) -> String.Index? {
+        for label in labels where text.hasPrefix(label)
+            || (ignoringCase && text.prefix(label.count).lowercased() == label.lowercased()) {
             var j = text.index(text.startIndex, offsetBy: label.count)
             while j < text.endIndex, text[j] == " " { j = text.index(after: j) }
             guard j < text.endIndex, text[j] == ":" || text[j] == "：" else { continue }

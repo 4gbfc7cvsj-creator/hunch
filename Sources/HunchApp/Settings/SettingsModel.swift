@@ -29,6 +29,20 @@ final class SettingsModel {
 
     func set<V: Sendable>(_ keyPath: WritableKeyPath<HunchSettings, V> & Sendable, to value: V) {
         try? store.update { $0[keyPath: keyPath] = value }
+        refresh()
+    }
+
+    /// Saves the provider list in the same write as its effect on the models picked from it: they
+    /// follow an edited provider, and a removed one's features go back to this Mac (`ProviderSync`).
+    func setProviders(_ list: [ProviderAccount]) {
+        try? store.update { s in
+            s.providers = list
+            if let synced = ProviderSync.reconcile(s) { s = synced }
+        }
+        refresh()
+    }
+
+    private func refresh() {
         let fresh = store.current()
         if fresh != settings { settings = fresh }
         onChange(fresh)

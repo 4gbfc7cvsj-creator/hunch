@@ -49,6 +49,8 @@ public final class AXFocusTracker: FocusTracking, @unchecked Sendable {
     /// A small panel of this app has the keyboard for a moment (the menu under a fixed word): its
     /// own text field being focused is not "focus left the field".
     private var lendingFocus = false
+    /// A Write for me or direct prompt panel is open: its own text boxes are read like any field.
+    private var ownInputsOpen = false
     private var lastActivity: ContinuousClock.Instant = .now
     private var continuation: AsyncStream<FocusEvent>.Continuation?
     private var frontmost: AppIdentity?
@@ -284,6 +286,16 @@ public final class AXFocusTracker: FocusTracking, @unchecked Sendable {
 
     var isPaused: Bool { lock.withLock { !pauseReasons.isEmpty } }
     var isLendingFocus: Bool { lock.withLock { lendingFocus } }
+    var isOwnInputsOpen: Bool { lock.withLock { ownInputsOpen } }
+
+    /// On while a Write for me or direct prompt panel is open: a focused element of this app whose
+    /// identifier starts with `OwnTextInputs.identifierPrefix` is read like another app's field (the
+    /// panel keeps the host frontmost). The panel's other controls stay blocked as before.
+    public func setOwnInputsOpen(_ on: Bool) {
+        lock.withLock { ownInputsOpen = on }
+        _ = noteActivity()
+        performOnEngine { $0.frontmostChanged() }
+    }
 
     /// On while one of this app's panels holds the keyboard without activating it (the host stays
     /// frontmost): reads that find this app's own element focused are skipped instead of reporting

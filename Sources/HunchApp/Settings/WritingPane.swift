@@ -72,6 +72,8 @@ struct PersonalizationPane: View {
     let model: SettingsModel
     let learning: LearningPaneModel
     let screen: ScreenPaneModel
+    /// Its `languageModelIsBase`: learned words steer only a local base model's word choice.
+    let models: ModelsPaneModel
     @State private var showingLearned = false
 
     private static let strengthLevels: [(name: String, value: Float)] = [
@@ -95,15 +97,9 @@ struct PersonalizationPane: View {
     }
 
     /// Screen text cap in tokens, in 100-token steps.
-    private var screenTokens: Binding<Double> {
-        Binding(
-            get: { Double(model.settings.screenContextTokenLimit) },
-            set: { model.set(\.screenContextTokenLimit, to: Int(($0 / 100).rounded()) * 100) })
-    }
-
     // Example text drawn over an empty box. It is only a view, never saved, so the model never sees it.
     static let aboutMePlaceholder = "e.g. I\u{2019}m a product designer at a small studio. I often write about our mobile app and work with Sam and Priya."
-    static let howIWritePlaceholder = "e.g. I write casually and briefly, mostly lowercase. I mix English and Chinese in the same sentence. I rarely use exclamation marks."
+    static let howIWritePlaceholder = "e.g. I spell the British way. I mix English and Chinese in the same sentence. I rarely use exclamation marks."
 
     var body: some View {
         Form {
@@ -126,12 +122,12 @@ struct PersonalizationPane: View {
             Section {
                 TextEditor(text: model.bind(\.customInstructions))
                 .searchAnchor("personalization.howIWrite")
-                    .settingsTextBox(minHeight: 140)
+                    .settingsTextBox(minHeight: 90)
                     .settingsPlaceholder(Self.howIWritePlaceholder, shown: model.settings.customInstructions.isEmpty)
             } header: {
-                SettingLabel("How I write", info: "Your style: tone, sentence length, the languages you mix, words you like or avoid. It applies everywhere.")
+                SettingLabel("Writing habits", info: "Habits that hold wherever you write: spelling, the languages you mix, punctuation, words you like or avoid. Always used; leave tone out, since Hunch matches each conversation\u{2019}s tone.")
             } footer: {
-                FooterText("Tips: Add per-app notes in \(SettingsLinks.md("Apps & Sites", "apps.instructions")).")
+                FooterText("Tips: Set the tone for places without a conversation, and add notes per app, in \(SettingsLinks.md("Apps & Sites", "apps.tone")).")
             }
             if model.settings.enabled {
                 SuggestionStylesSection(model: model)
@@ -151,36 +147,23 @@ struct PersonalizationPane: View {
                         SettingLabel("Screen Awareness", info: "Use text near the cursor to improve suggestions.")
                     }
                     .searchAnchor("personalization.screenAwareness")
-                    LabeledContent {
-                        HStack(spacing: 8) {
-                            Slider(value: screenTokens,
-                                   in: Double(HunchSettings.screenContextTokenRange.lowerBound)...Double(HunchSettings.screenContextTokenRange.upperBound),
-                                   step: 100)
-                            Text("\(model.settings.screenContextTokenLimit) tokens")
-                                .font(.caption)
-                                .monospacedDigit()
-                                .foregroundStyle(.secondary)
-                                .frame(width: 80, alignment: .trailing)
-                        }
-                    } label: {
-                        SettingLabel("Screen text amount", info: "How much on-screen text a suggestion can use, nearest to the cursor first. More helps when the whole window is one topic (an email, a document); less keeps busy chats from crowding out your own writing.")
-                    }
-                    .searchAnchor("personalization.screenAmount")
-                    .disabled(!model.settings.screenContextEnabled)
-                    .opacity(model.settings.screenContextEnabled ? 1 : 0.45)
                     Toggle(isOn: model.bind(\.learning.enabled)) {
                         SettingLabel("Learn words and phrases", info: "Hunch notes which suggestions you keep, correct, or type over, and learns names, jargon, and phrasings you use often (not common words like \u{201C}the\u{201D}). It also saves sentences you type and leans suggestions toward how they continue, using only sentences from the same app or category. Stored encrypted on this Mac only; never from password fields or apps where learning is off (see \(SettingsLinks.md("Apps & Sites", "apps.learning"))).")
                     }
                     .searchAnchor("personalization.learnWords")
-                    StopSlider(title: "Personalize word choice",
-                               detail: "How strongly learned words and phrases steer suggestions.",
-                               count: Self.strengthLevels.count,
-                               index: Binding(get: { Int(strengthIndex.wrappedValue) },
-                                              set: { strengthIndex.wrappedValue = Double($0) }),
-                               value: Self.strengthLevels[Int(strengthIndex.wrappedValue)].name,
-                               detailAsInfo: true)
-                    .searchAnchor("personalization.wordChoice")
-                    .disabled(!model.settings.learning.enabled)
+                    // How strongly learned words steer word choice only matters to a local base model; an
+                    // instruct model is told about them in a note, which the saved strength only turns off at 0.
+                    if models.languageModelIsBase {
+                        StopSlider(title: "Personalize word choice",
+                                   detail: "How strongly learned words and phrases steer suggestions.",
+                                   count: Self.strengthLevels.count,
+                                   index: Binding(get: { Int(strengthIndex.wrappedValue) },
+                                                  set: { strengthIndex.wrappedValue = Double($0) }),
+                                   value: Self.strengthLevels[Int(strengthIndex.wrappedValue)].name,
+                                   detailAsInfo: true)
+                        .searchAnchor("personalization.wordChoice")
+                        .disabled(!model.settings.learning.enabled)
+                    }
                     Toggle(isOn: model.bind(\.learning.styleExamplesEnabled)) {
                         SettingLabel("Learn writing style", info: "Shows the model the two saved sentences most relevant to what you're writing, so suggestions sound like you. Sentences are saved by \u{201C}Learn words and phrases\u{201D}; turning this off keeps saving them.")
                     }

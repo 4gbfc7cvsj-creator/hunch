@@ -1,0 +1,7 @@
+[
+  {"id": "A", "mode": "preset"},
+  {"id": "S", "mode": "heuristicText", "categories": {
+    "casual": "This conversation is casual: write the way I write in it, relaxed and friendly, with contractions; lowercase and short replies are fine.",
+    "formal": "This conversation is formal: write the way I write in it, polite and professional, in complete sentences with proper capitals and punctuation."
+  }}
+]

@@ -22,7 +22,6 @@ struct AutocorrectPane: View {
                     toggle(AutocorrectCopy.automaticTitle, \.autocorrectFixAutomatically,
                            info: AutocorrectCopy.automaticInfo)
                     .searchAnchor("autocorrect.automatic")
-                    if automatic { undoDoubleTapSlider }
                 }
             } header: { Text("Corrections") } footer: {
                 if on && automatic {
@@ -44,22 +43,6 @@ struct AutocorrectPane: View {
                                value: shown.title,
                                maxIndex: AutocorrectStrength.maxIndex(automatic: automatic))
                     .searchAnchor("autocorrect.strength")
-                    // The pause only matters for Strong's reread.
-                    if shown == .strong {
-                        LabeledContent {
-                            HStack {
-                                Slider(value: model.bind(\.autocorrectRewritePause),
-                                       in: HunchSettings.rewritePauseRange, step: 0.1)
-                                Text(String(format: "%.1f s", model.settings.autocorrectRewritePause))
-                                    .monospacedDigit()
-                                    .foregroundStyle(.secondary)
-                                    .frame(width: 44, alignment: .trailing)
-                            }
-                        } label: {
-                            SettingLabel(AutocorrectCopy.rewritePauseTitle, info: AutocorrectCopy.rewritePauseInfo)
-                        }
-                        .searchAnchor("autocorrect.rewritePause")
-                    }
                 } header: { Text("Strength") } footer: {
                     FooterText("Tips: " + (automatic ? "" : AutocorrectCopy.strongNeedsAutomatic + " ")
                                + "Apps, sites and categories can use their own strength in "
@@ -84,10 +67,43 @@ struct AutocorrectPane: View {
                     FooterText("Tips: Apps, sites and categories can override these switches in "
                                + SettingsLinks.md("Apps & Sites \u{2192} Autocorrect", "apps.autocorrect") + ".")
                 }
+                // The undo timing needs automatic fixes; the pause only matters for Strong's reread.
+                if automatic || strong {
+                    Section("Advanced") {
+                        if automatic {
+                            undoDoubleTapSlider
+                            .searchAnchor("autocorrect.undoDoubleTap")
+                        }
+                        if strong {
+                            rewritePauseSlider
+                        }
+                    }
+                }
             }
         }
         .formStyle(.grouped)
         .searchScrollTarget("autocorrect")
+    }
+
+    /// Strong is what the Strength slider shows (it falls back while automatic fixes are off).
+    private var strong: Bool {
+        AutocorrectStrength.allowed(model.settings.autocorrectStrength, automatic: automatic) == .strong
+    }
+
+    private var rewritePauseSlider: some View {
+        LabeledContent {
+            HStack {
+                Slider(value: model.bind(\.autocorrectRewritePause),
+                       in: HunchSettings.rewritePauseRange, step: 0.1)
+                Text(String(format: "%.1f s", model.settings.autocorrectRewritePause))
+                    .monospacedDigit()
+                    .foregroundStyle(.secondary)
+                    .frame(width: 44, alignment: .trailing)
+            }
+        } label: {
+            SettingLabel(AutocorrectCopy.rewritePauseTitle, info: AutocorrectCopy.rewritePauseInfo)
+        }
+        .searchAnchor("autocorrect.rewritePause")
     }
 
     /// Test slider: how quickly a second Backspace must follow the first to undo a fix.

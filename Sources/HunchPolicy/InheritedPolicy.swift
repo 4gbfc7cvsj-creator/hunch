@@ -39,7 +39,7 @@ public struct InheritedPolicy: Sendable, Equatable {
     public var writeShape: WriteShape
     public var writeCustomShapeID: UUID?
     public var customInstructions: String?
-    public var instructionsReplaceGlobal: Bool
+    public var tone: String?
     /// "Own look" from below; nil = Settings → Appearance.
     public var appearance: AppearanceSettings?
     /// Suggestion length and start point from below, ending at the general settings.
@@ -59,7 +59,7 @@ public struct InheritedPolicy: Sendable, Equatable {
         if let category { p = p.applying(category.behavior) }
         if startsOff { p = p.applying(UncategorizedApps.off) }
         customInstructions = p.customInstructions
-        instructionsReplaceGlobal = p.instructionsReplaceGlobal
+        tone = p.tone
         appearance = p.appearance
         length = p.length ?? settings.length
         dynamicLength = p.dynamicLength ?? settings.dynamicLength

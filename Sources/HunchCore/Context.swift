@@ -84,6 +84,9 @@ public struct TextContext: Sendable, Equatable {
     /// `after` was cut short, so the field has more text after it.
     public var afterIsCut = false
     public var caretAtLineEnd: Bool
+    /// The host is showing its own suggestion at the caret (Gmail's Smart Compose): Hunch steps
+    /// aside (the user, 2026-12-02). Its text is already left out of `after`.
+    public var hostSuggestionShowing = false
     public var metadata: FieldMetadata
     /// Hash of before/after/selection. Safe to log; the text itself is not.
     public var contentSignature: UInt64

@@ -93,3 +93,30 @@ import Testing
         #expect(e.send(context("    print(x", after: ", y)", surface: .code, lineEnd: false)).requests.isEmpty)
     }
 }
+
+@Suite struct FormulaGateTests {
+    private func context(_ before: String) -> SessionEvent {
+        .context(Fixture.context(before), Fixture.geometry, midLineEnabled: false, minWords: 0)
+    }
+
+    @Test func formulaAsksNothing() {
+        var d = Driver()
+        #expect(d.send(context("=VLOOKUP(A2,Sheet1!B:")).requests.isEmpty)
+        #expect(d.send(context("=SUM(B2:B9)+AVERAGE(")).requests.isEmpty)
+        #expect(d.send(context("Move the launch to")).requests.count == 1)
+    }
+}
+
+@Suite struct HostSuggestionGateTests {
+    @Test func hunchStepsAsideWhileTheHostSuggests() {
+        var d = Driver()
+        var c = Fixture.context("Let me know if you have any")
+        d.send(.context(c, Fixture.geometry, midLineEnabled: false, minWords: 0))
+        d.answer(" questions")
+        #expect(d.session.visibleGhost != nil)
+        c.hostSuggestionShowing = true
+        let r = d.send(.context(c, Fixture.geometry, midLineEnabled: false, minWords: 0))
+        #expect(r.requests.isEmpty)
+        #expect(d.session.visibleGhost == nil)
+    }
+}

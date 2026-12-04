@@ -452,3 +452,11 @@ private func runScreen(_ raw: String, before: String, screen: String) -> PostOut
 @Test func wordsBeforeAColonAreNotSpeakers() {
     #expect(runScreen(" Note: bring the", before: "See you at 5.", screen: "") == .show(" Note: bring the"))
 }
+
+@Test func continueAsNameIsHidden() {
+    // Nothing worth showing is left before the phrase: hidden, not cut to a stub.
+    let outcome = processor.process("I'll continue as Alex", meanLogProb: nil,
+                                    context: PostContext(before: "Sure, ", after: "", requiredPrefix: "",
+                                                         allowNewlines: false, maxWords: 8))
+    if case .show(let text) = outcome { Issue.record("shown: \(text)") }
+}

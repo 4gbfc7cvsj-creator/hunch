@@ -453,3 +453,31 @@ import Testing
         #expect(range.source == "b")
     }
 }
+
+/// Crunch job 91: Qwen3 1.7B narrates the task before the draft, or labels it.
+@Suite struct DraftNarrationTests {
+    @Test func narrationEndingInHandOffIsDropped() {
+        let raw = "I\u{2019}ll reply to Mom\u{2019}s message with a polite and professional response. Here\u{2019}s the reply:\n\nHi Mom,\nSounds lovely!"
+        #expect(DraftCleanup.clean(raw, mode: .write, shape: .message) == "Hi Mom,\nSounds lovely!")
+    }
+
+    @Test func labelInFrontIsDropped() {
+        #expect(DraftCleanup.clean("Reply: sounds good, see you at 7", mode: .write, shape: .message)
+                == "sounds good, see you at 7")
+    }
+
+    @Test func ordinaryFirstLinesStay() {
+        let raw = "Quick update on the launch:\n\nWe shipped it this morning."
+        #expect(DraftCleanup.clean(raw, mode: .write, shape: .message) == raw)
+        #expect(DraftCleanup.clean("Meeting moved: now at 3pm", mode: .write, shape: .message) == "Meeting moved: now at 3pm")
+    }
+}
+
+/// code-review-3 P2-6: the narrated hand-off ("… Here's the reply:") goes; an email that opens with
+/// "here's the draft agenda" stays whole.
+@Test func handOffPrefaceOnlyAsTheLineEnding() {
+    let narrated = "I'll reply to Mom's message with a warm response. Here's the reply:\nSounds great, see you Sunday!"
+    #expect(DraftCleanup.clean(narrated, mode: .write, shape: .message) == "Sounds great, see you Sunday!")
+    let email = "Sam, here's the draft agenda for Friday:\n1. Budget\n2. Hiring"
+    #expect(DraftCleanup.clean(email, mode: .write, shape: .email) == email)
+}

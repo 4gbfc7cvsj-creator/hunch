@@ -579,3 +579,27 @@ private func timeout(_ b: inout HangBackoff) -> Duration { b.recordTimeout() }
     #expect(CatalystScale.factor(deviceFamily: [2], macIdiom: true) == 1)
     #expect(CatalystScale.factor(deviceFamily: [2], macIdiom: false) == 0.77)
 }
+
+// MARK: Off-screen carets
+
+@Test func caretInGoogleDocsHiddenBoxIsOffEveryDisplay() {
+    // Safari reported Google Docs' "Document content" caret at y = -9880 as exact.
+    let displays = [CGRect(x: 0, y: 0, width: 1376, height: 1032)]
+    #expect(!CaretMath.isOnAnyDisplay(CGRect(x: 314, y: -9888, width: 1, height: 16), displays: displays))
+    #expect(CaretMath.isOnAnyDisplay(CGRect(x: 314, y: 400, width: 1, height: 16), displays: displays))
+}
+
+@Test func caretOnASecondDisplayCounts() {
+    let displays = [CGRect(x: 0, y: 0, width: 1376, height: 1032), CGRect(x: 1376, y: -200, width: 1920, height: 1080)]
+    #expect(CaretMath.isOnAnyDisplay(CGRect(x: 2000, y: -150, width: 1, height: 16), displays: displays))
+    #expect(!CaretMath.isOnAnyDisplay(CGRect(x: 2000, y: -400, width: 1, height: 16), displays: displays))
+}
+
+@Test func zeroWidthCaretAtTheDisplayEdgeCounts() {
+    let displays = [CGRect(x: 0, y: 0, width: 1376, height: 1032)]
+    #expect(CaretMath.isOnAnyDisplay(CGRect(x: 0, y: 500, width: 0, height: 16), displays: displays))
+}
+
+@Test func noDisplayListTreatsEveryCaretAsOnScreen() {
+    #expect(CaretMath.isOnAnyDisplay(CGRect(x: 0, y: -9880, width: 1, height: 16), displays: []))
+}

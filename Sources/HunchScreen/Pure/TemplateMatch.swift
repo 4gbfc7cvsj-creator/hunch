@@ -132,8 +132,11 @@ public enum TemplateMatch {
     /// typed text, or other text right after it (a host's own completion), scores low.
     /// - Parameters:
     ///   - text: the field's whole text before the caret, one line (only a fit of all of it counts).
+    ///   - finePass: after the quarter-point pass, also try sizes a few hundredths of a point either side
+    ///     of the best. A long line drawn at a size between quarter points (Google Docs' 11 pt is
+    ///     14.67 screen points) drifts several pixels by its end and scores too low otherwise.
     public static func locate(gray: [UInt8], width: Int, height: Int, scale: CGFloat, text: String,
-                              sizes: [CGFloat], font: (CGFloat) -> CTFont) -> TextLocation? {
+                              sizes: [CGFloat], font: (CGFloat) -> CTFont, finePass: Bool = false) -> TextLocation? {
         guard width > 8, height > 8, gray.count == width * height else { return nil }
         let visible = text.replacingOccurrences(of: "\t", with: " ")
         guard visible.contains(where: { !$0.isWhitespace }), !visible.contains(where: \.isNewline) else { return nil }
@@ -165,6 +168,15 @@ public enum TemplateMatch {
             while s <= hi + 0.001 {
                 if !sizes.contains(s) { consider(s) }
                 s += 0.25
+            }
+        }
+        // Halving steps around the best so far (the score peaks once near the right size): six
+        // more fits reach a fiftieth of a point.
+        if finePass {
+            for step in [0.08, 0.04, 0.02] as [CGFloat] {
+                guard let center = best?.pointSize else { break }
+                consider(center - step)
+                consider(center + step)
             }
         }
         return best

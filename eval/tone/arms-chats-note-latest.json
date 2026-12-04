@@ -1,0 +1,15 @@
+[
+ {
+  "id": "N",
+  "mode": "app",
+  "latest": true
+ },
+ {
+  "id": "C",
+  "mode": "app",
+  "latest": true,
+  "categoryNotes": {
+   "Chats": "Here I write chat messages: one message at a time, without an email-style greeting or sign-off."
+  }
+ }
+]

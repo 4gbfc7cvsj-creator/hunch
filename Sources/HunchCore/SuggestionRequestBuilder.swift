@@ -26,6 +26,9 @@ public struct RequestEnvironment: Sendable {
     public var loginName: String?
     /// The suggestion style in use for this field, if any.
     public var style: SuggestionStyle?
+    /// The tone of the conversation on screen (`ThreadTone`, read once per conversation), nil when there's
+    /// no thread or no clear tone.
+    public var threadTone: ThreadTone?
     /// Characters that fit from the caret to the right edge of the caret line (dynamic length's room),
     /// nil when the caret's place isn't known.
     public var roomCharacters: Int?
@@ -33,8 +36,9 @@ public struct RequestEnvironment: Sendable {
     public init(screenContext: String? = nil, screenInterfaceDropped: Int = 0, clipboard: String? = nil,
                 preferredLanguages: [String] = [], allowedScripts: Set<String>? = nil,
                 preferredHanScript: HanVariant? = nil, fullUserName: String? = nil, loginName: String? = nil,
-                style: SuggestionStyle? = nil, roomCharacters: Int? = nil) {
+                style: SuggestionStyle? = nil, roomCharacters: Int? = nil, threadTone: ThreadTone? = nil) {
         self.roomCharacters = roomCharacters
+        self.threadTone = threadTone
         self.screenContext = screenContext
         self.screenInterfaceDropped = screenInterfaceDropped
         self.clipboard = clipboard
@@ -58,10 +62,21 @@ public enum SuggestionRequestBuilder {
         return parts.isEmpty ? nil : parts.joined(separator: " ")
     }
 
-    /// The app's or site's instructions replace "How I write": switched on and actually present.
-    public static func replacesGlobal(_ policy: AppPolicy) -> Bool {
-        policy.instructionsReplaceGlobal
-            && !(policy.customInstructions ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    /// The tone note for this request: the conversation's own tone when one is on screen, else the app's,
+    /// site's or category's tone. Nil when neither says anything (a picked style replaces both).
+    public static func toneNote(policy: AppPolicy, threadTone: ThreadTone?) -> String? {
+        if let threadTone { return threadTone.instruction }
+        let tone = (policy.tone ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        return tone.isEmpty ? nil : tone
+    }
+
+    /// The app/site slot of the prompt: the tone note (unless a style is picked), then the place's notes,
+    /// which only ever add.
+    public static func placeInstructions(policy: AppPolicy, threadTone: ThreadTone?, styled: Bool) -> String? {
+        let tone = styled ? nil : toneNote(policy: policy, threadTone: threadTone)
+        let notes = (policy.customInstructions ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let parts = [tone, notes.isEmpty ? nil : notes].compactMap { $0 }
+        return parts.isEmpty ? nil : parts.joined(separator: " ")
     }
 
     /// Whether the model's confidence sets the length here: the app's or site's own choice, else General.
@@ -73,13 +88,11 @@ public enum SuggestionRequestBuilder {
     /// the app builds on its own).
     public static func make(id: RequestID, context: TextContext, policy: AppPolicy, settings: HunchSettings,
                             environment env: RequestEnvironment) -> CompletionRequest {
-        // A suggestion style replaces the app's instructions and "How I write" and may set the length.
+        // A suggestion style replaces the tone only (About me, writing habits and the place's notes stay) and
+        // may set the length.
         let style = env.style
         var policy = policy
-        if let style {
-            policy.customInstructions = nil
-            if let length = style.length { policy.length = length }
-        }
+        if let length = style?.length { policy.length = length }
         let preset = policy.length ?? settings.length
         var decode = settings.decode
         // The older word limit only applies where no length is chosen here.
@@ -102,9 +115,9 @@ public enum SuggestionRequestBuilder {
         var input = PromptInput(
             before: context.before, after: context.after,
             surface: policy.omitSurfaceContext ? .unknown : context.metadata.surface,
-            // "How I write" is left out where this app's or site's own instructions replace it.
-            globalInstructions: instructions.isEmpty || replacesGlobal(policy) ? nil : instructions,
-            appInstructions: policy.customInstructions,
+            // Writing habits (About me) always go; nothing replaces them.
+            globalInstructions: instructions.isEmpty ? nil : instructions,
+            appInstructions: placeInstructions(policy: policy, threadTone: env.threadTone, styled: style != nil),
             aboutWriter: settings.usePersonalInfo && policy.personalInfoAllowed
                 ? aboutWriter(aboutMe: settings.aboutMe, fullName: env.fullUserName, loginName: env.loginName) : nil,
             preferredLanguages: env.preferredLanguages,
@@ -122,10 +135,9 @@ public enum SuggestionRequestBuilder {
             // label is the editor's accessibility hint, not a description of the text.
             fieldLabel: context.metadata.surface == .code ? nil : context.metadata.label ?? context.metadata.placeholder,
             quoteStyle: policy.smartQuotesEnabled ? .matchField : .straight)
-        if let style {
-            input.globalInstructions = nil
-            input.styleInstructions = style.instructions
-        }
+        if let style { input.styleInstructions = style.instructions }
+        input.writerName = env.fullUserName
+        input.threadToneNote = style == nil ? env.threadTone?.instruction : nil
         let screenRange = HunchSettings.screenContextTokenRange
         input.screenTokenLimit = min(max(settings.screenContextTokenLimit, screenRange.lowerBound), screenRange.upperBound)
         input.screenInterfaceDropped = env.screenInterfaceDropped

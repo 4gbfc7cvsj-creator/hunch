@@ -199,6 +199,11 @@ public final class UnicodeEventInserter: TextInserting {
 
     private func blockReason(for app: AppIdentity) -> String? {
         if environment.secureInputEnabled() { return "secure input is on" }
+        // Hunch's own panels take the keyboard without making Hunch frontmost (the host stays in
+        // front): typing into one is fine while one of its windows is key.
+        if app.pid == ProcessInfo.processInfo.processIdentifier {
+            return NSApp?.keyWindow == nil ? "Hunch's panel no longer has the keyboard" : nil
+        }
         if environment.frontmostPID() != app.pid { return "target app is no longer frontmost" }
         return nil
     }

@@ -5,19 +5,19 @@ import HunchModels
 import Observation
 import SwiftUI
 
-/// One model category's endpoint: its draft configuration (edits stay in the draft until "Save"),
-/// whether the category uses it, and its API key. The key goes straight to the Keychain and is
-/// never read back into the UI.
+/// One model category's endpoint: a provider (Settings → Providers) and one of its models. Edits stay
+/// in the draft until "Save". Keys belong to the providers.
 @MainActor
 @Observable
 final class EndpointFormModel {
     let use: ModelUse
-    var baseURL = "http://127.0.0.1:11434/v1"
+    var providerID: UUID?
     var modelName = ""
     var api: EndpointAPI
-    var keyDraft = ""
-    private(set) var hasStoredKey = false
-    private(set) var keyMessage: String?
+    let models = ModelListLoader()
+    /// Switching this feature to an online model waits for the user's OK (`confirmOnline`).
+    var confirmingOnline = false
+    @ObservationIgnored private var onlineAction: (() -> Void)?
     private(set) var testResult: String?
     private(set) var testing = false
     private(set) var saveMessage: String?
@@ -27,7 +27,6 @@ final class EndpointFormModel {
     @ObservationIgnored private var selectOnSave = false
 
     @ObservationIgnored private let settings: SettingsModel
-    @ObservationIgnored private let keys = KeychainKeyStore()
     @ObservationIgnored private var testTask: Task<Void, Never>?
     @ObservationIgnored private let engineKey: WritableKeyPath<HunchSettings, EngineKind> & Sendable
     @ObservationIgnored private let configKey: WritableKeyPath<HunchSettings, EndpointConfig?> & Sendable
@@ -41,27 +40,25 @@ final class EndpointFormModel {
         case .speechToText: engineKey = \.speechEngine; configKey = \.speechEndpoint
         }
         api = use == .autocomplete ? .completions : .chatCompletions
-        if let config = settings.settings[keyPath: configKey] {
-            baseURL = config.baseURL.absoluteString
+        loadDraft()
+    }
+
+    /// The draft starts from what is saved (or the first provider).
+    private func loadDraft() {
+        if let config = saved {
+            providerID = ProviderAccount.owning(config, in: providers)?.id
             modelName = config.model
             api = config.api
-        }
-        hasStoredKey = keys.hasKey(forAccount: keyAccount)
-    }
-
-    /// This category's own Keychain account. Autocomplete keeps the original "endpoint".
-    var ownAccount: String {
-        switch use {
-        case .autocomplete: "endpoint"
-        case .writing: "endpoint.writing"
-        case .speechToText: "endpoint.speech"
+        } else {
+            providerID = providers.first?.id
+            modelName = ""
         }
     }
 
-    /// The account the saved configuration points at (a migrated copy may share Autocomplete's).
-    private var keyAccount: String { saved?.keychainAccount ?? ownAccount }
+    var providers: [ProviderAccount] { settings.settings.providers }
+    var provider: ProviderAccount? { providers.first { $0.id == providerID } }
 
-    /// The sheet's heading.
+    /// The heading.
     var title: String {
         switch use {
         case .autocomplete: "Language Model endpoint"
@@ -75,17 +72,50 @@ final class EndpointFormModel {
     /// The category uses this endpoint.
     var isSelected: Bool { settings.settings[keyPath: engineKey] == .endpoint }
 
-    /// e.g. "llama3 at 127.0.0.1:11434", or "Not set up".
+    /// e.g. "claude-sonnet-4-5 at Anthropic", or "Not set up".
     var summary: String {
         guard let saved else { return "Not set up" }
-        let host = saved.baseURL.host.map { h in saved.baseURL.port.map { "\(h):\($0)" } ?? h } ?? saved.baseURL.absoluteString
-        return saved.model.isEmpty ? host : "\(saved.model) at \(host)"
+        let place = ProviderAccount.owning(saved, in: providers)?.name ?? saved.baseURL.host ?? saved.baseURL.absoluteString
+        return saved.model.isEmpty ? place : "\(saved.model) at \(place)"
+    }
+
+    /// The feature uses an endpoint that isn't on this Mac.
+    var isOnlineInUse: Bool { isSelected && saved.map { !EndpointHost.isLoopback($0.baseURL) } ?? false }
+
+    /// What switching this feature online sends, for the confirmation.
+    var onlineWarning: String {
+        let place = provider?.name ?? saved.flatMap { ProviderAccount.owning($0, in: providers)?.name } ?? "the server"
+        let what = switch use {
+        case .autocomplete: "the text before the caret in every text box you type in (as you type), and the paragraph Write for me works on and your dictation for cleanup when there's no writing model of its own"
+        case .writing: "the paragraph or selection Write for me works on, each time you use it, and your dictation for cleanup"
+        case .speechToText: "nothing yet (speech to text runs on this Mac)"
+        }
+        return "Hunch will send \(what) to \(place). Passwords, keys and other secrets it spots are masked "
+            + "first; screen text, clipboard and the text after the caret stay on this Mac."
+    }
+
+    func confirmOnline() {
+        let action = onlineAction
+        onlineAction = nil
+        confirmingOnline = false
+        action?()
+    }
+
+    func cancelOnline() {
+        onlineAction = nil
+        confirmingOnline = false
     }
 
     /// Picking the Endpoint row: selects it when saved, otherwise opens the sheet to set it up first.
     func choose() {
-        if isSaved {
-            settings.set(engineKey, to: .endpoint)
+        if let saved {
+            let action = { [self] in settings.set(engineKey, to: .endpoint) }
+            if !EndpointHost.isLoopback(saved.baseURL), !isOnlineInUse {
+                onlineAction = action
+                confirmingOnline = true
+            } else {
+                action()
+            }
         } else {
             selectOnSave = true
             configure()
@@ -100,7 +130,7 @@ final class EndpointFormModel {
     func configure() {
         saveMessage = nil
         testResult = nil
-        keyMessage = nil
+        loadDraft()
         editing = true
     }
 
@@ -111,8 +141,10 @@ final class EndpointFormModel {
         editing = false
     }
 
-    /// Validation of the draft URL, or nil when it is acceptable.
+    /// Why the draft can't be saved, or nil.
     var validationProblem: String? {
+        if provider == nil { return providers.isEmpty ? "Add a provider first." : "Choose a provider." }
+        if modelName.trimmingCharacters(in: .whitespaces).isEmpty { return "Choose a model." }
         do {
             _ = try draftConfig()
             return nil
@@ -122,70 +154,46 @@ final class EndpointFormModel {
     }
 
     func draftConfig() throws -> EndpointConfig {
-        let trimmed = baseURL.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let url = URL(string: trimmed), !trimmed.isEmpty else { throw EndpointError.invalidURL }
-        try EndpointURLPolicy.validate(url)
-        return EndpointConfig(baseURL: url, model: modelName.trimmingCharacters(in: .whitespacesAndNewlines),
-                              api: api, allowNonLoopback: false,
-                              keychainAccount: hasStoredKey ? keyAccount : nil,
-                              timeoutSeconds: saved?.timeoutSeconds ?? 10)
+        guard let provider else { throw EndpointError.invalidURL }
+        let config = provider.config(model: modelName.trimmingCharacters(in: .whitespacesAndNewlines), api: api,
+                                     timeoutSeconds: max(saved?.timeoutSeconds ?? 0, provider.isOnline ? 20 : 10))
+        try EndpointURLPolicy.validate(config.baseURL, allowNonLoopback: config.allowNonLoopback)
+        return config
     }
 
     func save() {
+        let config: EndpointConfig
         do {
-            let config = try draftConfig()
+            config = try draftConfig()
+        } catch {
+            saveMessage = error.localizedDescription
+            return
+        }
+        let commit = { [self] in
             settings.set(configKey, to: config)
             if selectOnSave {
                 settings.set(engineKey, to: .endpoint)
                 selectOnSave = false
             }
             saveMessage = "Saved."
-        } catch {
-            saveMessage = error.localizedDescription
         }
+        // Only asks when the save turns this feature online (selected now, or selected by this save).
+        if isSelected || selectOnSave {
+            let wasOnline = saved.map { !EndpointHost.isLoopback($0.baseURL) } ?? false
+            let goesOnline = config.allowNonLoopback && (!wasOnline || saved?.baseURL.host != config.baseURL.host)
+            if goesOnline {
+                onlineAction = commit
+                confirmingOnline = true
+                return
+            }
+        }
+        commit()
     }
 
     func removeEndpoint() {
-        // Delete this category's own key too, unless another category's endpoint still uses it
-        // (a migrated Writing endpoint can share Autocomplete's).
-        let others: [WritableKeyPath<HunchSettings, EndpointConfig?>] = [\.endpoint, \.writeEndpoint, \.speechEndpoint]
-        let shared = others.contains { $0 != configKey && settings.settings[keyPath: $0]?.keychainAccount == ownAccount }
-        if keyAccount == ownAccount, !shared { _ = keys.deleteAPIKey(forAccount: ownAccount) }
         settings.set(configKey, to: nil)
-        hasStoredKey = keys.hasKey(forAccount: ownAccount)
         if isSelected { settings.set(engineKey, to: .local) }
         saveMessage = "Endpoint removed."
-    }
-
-    func storeKey() {
-        let key = keyDraft.trimmingCharacters(in: .whitespacesAndNewlines)
-        keyDraft = ""
-        guard !key.isEmpty else { return }
-        if keys.setAPIKey(key, forAccount: ownAccount) {
-            hasStoredKey = true
-            keyMessage = "Key saved in the Keychain."
-            relinkKey(to: ownAccount)
-        } else {
-            keyMessage = "The Keychain refused to store the key."
-        }
-    }
-
-    func deleteKey() {
-        // A key shared with another category is only unlinked here, never deleted.
-        if keyAccount != ownAccount || keys.deleteAPIKey(forAccount: ownAccount) {
-            hasStoredKey = false
-            keyMessage = "Key deleted."
-            relinkKey(to: nil)
-        } else {
-            keyMessage = "The key could not be deleted."
-        }
-    }
-
-    /// Keeps the saved configuration's key reference in step with the Keychain.
-    private func relinkKey(to account: String?) {
-        guard var config = saved else { return }
-        config.keychainAccount = account
-        settings.set(configKey, to: config)
     }
 
     /// Runs one tiny completion against the draft configuration.
@@ -223,7 +231,7 @@ final class EndpointFormModel {
             if case .show = result.outcome { return "OK: the endpoint answered with a suggestion." }
             return "OK: the endpoint answered (the reply was filtered out, which is fine for a test)."
         } catch let error as EndpointError {
-            return error.errorDescription ?? "The endpoint test failed."
+            return DirectPromptController.describe(error)
         } catch is CancellationError {
             return "Test cancelled."
         } catch {
@@ -232,7 +240,7 @@ final class EndpointFormModel {
     }
 }
 
-/// The "Configure…" sheet for one category's endpoint.
+/// The "Configure…" sheet for one category's endpoint: provider and model.
 struct EndpointSheet: View {
     @Bindable var model: EndpointFormModel
 
@@ -240,19 +248,13 @@ struct EndpointSheet: View {
         VStack(spacing: 0) {
             Form {
                 Section {
-                    LabeledContent {
-                        TextField("", text: $model.baseURL, prompt: Text("http://127.0.0.1:8080/v1"))
-                            .labelsHidden()
-                    } label: {
-                        SettingLabel("Base URL", info: "Only servers running on this Mac (localhost) are supported.")
-                    }
-                    TextField("Model name", text: $model.modelName, prompt: Text("as the server lists it"))
-                    Picker("API", selection: $model.api) {
-                        Text("Text completions (/completions)").tag(EndpointAPI.completions)
-                        Text("Chat (/chat/completions)").tag(EndpointAPI.chatCompletions)
-                    }
-                    if let problem = model.validationProblem {
-                        Text(problem).font(.caption).foregroundStyle(.red)
+                    ProviderModelPicker(providers: model.providers, providerID: $model.providerID,
+                                        modelName: $model.modelName, includesLocal: false, loader: model.models)
+                    if model.provider?.kind == .custom {
+                        Picker("API", selection: $model.api) {
+                            Text("Text completions (/completions)").tag(EndpointAPI.completions)
+                            Text("Chat (/chat/completions)").tag(EndpointAPI.chatCompletions)
+                        }
                     }
                     HStack {
                         Button("Save") { model.save() }.disabled(model.validationProblem != nil)
@@ -262,23 +264,18 @@ struct EndpointSheet: View {
                         Spacer()
                         if model.isSaved { Button("Remove", role: .destructive) { model.removeEndpoint() } }
                     }
+                    if let problem = model.validationProblem {
+                        Text(problem).font(.caption).foregroundStyle(.secondary)
+                    }
                     if let message = model.saveMessage { Text(message).font(.caption).foregroundStyle(.secondary) }
                     if let result = model.testResult { Text(result).font(.caption).textSelection(.enabled) }
                 } header: {
                     Text(model.title)
-                }
-                Section("API key (optional)") {
-                    HStack {
-                        LabeledContent {
-                            SecureField("", text: $model.keyDraft).labelsHidden()
-                        } label: {
-                            Text(model.hasStoredKey ? "Replace key" : "Key")
-                            Text(model.hasStoredKey ? "A key is stored in your Keychain." : "No key stored.")
-                        }
-                        Button("Store") { model.storeKey() }.disabled(model.keyDraft.isEmpty)
-                        if model.hasStoredKey { Button("Delete Key", role: .destructive) { model.deleteKey() } }
+                } footer: {
+                    if model.provider?.isOnline == true {
+                        FooterText("This provider isn't on this Mac: what this feature reads goes to it. Secrets "
+                                   + "are masked, and screen text, clipboard and the text after the caret aren't sent.")
                     }
-                    if let message = model.keyMessage { Text(message).font(.caption).foregroundStyle(.secondary) }
                 }
             }
             .formStyle(.grouped)
@@ -288,6 +285,12 @@ struct EndpointSheet: View {
             }
             .padding()
         }
-        .frame(width: 560, height: 420)
+        .frame(width: 520, height: 360)
+        .confirmationDialog("Use an online model?", isPresented: $model.confirmingOnline) {
+            Button("Use Online Model") { model.confirmOnline() }
+            Button("Cancel", role: .cancel) { model.cancelOnline() }
+        } message: {
+            Text(model.onlineWarning)
+        }
     }
 }

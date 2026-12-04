@@ -136,23 +136,53 @@ public enum LearnedFooters {
         return "day:\(c.year ?? 0)-\(c.month ?? 0)-\(c.day ?? 0)"
     }
 
-    /// Counting state for one app: candidate units with the chats they were seen in (kept in memory
-    /// only: a candidate can be message text), and the learned units (saved).
+    /// A hash that stays the same across launches (FNV-1a, 64 bits); Swift's `hashValue` is seeded
+    /// per launch, so it can't be saved.
+    public static func stableHash(_ s: String) -> UInt64 {
+        var h: UInt64 = 0xcbf2_9ce4_8422_2325
+        for b in s.utf8 { h = (h ^ UInt64(b)) &* 0x100_0000_01b3 }
+        return h
+    }
+
+    /// A candidate unit's saved name: a hash of its anchor and letters, never its text.
+    public static func countKey(_ unit: Unit) -> String {
+        String(stableHash(unit.anchor.rawValue + ":" + unit.key), radix: 16)
+    }
+
+    /// Counting state for one app: candidate units with the chats they were seen in (their text kept in
+    /// memory only: a candidate can be message text), and the learned units (saved). The counts can be
+    /// saved as hashes (`counts`, `init(learned:counts:)`), so a relaunch doesn't start them over.
     public struct Learner: Sendable, Equatable {
         public private(set) var learned: [Unit] = []
         /// Candidate unit → hashed chat keys it was seen in, oldest first.
-        private(set) var pending: [Unit: [Int]] = [:]
+        private(set) var pending: [Unit: [UInt64]] = [:]
+        /// Counts saved by an earlier launch, by `countKey`, not seen again yet in this one.
+        private var restored: [String: [UInt64]] = [:]
+        /// Times a candidate was seen in a chat it hadn't been seen in before (the counts to save changed).
+        public private(set) var chatsAdded = 0
         /// Candidates in the order last seen, for the cap.
         private var order: [Unit] = []
         /// Most candidate units kept per app.
         public static let maxPending = 600
 
-        public init(learned: [Unit] = []) { self.learned = learned }
+        public init(learned: [Unit] = [], counts: [String: [UInt64]] = [:]) {
+            self.learned = learned
+            restored = counts.count <= Self.maxPending ? counts
+                : Dictionary(uniqueKeysWithValues: counts.sorted { $0.key < $1.key }.prefix(Self.maxPending).map { ($0.key, $0.value) })
+        }
+
+        /// The counts to save: each candidate's `countKey` and hashed chats (no text), newest candidates
+        /// first in the cap.
+        public var counts: [String: [UInt64]] {
+            var out = restored
+            for unit in order.suffix(Self.maxPending) { if let chats = pending[unit] { out[LearnedFooters.countKey(unit)] = chats } }
+            return out
+        }
 
         /// The last read of each recent chat: its writing lines and what was beyond each (match keys),
         /// for the stays-put rule. In memory only, bounded like `pending`.
-        private var lastRead: [Int: [Sighting]] = [:]
-        private var chatOrder: [Int] = []
+        private var lastRead: [UInt64: [Sighting]] = [:]
+        private var chatOrder: [UInt64] = []
         /// Most chats whose last read is kept per app.
         public static let maxChats = 100
 
@@ -170,7 +200,7 @@ public enum LearnedFooters {
         /// is pushed out of the zone by the next message and never passes.
         @discardableResult
         public mutating func observe(zone: [FooterZoneLine], chat: String) -> [Unit] {
-            let chatHash = chat.hashValue
+            let chatHash = LearnedFooters.stableHash(chat)
             let previous = lastRead[chatHash] ?? []
             var counted: [String] = []
             var sightings: [Sighting] = []
@@ -196,7 +226,7 @@ public enum LearnedFooters {
             }
         }
 
-        private mutating func remember(_ sightings: [Sighting], chat: Int) {
+        private mutating func remember(_ sightings: [Sighting], chat: UInt64) {
             lastRead[chat] = sightings
             chatOrder.removeAll { $0 == chat }
             chatOrder.append(chat)
@@ -207,17 +237,17 @@ public enum LearnedFooters {
         /// unit logic.
         @discardableResult
         mutating func observe(zoneLines: [String], chat: String) -> [Unit] {
-            count(lines: zoneLines, chatHash: chat.hashValue)
+            count(lines: zoneLines, chatHash: LearnedFooters.stableHash(chat))
         }
 
-        private mutating func count(lines zoneLines: [String], chatHash: Int) -> [Unit] {
+        private mutating func count(lines zoneLines: [String], chatHash: UInt64) -> [Unit] {
             var newly: [Unit] = []
             for line in zoneLines where !LearnedFooters.matchesAny(line, learned) {
                 // Longest first, so a longer unit is learned before the shorter ones it covers.
                 let units = LearnedFooters.units(of: line).sorted { $0.text.count > $1.text.count }
                 for unit in units {
-                    var chats = pending[unit] ?? []
-                    if !chats.contains(chatHash) { chats.append(chatHash) }
+                    var chats = pending[unit] ?? restored.removeValue(forKey: LearnedFooters.countKey(unit)) ?? []
+                    if !chats.contains(chatHash) { chats.append(chatHash); chatsAdded += 1 }
                     chats = Array(chats.suffix(LearnedFooters.chatsToLearn))
                     pending[unit] = chats
                     touch(unit)
@@ -240,6 +270,8 @@ public enum LearnedFooters {
         private mutating func touch(_ unit: Unit) {
             if let i = order.firstIndex(of: unit) { order.remove(at: i) }
             order.append(unit)
+            // Saved counts not seen again this launch give way first.
+            while order.count + restored.count > Self.maxPending, let key = restored.keys.min() { restored[key] = nil }
             while order.count > Self.maxPending { pending[order.removeFirst()] = nil }
         }
 

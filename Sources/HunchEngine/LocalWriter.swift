@@ -332,3 +332,72 @@ final class WriterCapture: Sendable {
     var stop: (LocalWriter.StopCause, Int)? { state.withLock { $0.stop } }
     func set(stop: LocalWriter.StopCause, tokens: Int) { state.withLock { $0.stop = (stop, tokens) } }
 }
+
+// MARK: - Direct prompts
+
+extension LocalWriter: DirectPromptGenerating {
+    public func cancelChats() { cancelWrites() }
+
+    /// The turns in the model's own chat markers, nothing added. Oldest turns drop first when the
+    /// conversation outgrows the prompt budget (the newest prompt always stays).
+    static func chatSegments(_ turns: [ChatTurn], markers: ChatMarkers, budget: Int,
+                             counter: any TokenCounting) -> [PromptSegment] {
+        var kept: [ChatTurn] = []
+        var used = 0
+        for turn in turns.reversed() {
+            let cost = counter.tokenCount(turn.text) + 8
+            if !kept.isEmpty, used + cost > budget { break }
+            kept.insert(turn, at: 0)
+            used += cost
+        }
+        // A conversation must open with the user's turn.
+        while kept.first?.role == .assistant { kept.removeFirst() }
+        var segments: [PromptSegment] = []
+        for turn in kept {
+            let open = turn.role == .user ? markers.userOpen : markers.assistantOpen
+            segments.append(PromptSegment(text: open, kind: .control, stability: .perKeystroke))
+            segments.append(PromptSegment(text: turn.text, kind: .content, stability: .perKeystroke))
+            segments.append(PromptSegment(text: markers.turnClose, kind: .control, stability: .perKeystroke))
+        }
+        segments.append(PromptSegment(text: markers.assistantOpen, kind: .control, stability: .perKeystroke))
+        if let off = markers.reasoningOff {
+            segments.append(PromptSegment(text: off, kind: .control, stability: .perKeystroke))
+        }
+        return segments
+    }
+
+    public func chat(_ turns: [ChatTurn], partial: @escaping @Sendable (String) -> Void) async throws -> String {
+        let task = Task { try await self.runChat(turns, partial: partial) }
+        let previous = active.withLock { slot -> Task<String, any Error>? in
+            let old = slot
+            slot = task
+            return old
+        }
+        previous?.cancel()
+        return try await withTaskCancellationHandler { try await task.value } onCancel: { task.cancel() }
+    }
+
+    private func runChat(_ turns: [ChatTurn], partial: @escaping @Sendable (String) -> Void) async throws -> String {
+        let id = nextID()
+        var state = await host.state()
+        if lastProfile.withLock({ $0 }) == nil, !Self.isReady(state) {
+            try await host.withSession(id) { _ in }
+            state = await host.state()
+        }
+        if case .ready(_, let loaded) = state { lastProfile.withLock { $0 = loaded } }
+        guard let profile = lastProfile.withLock({ $0 }) else { throw WriteError.failed("the model is not loaded") }
+        guard profile.isInstruct, let markers = profile.markers else {
+            throw WriteError.failed("the local model isn't a chat (instruct) model")
+        }
+        let segments = Self.chatSegments(turns, markers: markers, budget: promptTokenBudget,
+                                         counter: ApproximateTokenCounter())
+        let maxTokens = self.maxTokens
+        let raw = try await host.withSession(id) { session -> String in
+            let tokens = try session.tokenize(segments, addBOS: profile.addsBOS)
+            _ = try session.syncPrompt(tokens, plan: ReusePlan(action: .coldPrefill, tokensToDecode: tokens.count))
+            return try Self.decode(session, maxTokens: maxTokens, stops: [], penalty: 0, progress: { partial($0) })
+        }
+        try Task.checkCancellation()
+        return raw
+    }
+}

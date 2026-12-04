@@ -154,6 +154,7 @@ public struct AutoCategories: Sendable, Equatable {
                 "jan.ai.app",                                       // Jan
                 "com.todesktop.230313mzl4w4u92",                    // Cursor
                 "com.exafunction.windsurf",                         // Windsurf
+                "local.hunch.app",                                  // Hunch's own prompt boxes (OwnTextInputs)
             ],
             sites: ["claude.ai", "chatgpt.com", "chat.openai.com", "gemini.google.com", "aistudio.google.com",
                     "notebooklm.google.com", "perplexity.ai", "copilot.microsoft.com", "grok.com",

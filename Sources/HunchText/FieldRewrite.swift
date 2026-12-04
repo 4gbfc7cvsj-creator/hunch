@@ -135,6 +135,9 @@ public struct RejectedRewrite: Sendable, Equatable {
         case protected, locked, heldTail, reworded, shorthand, capitals, punctuation, tooManyWords, rephrased
         /// Inside quotes: a word quoted as typed ("recieve" written about) stays.
         case quoted
+        /// The change only added a bracket or quote mark the writer didn't type (a closing `)` or `"`
+        /// for one left open): never added (the user, 2026-12-03, crunch job 123).
+        case addedMark
     }
     public var original: String
     public var replacement: String
@@ -302,6 +305,22 @@ public enum FieldRewrite {
             } else {
                 limited += group
             }
+        }
+        // Brackets and quotes stay as typed: a change keeps its fix without the marks it added, or
+        // goes when the marks were all it did.
+        limited = limited.compactMap { e in
+            let kept = BracketMarks.withoutAdded(original: e.original, replacement: e.replacement)
+            guard kept != e.replacement else { return e }
+            // Without the closer, a "version)." is an added full stop: the writer's call, like at a sentence end.
+            let endsSentence = kept.hasPrefix(e.original) && kept.count > e.original.count
+                && kept.dropFirst(e.original.count).allSatisfy { ".!?".contains($0) }
+            guard kept != e.original, !endsSentence, !(e.original.isEmpty && kept.allSatisfy(\.isWhitespace)) else {
+                rejected.append(RejectedRewrite(original: e.original, replacement: e.replacement, reason: .addedMark))
+                return nil
+            }
+            var fixed = e
+            fixed.replacement = kept
+            return fixed
         }
         if Double(rejectedWords) > options.maxRejectedShare * Double(max(a.count, 1)) {
             return Result(edits: [], rejected: rejected + limited.map {

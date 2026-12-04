@@ -4,6 +4,7 @@ import HunchSettingsStore
 import HunchFocus
 import HunchPolicy
 import HunchPrompt
+import HunchScreen
 import Observation
 import SwiftUI
 
@@ -597,6 +598,9 @@ struct AppsPane: View {
         VStack(spacing: 0) {
             if let key = model.selection {
                 PatchEditor(model: model, key: key).id(key)
+                    // The sheet opens at its top, with no text box focused (AppKit would focus the
+                    // first one, the Write for me prompt, and scroll down to it).
+                    .background(SheetOpensAtTop().id(key))
             }
             Divider()
             HStack {
@@ -1027,60 +1031,145 @@ private struct PatchEditor: View {
     @State private var confirmDelete = false
     @State private var advancedInsertionOpen = false
     @State private var advancedAppearanceOpen = false
+    @State private var open: Set<Part> = PatchEditor.snapshotOpensContext ? [.context] : []
+    /// Offscreen renders only (`ToneSnapshot`): the editor starts with Context open.
+    @MainActor static var snapshotOpensContext = false
+
+    /// The editor's sections, each closed until clicked.
+    fileprivate enum Part: Hashable {
+        case suggestions, writeForMe, autocorrect, context, appearance
+
+        /// The section a search anchor's row sits in.
+        init?(anchor: String) {
+            let name = anchor.hasPrefix("apps.") ? String(anchor.dropFirst(5)) : anchor
+            switch name {
+            case "suggestions", "searchFields", "suggestedReplies", "length", "dynamicLength", "start", "acceptWord",
+                 "acceptAll", "midSentence", "emoticon", "emoji", "smartQuotes", "shell", "insertion",
+                 "nonBreakingSpaces", "spaceAsKey", "backspaceAfterPaste": self = .suggestions
+            case "autocorrect", "autocorrectStrength", "fixAutomatically", "capitalization", "punctuation",
+                 "confused", "shorthand", "textReplacements": self = .autocorrect
+            case "writeShape": self = .writeForMe
+            case "screenContext", "learning", "personalInfo", "instructions", "tone": self = .context
+            case "display", "look", "textSize", "verticalOffset": self = .appearance
+            default: return nil
+            }
+        }
+    }
+
+    private func openBinding(_ part: Part) -> Binding<Bool> {
+        Binding(get: { open.contains(part) },
+                set: { if $0 { open.insert(part) } else { open.remove(part) } })
+    }
 
     var body: some View {
         Form {
             header
             let base = model.inherited(key)
+            // Every section starts closed (the editor is rebuilt for each place); a search result opens its own.
             Section {
-                // A category can only turn suggestions off (`AppPolicyPatch.behavior`).
-                // Off in General is the hard gate: every place then reads "Default (Off)".
-                tri("Suggestions", \.enabled, suggestionsOffGenerally ? false : base?.suggestions, allowOn: !isCategory)
-                .searchAnchor("apps.suggestions")
-                if !suggestionsOffGenerally {
-                    tri("Search fields suggestions", \.excludeSearchFields, base?.excludeSearchFields, inverted: true)
-                    .searchAnchor("apps.searchFields")
+                DisclosureGroup(isExpanded: openBinding(.suggestions)) {
+                    // A category can only turn suggestions off (`AppPolicyPatch.behavior`).
+                    // Off in General is the hard gate: every place then reads "Default (Off)".
+                    tri("Suggestions", \.enabled, suggestionsOffGenerally ? false : base?.suggestions, allowOn: !isCategory)
+                    .searchAnchor("apps.suggestions")
+                    if !suggestionsOffGenerally {
+                        tri("Search fields suggestions", \.excludeSearchFields, base?.excludeSearchFields, inverted: true)
+                        .searchAnchor("apps.searchFields")
+                            .disabled(suggestionsOff)
+                        tri("Quick replies", \.suggestedRepliesAllowed, base?.suggestedReplies)
+                        .searchAnchor("apps.suggestedReplies")
+                            .disabled(suggestionsOff)
+                    }
+                    // How suggestions behave here; greyed out while suggestions are off here.
+                    if !suggestionsOffGenerally {
+                        Group {
+                            lengthRows(base)
+                            acceptKeyRow("Accept word with", word: true, inherited: base?.acceptWordKey)
+                            .searchAnchor("apps.acceptWord")
+                            acceptKeyRow("Accept all with", word: false, inherited: base?.acceptFullKey)
+                            .searchAnchor("apps.acceptAll")
+                            tri("Mid-sentence suggestion", \.midLineEnabled, base?.midLine)
+                            .searchAnchor("apps.midSentence")
+                            tri("Emoticon to emoji", \.emoticonEmojiEnabled, base?.emoticonEmoji)
+                            .searchAnchor("apps.emoticon")
+                            tri("Emoji", \.emojiSearchEnabled, base?.emojiSearch)
+                            .searchAnchor("apps.emoji")
+                            tri("Smart quotes", \.smartQuotesEnabled, base?.smartQuotes)
+                            .searchAnchor("apps.smartQuotes")
+                            if isTerminal {
+                                shellCommandRow(inherited: base?.shellCommandMode)
+                                .searchAnchor("apps.shell")
+                            }
+                            if !isCategory {
+                                choice("Insertion method", \.insertion, [
+                                    (.unicodeEvents, "Type it"), (.paste, "Paste"), (.pasteMatchStyle, "Paste, match style")],
+                                       inherited: base?.insertion)
+                                .searchAnchor("apps.insertion")
+                                DisclosureGroup(isExpanded: $advancedInsertionOpen) {
+                                    tri("Use non-breaking spaces", \.nonBreakingSpaces, workaroundDefault(\.nonBreakingSpaces))
+                                    .searchAnchor("apps.nonBreakingSpaces")
+                                    tri("Space as keypress", \.spaceAsKeyEvent, workaroundDefault(\.spaceAsKeyEvent))
+                                    .searchAnchor("apps.spaceAsKey")
+                                    tri("Backspace after paste", \.backspaceAfterPaste, workaroundDefault(\.backspaceAfterPaste))
+                                    .searchAnchor("apps.backspaceAfterPaste")
+                                } label: {
+                                    DisclosureBarLabel("Advanced insertion", font: .body, isOpen: $advancedInsertionOpen)
+                                }
+                            }
+                        }
                         .disabled(suggestionsOff)
-                    tri("Quick replies", \.suggestedRepliesAllowed, base?.suggestedReplies)
-                    .searchAnchor("apps.suggestedReplies")
-                        .disabled(suggestionsOff)
+                    }
+                } label: {
+                    DisclosureBarLabel("Suggestions", isOpen: openBinding(.suggestions))
                 }
-            } header: { Text("Suggestions") } footer: {
+            } footer: {
                 if suggestionsOffGenerally {
-                    FooterText("Suggestions are off in \(SettingsLinks.md("General", "general.suggestions")), so only autocorrect and dictation settings are shown.")
+                    FooterText("Suggestions are off in \(SettingsLinks.md("Suggestions", "suggestions.enabled")), so only autocorrect and dictation settings are shown.")
                 } else if model.startsOff(key) {
                     FooterText("Hunch added this app when you typed in it and doesn\u{2019}t know it, so everything is off here. Drag it into a category, or switch features on below.")
                 } else if suggestionsOff {
                     FooterText("Suggestions are off here, so the settings below don\u{2019}t apply.")
+                } else if DocsBrailleHint.enabled, key == .domain(pattern: "docs.google.com") {
+                    FooterText(DocsBrailleHint.settingsFooter)
                 }
             }
-            // Autocorrect works with suggestions off, so it sits outside the greyed-out group.
+            if !suggestionsOffGenerally {
+                WriteShapeRows(model: model, key: key, inherited: shapeInherited,
+                               isDomain: isDomain && shapeFromCategory == nil,
+                               inheritedFrom: shapeFromCategory, isOpen: openBinding(.writeForMe),
+                               rowsDisabled: suggestionsOff)
+            }
+            // Autocorrect works with suggestions off, so it isn't greyed out with them.
             Section {
-                tri("Suggest Corrections", \.autocorrectEnabled, autocorrectOffGenerally ? false : base?.autocorrect)
-                .searchAnchor("apps.autocorrect")
-                if !autocorrectOffGenerally {
-                    strengthRow(base)
-                        .disabled(autocorrectOff)
-                    tri("Apply Corrections Automatically", \.fixAutomaticallyAllowed, base?.fixAutomatically)
-                    .searchAnchor("apps.fixAutomatically")
-                        .disabled(autocorrectOff)
-                    tri("Auto-capitalization", \.autoCapitalizationAllowed, base?.autoCapitalization)
-                    .searchAnchor("apps.capitalization")
-                        .disabled(autocorrectOff)
-                    tri("Fix punctuation", \.fixesPunctuation, base?.fixesPunctuation)
-                    .searchAnchor("apps.punctuation")
-                        .disabled(autocorrectOff)
-                    tri("Fix commonly confused words", \.fixConfusedWordsAllowed, base?.fixConfusedWords)
-                    .searchAnchor("apps.confused")
-                        .disabled(autocorrectOff)
-                    tri("Allow chat shorthand", \.leavesChatShorthand, base?.leavesChatShorthand)
-                    .searchAnchor("apps.shorthand")
-                        .disabled(autocorrectOff)
-                    tri("Apply Text Replacements", \.appliesTextReplacements, base?.appliesTextReplacements)
-                    .searchAnchor("apps.textReplacements")
-                        .disabled(autocorrectOff)
+                DisclosureGroup(isExpanded: openBinding(.autocorrect)) {
+                    tri("Suggest Corrections", \.autocorrectEnabled, autocorrectOffGenerally ? false : base?.autocorrect)
+                    .searchAnchor("apps.autocorrect")
+                    if !autocorrectOffGenerally {
+                        strengthRow(base)
+                            .disabled(autocorrectOff)
+                        tri("Apply Corrections Automatically", \.fixAutomaticallyAllowed, base?.fixAutomatically)
+                        .searchAnchor("apps.fixAutomatically")
+                            .disabled(autocorrectOff)
+                        tri("Auto-capitalization", \.autoCapitalizationAllowed, base?.autoCapitalization)
+                        .searchAnchor("apps.capitalization")
+                            .disabled(autocorrectOff)
+                        tri("Fix punctuation", \.fixesPunctuation, base?.fixesPunctuation)
+                        .searchAnchor("apps.punctuation")
+                            .disabled(autocorrectOff)
+                        tri("Fix commonly confused words", \.fixConfusedWordsAllowed, base?.fixConfusedWords)
+                        .searchAnchor("apps.confused")
+                            .disabled(autocorrectOff)
+                        tri("Allow chat shorthand", \.leavesChatShorthand, base?.leavesChatShorthand)
+                        .searchAnchor("apps.shorthand")
+                            .disabled(autocorrectOff)
+                        tri("Apply Text Replacements", \.appliesTextReplacements, base?.appliesTextReplacements)
+                        .searchAnchor("apps.textReplacements")
+                            .disabled(autocorrectOff)
+                    }
+                } label: {
+                    DisclosureBarLabel("Autocorrect", isOpen: openBinding(.autocorrect))
                 }
-            } header: { Text("Autocorrect") } footer: {
+            } footer: {
                 if !autocorrectOffGenerally, model.patch(key).autocorrectStrength != nil, !strongAllowed(base) {
                     FooterText("Tips: \(AutocorrectCopy.strongNeedsAutomatic)")
                 }
@@ -1088,62 +1177,38 @@ private struct PatchEditor: View {
             if suggestionsOffGenerally {
                 // Dictation still uses the personal information setting; nothing else here applies.
                 if model.generalSettings.dictation.enabled {
-                    Section("Context") {
-                        tri("Personal info", \.personalInfoAllowed, base?.personalInfo)
-                        .searchAnchor("apps.personalInfo")
-                    }
-                }
-            } else {
-              Group {
-                Section("Suggestion behavior") {
-                    lengthRows(base)
-                    acceptKeyRow("Accept word with", word: true, inherited: base?.acceptWordKey)
-                    .searchAnchor("apps.acceptWord")
-                    acceptKeyRow("Accept all with", word: false, inherited: base?.acceptFullKey)
-                    .searchAnchor("apps.acceptAll")
-                    tri("Mid-sentence suggestion", \.midLineEnabled, base?.midLine)
-                    .searchAnchor("apps.midSentence")
-                    tri("Emoticon to emoji", \.emoticonEmojiEnabled, base?.emoticonEmoji)
-                    .searchAnchor("apps.emoticon")
-                    tri("Emoji", \.emojiSearchEnabled, base?.emojiSearch)
-                    .searchAnchor("apps.emoji")
-                    tri("Smart quotes", \.smartQuotesEnabled, base?.smartQuotes)
-                    .searchAnchor("apps.smartQuotes")
-                    if isTerminal {
-                        shellCommandRow(inherited: base?.shellCommandMode)
-                        .searchAnchor("apps.shell")
-                    }
-                    if !isCategory {
-                        choice("Insertion method", \.insertion, [
-                            (.unicodeEvents, "Type it"), (.paste, "Paste"), (.pasteMatchStyle, "Paste, match style")],
-                               inherited: base?.insertion)
-                        .searchAnchor("apps.insertion")
-                        DisclosureGroup("Advanced insertion", isExpanded: $advancedInsertionOpen) {
-                            tri("Use non-breaking spaces", \.nonBreakingSpaces, workaroundDefault(\.nonBreakingSpaces))
-                            .searchAnchor("apps.nonBreakingSpaces")
-                            tri("Space as keypress", \.spaceAsKeyEvent, workaroundDefault(\.spaceAsKeyEvent))
-                            .searchAnchor("apps.spaceAsKey")
-                            tri("Backspace after paste", \.backspaceAfterPaste, workaroundDefault(\.backspaceAfterPaste))
-                            .searchAnchor("apps.backspaceAfterPaste")
+                    Section {
+                        DisclosureGroup(isExpanded: openBinding(.context)) {
+                            tri("Personal info", \.personalInfoAllowed, base?.personalInfo)
+                            .searchAnchor("apps.personalInfo")
+                        } label: {
+                            DisclosureBarLabel("Context", isOpen: openBinding(.context))
                         }
                     }
                 }
-                WriteShapeRows(model: model, key: key, inherited: shapeInherited,
-                               isDomain: isDomain && shapeFromCategory == nil,
-                               inheritedFrom: shapeFromCategory)
-                Section("Context") {
-                    tri("Allow screen context", \.screenContextAllowed, base?.screenContext)
-                    .searchAnchor("apps.screenContext")
-                    tri("Learning", \.learningAllowed, base?.learning)
-                    .searchAnchor("apps.learning")
-                    tri("Personal info", \.personalInfoAllowed, base?.personalInfo)
-                    .searchAnchor("apps.personalInfo")
-                    instructionsRows(base)
-                    .searchAnchor("apps.instructions")
+            } else {
+                Section {
+                    DisclosureGroup(isExpanded: openBinding(.context)) {
+                        Group {
+                            tri("Allow screen context", \.screenContextAllowed, base?.screenContext)
+                            .searchAnchor("apps.screenContext")
+                            tri("Learning", \.learningAllowed, base?.learning)
+                            .searchAnchor("apps.learning")
+                            tri("Personal info", \.personalInfoAllowed, base?.personalInfo)
+                            .searchAnchor("apps.personalInfo")
+                            instructionsRows(base)
+                            .searchAnchor("apps.instructions")
+                        }
+                        .disabled(suggestionsOff)
+                    } label: {
+                        DisclosureBarLabel("Context", isOpen: openBinding(.context))
+                    }
+                } footer: {
+                    if !suggestionsOff, canvasSiteWithoutScreenContext {
+                        FooterText(Self.canvasScreenContextWarning(globalOn: model.generalSettings.screenContextEnabled))
+                    }
                 }
                 appearanceSection(base)
-              }
-              .disabled(suggestionsOff)
             }
             Section {
                 resetButtons
@@ -1151,7 +1216,8 @@ private struct PatchEditor: View {
         }
         .formStyle(.grouped)
         .searchScrollTarget("apps") { anchor in
-            // A search result inside a closed group opens it first.
+            // A search result inside a closed section or group opens it first.
+            if let part = Part(anchor: anchor) { open.insert(part) }
             if SettingsSearch.advancedInsertionAnchors.contains(anchor) { advancedInsertionOpen = true }
             if SettingsSearch.advancedAppearanceAnchors.contains(anchor) { advancedAppearanceOpen = true }
         }
@@ -1178,6 +1244,7 @@ private struct PatchEditor: View {
                 LabeledContent("In this category") {
                     Text(memberList).foregroundStyle(.secondary).multilineTextAlignment(.trailing)
                 }
+                localOnlyRow
                 if !model.isPreset(categoryKeyName) {
                     HStack {
                         Spacer()
@@ -1204,9 +1271,31 @@ private struct PatchEditor: View {
                         Text("\u{201C}Default\u{201D} follows \(c)\u{2019}s settings where it sets one.")
                     }
                 }
+                localOnlyRow
             } header: { Text(model.title(key)) }
         }
     }
+
+    /// Local only (job 122): Default (what the category, or for a site its browser, says) or On.
+    /// No Off: a category or browser set to Local only keeps all its places on this Mac.
+    @ViewBuilder private var localOnlyRow: some View {
+        let fromCategory = isCategory ? nil : model.categoryPatch(for: key)
+        let shown: String? = isDomain && !LocalOnly.isOn(layer: fromCategory) ? nil
+            : (LocalOnly.isOn(layer: fromCategory) ? "On" : "Off")
+        Picker(selection: Binding<Bool>(
+            get: { LocalOnly.isOn(layer: model.patch(key)) },
+            set: { on in model.edit(key) { $0.engineOverride = LocalOnly.patchValue(on: on) } })) {
+            Text(defaultLabel(shown, from: fromCategory == nil ? nil : model.category(key))).tag(false)
+            Text("On").tag(true)
+        } label: {
+            SettingLabel("Local only", info: Self.localOnlyInfo)
+        }
+        .searchAnchor("apps.localOnly")
+    }
+    static let localOnlyInfo = "Text typed here never goes to an online model or another server. Suggestions, "
+        + "autocorrect, Write for me, dictation cleanup and quick replies use only Hunch\u{2019}s own model on this "
+        + "Mac, and Direct Prompts here offer only models on this Mac. Where no model is on this Mac, those "
+        + "features don\u{2019}t work here."
 
     private var memberList: String {
         let names = model.members(of: categoryKeyName).map(model.title)
@@ -1231,12 +1320,20 @@ private struct PatchEditor: View {
     // MARK: Context
 
     @ViewBuilder private func instructionsRows(_ base: InheritedPolicy?) -> some View {
-        let fromCategory = model.categoryPatch(for: key)?.customInstructions
-        let inherited = isCategory ? nil : (base?.customInstructions ?? fromCategory)
-        let source: String = if let c = model.category(key), !(fromCategory ?? "").isEmpty { c } else { "the built-in rule" }
-        InstructionsRows(model: model, key: key, inherited: inherited, source: source,
-                         inheritedReplace: base?.instructionsReplaceGlobal
-                            ?? model.categoryPatch(for: key)?.instructionsReplaceGlobal ?? false)
+        let category = model.categoryPatch(for: key)
+        let source: (String?) -> String = { text in
+            if let c = model.category(key), !(text ?? "").isEmpty { c } else { "the built-in rule" }
+        }
+        let tone = isCategory ? nil : (base?.tone ?? category?.tone)
+        InstructionsRows(model: model, key: key, field: \.tone, title: "Tone",
+                         info: "How it should sound here when no conversation is on screen. In a chat or an email thread, Hunch matches the conversation\u{2019}s own tone instead; the style keys change it for the moment.",
+                         placeholder: "e.g. Clear and professional", inherited: tone, source: source(category?.tone))
+        .searchAnchor("apps.tone")
+        let notes = isCategory ? nil : (base?.customInstructions ?? category?.customInstructions)
+        InstructionsRows(model: model, key: key, field: \.customInstructions, title: "Notes",
+                         info: "What you write here and for whom: names, projects, jargon. Added to About me and the tone; never replaces them.",
+                         placeholder: "e.g. Here I write to clients about our mobile app.", inherited: notes,
+                         source: source(category?.customInstructions))
     }
 
     // MARK: Appearance
@@ -1253,62 +1350,71 @@ private struct PatchEditor: View {
         let p = model.patch(key)
         let inherited = inheritedLook(base)
         Section {
-            choice("Suggestion display", \.overlay, [
-                (.automatic, "Automatic"), (.inline, "Inline"), (.card, "Below the line"),
-                (.mirror, "Mirror the field (covers the line)")],
-                   inherited: base?.overlay)
-            .searchAnchor("apps.display")
-            Picker(selection: Binding<Bool>(
-                get: { p.appearance != nil },
-                set: { own in
-                    model.edit(key) { $0.appearance = own ? (inherited.look ?? model.mainAppearance) : nil }
-                    replay += 1
-                })) {
-                Text("Default (\(inherited.name))").tag(false)
-                Text("Own look").tag(true)
-            } label: {
-                SettingLabel("Look", info: "The effect, color and strength of suggestions here. Default follows "
-                             + (isCategory ? "\(SettingsLinks.md("Appearance", "appearance"))." : "the category\u{2019}s look if it has one, else \(SettingsLinks.md("Appearance", "appearance"))."))
-            }
-            .searchAnchor("apps.look")
-            if let look = p.appearance {
-                OwnLookEditor(look: Binding(get: { model.patch(key).appearance ?? look },
-                                            set: { new in model.edit(key) { $0.appearance = new } }),
-                              replay: $replay)
-            }
-            if !isCategory {
-                DisclosureGroup("Advanced appearance", isExpanded: $advancedAppearanceOpen) {
-                    LabeledContent {
-                        HStack {
-                            Slider(value: Binding(
-                                get: { (p.fontSizeAdjustmentFactor ?? 1) * 100 },
-                                set: { v in model.edit(key) { $0.fontSizeAdjustmentFactor = v.rounded() / 100 } }),
-                                   in: 70...150, step: 5)
-                            Text("\(Int(((p.fontSizeAdjustmentFactor ?? 1) * 100).rounded())) %")
-                                .monospacedDigit()
-                        }
+            DisclosureGroup(isExpanded: openBinding(.appearance)) {
+              Group {
+                    choice("Suggestion display", \.overlay, [
+                        (.automatic, "Automatic"), (.inline, "Inline"), (.card, "Below the line"),
+                        (.mirror, "Mirror the field (covers the line)")],
+                           inherited: base?.overlay)
+                    .searchAnchor("apps.display")
+                    Picker(selection: Binding<Bool>(
+                        get: { p.appearance != nil },
+                        set: { own in
+                            model.edit(key) { $0.appearance = own ? (inherited.look ?? model.mainAppearance) : nil }
+                            replay += 1
+                        })) {
+                        Text("Default (\(inherited.name))").tag(false)
+                        Text("Own look").tag(true)
                     } label: {
-                        Text("Text size")
-                        if p.fontSizeAdjustmentFactor == nil { Text("Default") }
+                        SettingLabel("Look", info: "The effect, color and strength of suggestions here. Default follows "
+                                     + (isCategory ? "\(SettingsLinks.md("Appearance", "appearance"))." : "the category\u{2019}s look if it has one, else \(SettingsLinks.md("Appearance", "appearance"))."))
                     }
-                    .searchAnchor("apps.textSize")
-                    Stepper(value: Binding(
-                        get: { p.verticalAlignmentOffset ?? 0 },
-                        set: { v in model.edit(key) { $0.verticalAlignmentOffset = v } }),
-                            in: -6...6, step: 0.5) {
-                        LabeledContent("Vertical offset", value: Self.offsetLabel(p.verticalAlignmentOffset ?? 0))
+                    .searchAnchor("apps.look")
+                    if let look = p.appearance {
+                        OwnLookEditor(look: Binding(get: { model.patch(key).appearance ?? look },
+                                                    set: { new in model.edit(key) { $0.appearance = new } }),
+                                      replay: $replay)
                     }
-                    .searchAnchor("apps.verticalOffset")
-                    Button("Reset text size and offset") {
-                        model.edit(key) {
-                            $0.fontSizeAdjustmentFactor = nil
-                            $0.verticalAlignmentOffset = nil
+                    if !isCategory {
+                        DisclosureGroup(isExpanded: $advancedAppearanceOpen) {
+                            LabeledContent {
+                                HStack {
+                                    Slider(value: Binding(
+                                        get: { (p.fontSizeAdjustmentFactor ?? 1) * 100 },
+                                        set: { v in model.edit(key) { $0.fontSizeAdjustmentFactor = v.rounded() / 100 } }),
+                                           in: 70...150, step: 5)
+                                    Text("\(Int(((p.fontSizeAdjustmentFactor ?? 1) * 100).rounded())) %")
+                                        .monospacedDigit()
+                                }
+                            } label: {
+                                Text("Text size")
+                                if p.fontSizeAdjustmentFactor == nil { Text("Default") }
+                            }
+                            .searchAnchor("apps.textSize")
+                            Stepper(value: Binding(
+                                get: { p.verticalAlignmentOffset ?? 0 },
+                                set: { v in model.edit(key) { $0.verticalAlignmentOffset = v } }),
+                                    in: -6...6, step: 0.5) {
+                                LabeledContent("Vertical offset", value: Self.offsetLabel(p.verticalAlignmentOffset ?? 0))
+                            }
+                            .searchAnchor("apps.verticalOffset")
+                            Button("Reset text size and offset") {
+                                model.edit(key) {
+                                    $0.fontSizeAdjustmentFactor = nil
+                                    $0.verticalAlignmentOffset = nil
+                                }
+                            }
+                            .disabled(p.fontSizeAdjustmentFactor == nil && p.verticalAlignmentOffset == nil)
+                        } label: {
+                            DisclosureBarLabel("Advanced appearance", font: .body, isOpen: $advancedAppearanceOpen)
                         }
                     }
-                    .disabled(p.fontSizeAdjustmentFactor == nil && p.verticalAlignmentOffset == nil)
-                }
+              }
+              .disabled(suggestionsOff)
+            } label: {
+                DisclosureBarLabel("Appearance", isOpen: openBinding(.appearance))
             }
-        } header: { Text("Appearance") }
+        }
     }
 
     // MARK: Helpers
@@ -1347,6 +1453,21 @@ private struct PatchEditor: View {
 
     private var suggestionsOff: Bool {
         (model.patch(key).enabled ?? model.inherited(key)?.suggestions ?? model.categoryPatch(for: key)?.enabled) == false
+    }
+    /// Google Docs, Slides or Drawings with screen context off (here or in Screen settings): Hunch
+    /// finds the caret there from the screen, so they get no suggestions (job 121).
+    private var canvasSiteWithoutScreenContext: Bool {
+        guard case .domain(let site) = key else { return false }
+        let screenOn = model.generalSettings.screenContextEnabled
+            && (model.patch(key).screenContextAllowed
+                ?? model.siteCategoryInherited(key)?.screenContext ?? true)
+        return DocsCanvas.showsScreenContextWarning(site: site, screenContext: screenOn)
+    }
+    static func canvasScreenContextWarning(globalOn: Bool) -> String {
+        "Screen context is off, so Hunch shows no suggestions in documents here: Hunch finds where you're "
+            + "typing from the screen on this site. Turn on "
+            + (globalOn ? "Allow screen context above" : "screen context in Settings → Screen")
+            + " for suggestions to work."
     }
     private var isTerminal: Bool { if case .app(let id) = key { Seeds.terminals.contains(id) } else { false } }
     private var shellCommandsNote: String {
@@ -1649,6 +1770,10 @@ private struct WriteShapeRows: View {
     let isDomain: Bool
     /// The category whose shape Default follows, if it sets one.
     var inheritedFrom: String? = nil
+    /// Its section is open (Apps & Sites sections start closed).
+    @Binding var isOpen: Bool
+    /// Greys out the rows but not the header, so the section still opens and closes.
+    var rowsDisabled = false
     @State private var confirmDelete: CustomWriteShape?
 
     private enum Choice: Hashable { case inherit, preset(WriteShape), custom(UUID), new }
@@ -1695,6 +1820,8 @@ private struct WriteShapeRows: View {
                 }
             })
         Section {
+          DisclosureGroup(isExpanded: $isOpen) {
+           Group {
             Picker(selection: binding) {
                 Text(inheritedFrom.map { "Default (\($0): \(defaultName))" } ?? "Default (\(defaultName))").tag(Choice.inherit)
                 Divider()
@@ -1719,8 +1846,13 @@ private struct WriteShapeRows: View {
                     Text(users.isEmpty ? "No app or site uses it."
                          : "\(users.joined(separator: ", ")) will go back to Default.")
                 }
+           }
+           .disabled(rowsDisabled)
+          } label: {
+              DisclosureBarLabel("Write for me", isOpen: $isOpen)
+          }
         } footer: {
-            FooterText("Tips: " + footerTip)
+            if isOpen { FooterText("Tips: " + footerTip) }
         }
     }
 
@@ -1863,53 +1995,66 @@ private struct OwnLookEditor: View {
     }
 }
 
-/// The Instructions box. With nothing of its own, an app or site shows (and follows) its
-/// category's instructions; typing makes them its own copy, and clearing the box or "Use …"
-/// goes back to following the category.
+/// A Tone or Notes box. With nothing of its own, an app or site shows (and follows) its category's text;
+/// typing makes it its own copy, and clearing the box or "Use …" goes back to following the category.
 private struct InstructionsRows: View {
     let model: AppsModel
     let key: PolicyKey
+    let field: WritableKeyPath<AppPolicyPatch, String?>
+    let title: String
+    let info: String
+    let placeholder: String
     /// What applies here with nothing of its own (the category's or built-in text).
     let inherited: String?
     /// Where `inherited` comes from: a category name or "the built-in rule".
     let source: String
-    let inheritedReplace: Bool
     /// What the box shows. Kept apart from the saved value so that clearing the box doesn't
     /// refill it with the inherited text while typing.
     @State private var draft: String
 
-    init(model: AppsModel, key: PolicyKey, inherited: String?, source: String, inheritedReplace: Bool) {
+    init(model: AppsModel, key: PolicyKey, field: WritableKeyPath<AppPolicyPatch, String?>, title: String,
+         info: String, placeholder: String, inherited: String?, source: String) {
         self.model = model
         self.key = key
+        self.field = field
+        self.title = title
+        self.info = info
+        self.placeholder = placeholder
         self.inherited = inherited
         self.source = source
-        self.inheritedReplace = inheritedReplace
-        _draft = State(initialValue: model.patch(key).customInstructions ?? inherited ?? "")
+        _draft = State(initialValue: model.patch(key)[keyPath: field] ?? inherited ?? "")
     }
 
-    private var own: String? { model.patch(key).customInstructions }
+    private var own: String? { model.patch(key)[keyPath: field] }
     private var inheritedText: String { (inherited ?? "").trimmingCharacters(in: .whitespacesAndNewlines) }
     private var isApp: Bool { if case .app = key { true } else { false } }
     private var sourceName: String { source == "the built-in rule" ? source : "\(source)\u{2019}s" }
+    private var noun: String { title.lowercased() }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text("Instructions")
+            SettingLabel(title, info: info)
             TextEditor(text: $draft)
-                .settingsTextBox(minHeight: 90)
+                .settingsTextBox(minHeight: 60)
+                .settingsPlaceholder(placeholder, shown: draft.isEmpty)
                 .foregroundStyle(own == nil && !inheritedText.isEmpty ? .secondary : .primary)
                 .onChange(of: draft) { _, text in save(text) }
                 .onChange(of: inherited) { _, new in
                     // The category changed under us: keep following it.
                     if own == nil { draft = new ?? "" }
                 }
+                .onChange(of: own) { _, new in
+                    // Restored or reset under us: show what is saved now, so the next keystroke can't save
+                    // the old text back.
+                    if let shown = InstructionsDraft.resync(draft: draft, own: new, inherited: inherited) { draft = shown }
+                }
             if !inheritedText.isEmpty {
                 HStack(alignment: .firstTextBaseline) {
                     Text(note).font(.caption).foregroundStyle(.secondary)
                     Spacer()
                     if own != nil {
-                        Button("Use \(sourceName) instructions") {
-                            model.edit(key) { $0.customInstructions = nil }
+                        Button("Use \(sourceName) \(noun)") {
+                            model.edit(key) { $0[keyPath: field] = nil }
                             draft = inherited ?? ""
                         }
                         .controlSize(.small)
@@ -1917,26 +2062,15 @@ private struct InstructionsRows: View {
                 }
             }
         }
-        let replace = model.patch(key).instructionsReplaceGlobal ?? inheritedReplace
-        Toggle(isOn: Binding(
-            get: { replace },
-            set: { on in model.edit(key) { $0.instructionsReplaceGlobal = on == inheritedReplace ? nil : on } })) {
-            SettingLabel("Replace How I write", info: replace
-                 ? "Only these instructions are used here; your general \u{201C}How I write\u{201D} is ignored."
-                 : "These instructions are added to your general \u{201C}How I write\u{201D}. Turn on to use only these here.")
-        }
-        .disabled(draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                  && inheritedText.isEmpty
-                  && model.patch(key).instructionsReplaceGlobal == nil)
     }
 
     private var note: String {
         let from = source == "the built-in rule" ? "From the built-in rule." : "From \(source)."
-        if own != nil { return "Changed here, so \(sourceName) instructions no longer apply." }
+        if own != nil { return "Changed here, so \(sourceName) \(noun) no longer applies." }
         if draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            return "Empty, so \(sourceName) instructions are used."
+            return "Empty, so \(sourceName) \(noun) is used."
         }
-        return "\(from) Typing here makes these this \(isApp ? "app" : "website")\u{2019}s own."
+        return "\(from) Typing here makes it this \(isApp ? "app" : "website")\u{2019}s own."
     }
 
     /// Text equal to the inherited one, or empty, means "follow the category".
@@ -1944,6 +2078,119 @@ private struct InstructionsRows: View {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         let value: String? = trimmed.isEmpty || (!inheritedText.isEmpty && trimmed == inheritedText) ? nil : text
         guard value != own else { return }
-        model.edit(key) { $0.customInstructions = value }
+        model.edit(key) { $0[keyPath: field] = value }
+    }
+}
+
+/// Put in a sheet: once the sheet is key, nothing in it is focused and its scroll views are at the
+/// top. AppKit focuses a sheet's first text box when it opens (here the Write for me prompt, far down)
+/// and scrolls to it.
+private struct SheetOpensAtTop: NSViewRepresentable {
+    func makeNSView(context: Context) -> NSView { ResetView() }
+    func updateNSView(_ nsView: NSView, context: Context) {}
+
+    private final class ResetView: NSView {
+        private var observer: NSObjectProtocol?
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            // Leaving the window (the sheet closing) drops the observer.
+            if let observer { NotificationCenter.default.removeObserver(observer) }
+            observer = nil
+            guard let window else { return }
+            if window.isKeyWindow { resetSoon(window) }
+            observer = NotificationCenter.default.addObserver(forName: NSWindow.didBecomeKeyNotification,
+                                                              object: window, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    guard let self, let window = self.window else { return }
+                    self.resetSoon(window)
+                    if let observer = self.observer { NotificationCenter.default.removeObserver(observer) }
+                    self.observer = nil
+                }
+            }
+        }
+
+        /// After the focus AppKit gives on becoming key has landed (again a moment later: the scroll to
+        /// the focused box can come after it).
+        private func resetSoon(_ window: NSWindow) {
+            for delay in [0.0, 0.15] {
+                DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self, weak window] in
+                    guard let self, let window else { return }
+                    self.reset(window)
+                }
+            }
+        }
+
+        /// The sheet's form, found from the focused box on the first pass.
+        private weak var form: NSScrollView?
+
+        private func reset(_ window: NSWindow) {
+            var scrolls: [NSScrollView] = []
+            if let text = window.firstResponder as? NSView, text is NSText {
+                // The scroll views around the focused box, the outermost (the sheet's form) last.
+                var v: NSView? = text.superview
+                while let view = v {
+                    if let scroll = view as? NSScrollView { scrolls.append(scroll) }
+                    v = view.superview
+                }
+                window.makeFirstResponder(nil)
+            }
+            if let outer = scrolls.last { form = outer }
+            guard let scroll = form ?? Self.firstScrollable(window.contentView), let doc = scroll.documentView else { return }
+            let clip = scroll.contentView
+            let top = doc.isFlipped ? 0 : max(0, doc.frame.height - clip.bounds.height)
+            guard clip.bounds.origin.y != top else { return }
+            clip.scroll(to: NSPoint(x: clip.bounds.origin.x, y: top))
+            scroll.reflectScrolledClipView(clip)
+        }
+
+        private static func firstScrollable(_ view: NSView?) -> NSScrollView? {
+            guard let view else { return nil }
+            if let scroll = view as? NSScrollView, let doc = scroll.documentView,
+               doc.frame.height > scroll.contentView.bounds.height { return scroll }
+            for sub in view.subviews { if let s = firstScrollable(sub) { return s } }
+            return nil
+        }
+    }
+}
+
+/// A disclosure group's header for Settings: the whole bar (title and the empty space to its right) toggles
+/// the group, not only the chevron (job 112). The chevron keeps its own native toggle and animation.
+struct DisclosureBarLabel: View {
+    private let title: String
+    private let font: Font
+    @Binding private var isOpen: Bool
+
+    init(_ title: String, font: Font = .headline, isOpen: Binding<Bool>) {
+        self.title = title
+        self.font = font
+        self._isOpen = isOpen
+    }
+
+    var body: some View {
+        Text(title)
+            .font(font)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .contentShape(Rectangle())
+            .onTapGesture { withAnimation(.easeInOut(duration: 0.2)) { isOpen.toggle() } }
+            .accessibilityAddTraits(.isButton)
+            .accessibilityValue(isOpen ? "Expanded" : "Collapsed")
+            .accessibilityAction { isOpen.toggle() }
+    }
+}
+
+/// Offscreen renders for the tone rework (job 77): the Mail sheet with Context open, so Tone and Notes show.
+@MainActor
+enum AppsToneSnapshot {
+    static func render(model: AppsModel, to dir: URL, name: String = "apps-mail-context",
+                       render: (AnyView, CGSize, URL, Bool) -> Void) {
+        PatchEditor.snapshotOpensContext = true
+        defer { PatchEditor.snapshotOpensContext = false }
+        let pane = CGSize(width: 900, height: 1400)
+        let size = AppsPane.sheetSize(pane: pane)
+        for dark in [false, true] {
+            render(AnyView(AppsPane(model: model, sheetOnly: true, sheetPane: pane)), size,
+                   dir.appendingPathComponent("\(name)-\(dark ? "dark" : "light").png"), dark)
+        }
     }
 }

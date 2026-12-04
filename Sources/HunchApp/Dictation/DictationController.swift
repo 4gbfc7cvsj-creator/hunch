@@ -537,7 +537,7 @@ final class DictationController {
             pill.hide(after: 4)
         } else if dictation.boostAfterDictation, let offer = lastInserted {
             offerBoost(offer)
-        } else if dictation.showTimings {
+        } else if Self.showsTimings && dictation.showTimings {
             // TESTING (remove later, see TODO.md): timings for comparing models and context.
             pill.show(.message(log.summary, isProblem: false))
             pill.hide(after: 4)
@@ -545,6 +545,10 @@ final class DictationController {
             pill.hide()
         }
     }
+
+    /// The timings pill after each dictation is hidden from Settings (the user, 2026-12-02); flip
+    /// this to bring it back for testing. The saved switch is ignored while hidden.
+    private static let showsTimings = false
 
     private enum CleanupResult {
         case cleaned(String, via: String)
@@ -558,7 +562,7 @@ final class DictationController {
             if runs.isCurrent(run) { self.writer = new }
         }
         let request = DictationCleanup(transcript: raw, preset: preset, context: context, shape: shape)
-        var useEndpoint = policy.engineOverride != .local
+        var useEndpoint = LocalOnly.endpointAllowed(policy)
         for _ in 0..<2 {
             guard let (writer, use, viaEndpoint) = pickWriter(useEndpoint: useEndpoint, settings: settings) else {
                 return .fellBack("no instruct model")

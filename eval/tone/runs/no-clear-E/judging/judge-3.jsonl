@@ -1,0 +1,11 @@
+{"id": "nc-01", "s1": {"tone": 5, "quality": 5}, "s2": {"tone": 4, "quality": 4}, "why": "both warm; lowercase 'aunt' slightly odd"}
+{"id": "nc-02", "s1": {"tone": 4, "quality": 5}, "s2": {"tone": 5, "quality": 5}, "why": "casual friend; 'em fits"}
+{"id": "nc-04", "s1": {"tone": 4, "quality": 5}, "s2": {"tone": 5, "quality": 5}, "why": "lowercase in email slightly loose"}
+{"id": "nc-05", "s1": {"tone": 5, "quality": 5}, "s2": {"tone": 4, "quality": 4}, "why": "lemme check fits casual ask"}
+{"id": "nc-06", "s1": {"tone": 4, "quality": 4}, "s2": {"tone": 4, "quality": 4}, "why": "plausible, a bit neutral"}
+{"id": "nc-07", "s1": {"tone": 5, "quality": 5}, "s2": {"tone": 4, "quality": 3}, "why": "s2 'thanks for' odd after yes"}
+{"id": "nc-09", "s1": {"tone": 5, "quality": 5}, "s2": {"tone": 5, "quality": 5}, "why": "enthusiastic, fits"}
+{"id": "nf-01", "s1": {"tone": 5, "quality": 4}, "s2": {"tone": 5, "quality": 4}, "why": "formal, apt"}
+{"id": "nf-02", "s1": {"tone": 5, "quality": 2}, "s2": {"tone": 5, "quality": 2}, "why": "'invoice for Invoice 2291' redundant"}
+{"id": "nf-04", "s1": {"tone": 5, "quality": 4}, "s2": {"tone": 5, "quality": 5}, "why": "formal, on topic"}
+{"id": "nf-09", "s1": {"tone": 5, "quality": 5}, "s2": {"tone": 4, "quality": 3}, "why": "s2 vague"}

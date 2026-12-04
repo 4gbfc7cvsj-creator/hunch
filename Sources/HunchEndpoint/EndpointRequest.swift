@@ -73,19 +73,16 @@ public enum EndpointRequestBuilder {
                             allowNewlines: Bool) throws -> Data {
         var object: [String: Any] = [
             "model": config.model,
-            "max_tokens": max(1, decode.maxTokens),
+            (config.provider ?? .custom).tokenLimitField: max(1, decode.maxTokens),
             "temperature": 0,
             "stream": true,
         ]
         if !allowNewlines { object["stop"] = ["\n"] }
-        switch prompt {
-        case .raw(let text):
-            object["prompt"] = text
-        case .chat(let user, let prefill):
-            var messages: [[String: String]] = [["role": "user", "content": user]]
-            if !prefill.isEmpty { messages.append(["role": "assistant", "content": prefill]) }
-            object["messages"] = messages
-        }
+        // DeepSeek's models think first by default: the reasoning eats a suggestion's few tokens and
+        // the answer comes back empty, and it would be far too slow anyway. Suggestions only: drafts
+        // (`writeBody`) and direct prompts (`chatBody`) keep the provider's thinking.
+        if config.provider == .deepSeek { object["thinking"] = ["type": "disabled"] }
+        addPrompt(prompt, config: config, to: &object)
         return try JSONSerialization.data(withJSONObject: object, options: [.sortedKeys])
     }
 
@@ -94,20 +91,67 @@ public enum EndpointRequestBuilder {
                                  stops: [String], temperature: Double = 0.3) throws -> Data {
         var object: [String: Any] = [
             "model": config.model,
-            "max_tokens": max(1, decode.maxTokens),
+            (config.provider ?? .custom).tokenLimitField: max(1, decode.maxTokens),
             "temperature": temperature,
             "stream": true,
         ]
         if !stops.isEmpty { object["stop"] = Array(stops.prefix(4)) }
+        addPrompt(prompt, config: config, to: &object)
+        return try JSONSerialization.data(withJSONObject: object, options: [.sortedKeys])
+    }
+
+    /// Puts the prompt in the body, with what the provider needs to continue the text (not answer it).
+    static func addPrompt(_ prompt: EndpointPrompt, config: EndpointConfig, to object: inout [String: Any]) {
         switch prompt {
         case .raw(let text):
             object["prompt"] = text
         case .chat(let user, let prefill):
-            var messages: [[String: String]] = [["role": "user", "content": user]]
-            if !prefill.isEmpty { messages.append(["role": "assistant", "content": prefill]) }
+            var messages: [[String: Any]] = [["role": "user", "content": user]]
+            if !prefill.isEmpty {
+                var turn: [String: Any] = ["role": "assistant", "content": prefill]
+                // DeepSeek treats a last assistant turn as finished and answers anew unless it is
+                // marked as a prefix (beta API, see `endpointURL(config:prompt:)`).
+                if config.provider == .deepSeek { turn["prefix"] = true }
+                messages.append(turn)
+            }
             object["messages"] = messages
         }
+    }
+
+    /// Where a suggestion or draft request goes. DeepSeek continues an assistant prefix only on its
+    /// beta address (`https://api.deepseek.com/beta`).
+    public static func endpointURL(config: EndpointConfig, prompt: EndpointPrompt) -> URL {
+        if config.provider == .deepSeek, case .chat(_, let prefill) = prompt, !prefill.isEmpty,
+           var parts = URLComponents(url: config.baseURL, resolvingAgainstBaseURL: false) {
+            parts.path = "/beta"
+            if let beta = parts.url { return endpointURL(base: beta, api: config.api) }
+        }
+        return endpointURL(base: config.baseURL, api: config.api)
+    }
+
+    /// A direct-prompt body: the turns as they are, nothing added (no system prompt, no sampling
+    /// settings, so the provider's defaults apply).
+    public static func chatBody(config: EndpointConfig, turns: [ChatTurn], maxTokens: Int) throws -> Data {
+        let object: [String: Any] = [
+            "model": config.model,
+            (config.provider ?? .custom).tokenLimitField: max(1, maxTokens),
+            "stream": true,
+            "messages": turns.map { ["role": $0.role.rawValue, "content": $0.text] },
+        ]
         return try JSONSerialization.data(withJSONObject: object, options: [.sortedKeys])
+    }
+
+    /// The error a streamed event (or a plain JSON body) reports instead of text: some services
+    /// answer 200 and send `{"error": …}`. Its HTTP-like code when it has one; the message itself is
+    /// never shown or logged.
+    public static func streamError(fromEventData data: String) -> EndpointError? {
+        guard let raw = data.data(using: .utf8),
+              let root = try? JSONSerialization.jsonObject(with: raw) as? [String: Any],
+              let error = root["error"], !(error is NSNull) else { return nil }
+        let object = error as? [String: Any]
+        let code = (object?["code"] as? Int) ?? (object?["status"] as? Int) ?? (root["status"] as? Int)
+        if let code, (400..<600).contains(code) { return .http(status: code) }
+        return .badResponse
     }
 
     /// Text carried by one streamed JSON event, or nil if it has none.

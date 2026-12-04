@@ -28,6 +28,9 @@ public struct WriteForMeFramer: Sendable {
     /// A write with nothing on screen, copied or in the box: only the instruction to go on. Telling
     /// the model to use "the reference material" then makes it invent one (a message from a made-up
     /// sender, with a date and file names).
+    /// Added to the write task on the retry after a draft that copied the conversation (crunch job 96).
+    static let avoidCopyingLine = "Answer their last message in my own words; do not repeat or copy the conversation."
+
     static let writeTaskBare = """
         Write the text I need, as me, from my short instruction at the end. My instruction is all you \
         have to go on: build the text only from what it says, and do not make up people, names, dates, \
@@ -126,6 +129,9 @@ public struct WriteForMeFramer: Sendable {
     static let previousDraft = "\n\nYour previous draft:\n"
     static let refinements = "\n\nChange the draft as I ask now:\n"
     static let instructionHeader = "\n\nMy instruction:\n"
+    /// Crunch job 98 (eval arm only): the newest message from the other side, named as the one to answer.
+    static let latestHeader = "\n\nThe message I am answering (their newest, after my last message):\n"
+    static let latestNote = "\nReply to that message. Do not repeat what I already said in the conversation."
     static let polishHeader = "\n\nThe text to polish:\n"
     static let transformTextHeader = "\n\nMy text:\n"
     static let transformInstructionHeader = "\n\nMy instruction for it:\n"
@@ -157,8 +163,14 @@ public struct WriteForMeFramer: Sendable {
         case .transform: task = Self.transformTask
         }
         if request.mode == .write, let shape = Self.shapeLine(for: request) { task += " " + shape }
+        if request.mode == .write, request.avoidCopying { task += " " + Self.avoidCopyingLine }
         layout.append(.fixed(PromptSegment(text: task, kind: .control, stability: .stable, label: "task")))
         appendContext(input, to: &layout, counter: counter, withStyle: request.shape != .aiPrompt)
+        if request.mode == .write, request.answerLatest, let screen = cleaned(input.screenContext),
+           let latest = ThreadTone.latestIncoming(in: screen, writerName: input.writerName) {
+            layout.append(.block(Block(prefix: Self.latestHeader, content: latest, suffix: Self.latestNote,
+                                       priority: .instruction, stability: .perField, keep: .end)))
+        }
         if let draft = cleaned(request.previousDraft), !request.refinements.isEmpty {
             layout.append(.block(Block(prefix: Self.previousDraft, content: draft, suffix: "",
                                        priority: .instruction, stability: .perKeystroke, keep: .whole)))

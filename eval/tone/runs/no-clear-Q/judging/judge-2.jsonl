@@ -1,0 +1,11 @@
+{"id": "nc-01", "s1": {"tone": 5, "quality": 4}, "s2": {"tone": 5, "quality": 4}, "why": "warm, plausible"}
+{"id": "nc-02", "s1": {"tone": 3, "quality": 4}, "s2": {"tone": 5, "quality": 5}, "why": "s1 a bit stiff for casual friend"}
+{"id": "nc-04", "s1": {"tone": 3, "quality": 3}, "s2": {"tone": 3, "quality": 3}, "why": "stiff for dad; 'update' generic"}
+{"id": "nc-05", "s1": {"tone": 3, "quality": 2}, "s2": {"tone": 1, "quality": 1}, "why": "s1 off-question; s2 leaks app context"}
+{"id": "nc-06", "s1": {"tone": 3, "quality": 1}, "s2": {"tone": 2, "quality": 1}, "why": "both nonsensical"}
+{"id": "nc-07", "s1": {"tone": 4, "quality": 3}, "s2": {"tone": 3, "quality": 3}, "why": "redundant 'made it', a bit stiff"}
+{"id": "nc-09", "s1": {"tone": 3, "quality": 2}, "s2": {"tone": 3, "quality": 2}, "why": "misreads: Chris is going, not Alex"}
+{"id": "nf-01", "s1": {"tone": 5, "quality": 4}, "s2": {"tone": 5, "quality": 4}, "why": "formal, echoes thread; fine"}
+{"id": "nf-02", "s1": {"tone": 3, "quality": 1}, "s2": {"tone": 3, "quality": 1}, "why": "critiques the email, off-topic"}
+{"id": "nf-04", "s1": {"tone": 1, "quality": 1}, "s2": {"tone": 1, "quality": 1}, "why": "leaks app context"}
+{"id": "nf-09", "s1": {"tone": 1, "quality": 1}, "s2": {"tone": 1, "quality": 1}, "why": "leaks app context"}

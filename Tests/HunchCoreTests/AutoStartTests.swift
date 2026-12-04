@@ -152,9 +152,38 @@ import Testing
             #expect(!HeldBackFit.afterSentenceEnd(s), "\(s)")
         }
     }
+
+    /// Job 65: typing mid-sentence in a chat box, the blurred placeholder covered the words after the caret.
+    @Test func noPlaceholderOverFollowingText() {
+        // Mid-line: words after the caret on its line, inline or card.
+        for card in [false, true] {
+            #expect(HeldBackFit.coversText(after: " the rest of my sentence", caretAtLineEnd: false, card: card))
+            #expect(HeldBackFit.coversText(after: "ing here\nnext line", caretAtLineEnd: false, card: card))
+            // Not at the line end but nothing read after the caret: unknown, so no placeholder.
+            #expect(HeldBackFit.coversText(after: "", caretAtLineEnd: false, card: card))
+        }
+        // Only spaces left on the line: inline is fine; card is fine too when nothing follows at all.
+        #expect(!HeldBackFit.coversText(after: "   ", caretAtLineEnd: false, card: false))
+        #expect(!HeldBackFit.coversText(after: "  ", caretAtLineEnd: false, card: true))
+        // Line end, inline: text on later lines is untouched.
+        #expect(!HeldBackFit.coversText(after: "", caretAtLineEnd: true, card: false))
+        #expect(!HeldBackFit.coversText(after: "\nSecond paragraph", caretAtLineEnd: true, card: false))
+        // Line end, card (the line below): only when nothing follows in the field.
+        #expect(!HeldBackFit.coversText(after: "", caretAtLineEnd: true, card: true))
+        #expect(!HeldBackFit.coversText(after: "\n\n", caretAtLineEnd: true, card: true))
+        #expect(HeldBackFit.coversText(after: "\nSecond paragraph", caretAtLineEnd: true, card: true))
+    }
 }
 
 private func near(_ value: Float?, _ expected: Float) -> Bool {
     guard let value else { return false }
     return abs(value - expected) < 0.0001
+}
+
+@Test func docsBrailleHintShowsOnceWhenBrailleIsOff() {
+    #expect(DocsBrailleHint.shouldShow(enabled: true, dismissed: false, brailleOff: true, alreadyShowing: false))
+    #expect(!DocsBrailleHint.shouldShow(enabled: false, dismissed: false, brailleOff: true, alreadyShowing: false))
+    #expect(!DocsBrailleHint.shouldShow(enabled: true, dismissed: true, brailleOff: true, alreadyShowing: false))
+    #expect(!DocsBrailleHint.shouldShow(enabled: true, dismissed: false, brailleOff: false, alreadyShowing: false))
+    #expect(!DocsBrailleHint.shouldShow(enabled: true, dismissed: false, brailleOff: true, alreadyShowing: true))
 }

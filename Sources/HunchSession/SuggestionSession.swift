@@ -278,6 +278,19 @@ public struct SuggestionSession: Sendable {
             self.pausedUntil = nil
         }
 
+        // A spreadsheet formula (`=VLOOKUP(A2,…`) is no place for prose: nothing is asked.
+        if SpreadsheetFormula.isFormula(before: context.before, beforeIsCut: context.beforeIsCut,
+                                         inSpreadsheet: SpreadsheetFormula.isSpreadsheet(bundleID: context.app.bundleID,
+                                                                                         urlHost: context.urlHost)) {
+            return commands + [cancelRequest()] + dropGhost()
+        }
+
+        // The host shows its own suggestion here (Gmail's Smart Compose): Hunch steps aside until
+        // it's gone (the user, 2026-12-02).
+        if context.hostSuggestionShowing {
+            return commands + [cancelRequest()] + dropGhost()
+        }
+
         // Completion, not "what to say": nothing until a couple of words are on the line. Our own
         // accepted text is still landing when the field lags, so that case keeps the ghost.
         if minWords > 0, (track?.accepted.isEmpty ?? true),

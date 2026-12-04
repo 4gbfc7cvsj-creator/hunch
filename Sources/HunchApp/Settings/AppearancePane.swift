@@ -17,29 +17,14 @@ struct AppearancePane: View {
     var body: some View {
         Form {
             Section {
-                AppearancePreview(appearance: appearance, replay: replay)
-                .searchAnchor("appearance.preview")
-                    .onTapGesture { replay += 1 }
-            } header: {
-                HStack {
-                    Text("Preview")
-                    Spacer()
-                    Button("Replay") { replay += 1 }
-                        .buttonStyle(.link)
-                        .font(.callout)
-                }
-            } footer: {
-                if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion, appearance.animation != .none {
-                    FooterText("Reduce Motion is on in Accessibility settings, so every animation plays as a plain fade.")
-                }
-            }
-
-            Section {
                 EffectsGrid(styles: styles, selected: appearance.animation, appearance: appearance) { style in
                     if style != appearance.animation { adjusting = false }
                     model.set(\.appearance.animation, to: style)
                     replay += 1
                 }
+                AppearancePreview(appearance: appearance, replay: replay)
+                    .searchAnchor("appearance.preview")
+                    .onTapGesture { replay += 1 }
                 let style = appearance.animation
                 // Custom is its sliders, so they always show; other effects open them with Adjust.
                 if style != .none, style != .custom {
@@ -51,7 +36,17 @@ struct AppearancePane: View {
                     tuning(style)
                 }
             } header: {
-                Text("Effects").searchAnchor("appearance.effects")
+                HStack {
+                    Text("Effects").searchAnchor("appearance.effects")
+                    Spacer()
+                    Button("Replay preview") { replay += 1 }
+                        .buttonStyle(.link)
+                        .font(.callout)
+                }
+            } footer: {
+                if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion, appearance.animation != .none {
+                    FooterText("Reduce Motion is on in Accessibility settings, so every animation plays as a plain fade.")
+                }
             }
 
             Section {

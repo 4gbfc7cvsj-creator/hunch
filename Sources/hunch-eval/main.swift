@@ -75,6 +75,7 @@ func entry() async -> Int32 {
     case "autocorrect": return await runAutocorrectCommand(rest)
     case "rewrite": return await runRewriteCommand(rest)
     case "styles": return await runStylesCommand(rest)
+    case "tone": return await runToneCommand(rest)
     case "live": return runLiveCommand(rest)
     case "fit-typist": return runFitTypistCommand(rest)
     case "sim-live": return await runSimLiveCommand(rest)

@@ -75,6 +75,8 @@ public enum RenameMigration {
     /// Everything, for the app's launch: folders under the real home, then preferences.
     public static func runAtLaunch() {
         moveFolders(home: FileManager.default.homeDirectoryForCurrentUser)
-        copyPreferences(from: oldBundleIDs.map(preferences(ofDomain:)), into: .standard)
+        let copied = copyPreferences(from: oldBundleIDs.map(preferences(ofDomain:)), into: .standard)
+        // Coming over from the old name is not an update to announce.
+        if copied > 0 { WhatsNew.markSeen(running: WhatsNew.runningVersion) }
     }
 }

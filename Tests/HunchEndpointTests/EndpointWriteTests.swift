@@ -43,6 +43,30 @@ import HunchCore
         #expect(local.source == r.source)
     }
 
+    /// The newest-message line (answerLatest, on for chat and email drafts) is read from the screen, so it must
+    /// never reach a remote host (code-review-3 P2-23).
+    @Test func remoteDraftsSendNoNewestMessage() {
+        var r = writeRequest(screen: "Them: can you send the deck by 6?\nMe: sure")
+        r.answerLatest = true
+        let remote = EndpointCompletionEngine.outbound(r, isLoopback: false)
+        #expect(remote.context.screenContext == nil)
+        #expect(EndpointCompletionEngine.outbound(r, isLoopback: true).context.screenContext != nil)
+    }
+
+    @Test func remoteDictationCleanupSendsNoTitleAppOrSpellings() {
+        // Review M4: only the transcript (masked) and the languages go online.
+        var r = writeRequest()
+        let context = DictationContext(spellings: ["Kilnworks"], titleNames: ["Jordan Lee"], screenNames: ["Sam"],
+                                       textBefore: "Hi", appName: "Mail", languages: ["English"], aboutMe: "Alex")
+        r.dictation = DictationCleanup(transcript: "tell jordan the kiln is ready", preset: .standard, context: context)
+        let remote = try! #require(EndpointCompletionEngine.outbound(r, isLoopback: false).dictation)
+        #expect(remote.context.spellings.isEmpty && remote.context.titleNames.isEmpty && remote.context.screenNames.isEmpty)
+        #expect(remote.context.appName == nil && remote.context.textBefore == nil && remote.context.aboutMe == nil)
+        #expect(remote.context.languages == ["English"])
+        #expect(remote.transcript == "tell jordan the kiln is ready")
+        #expect(EndpointCompletionEngine.outbound(r, isLoopback: true).dictation == r.dictation)
+    }
+
     @Test func completionsApiUsesTheDocumentPromptWithStops() async throws {
         let id = "w-" + UUID().uuidString
         stubState.behaviors.withLock { $0[id] = StubBehavior(chunks: sse(["Hi Jordan,\n\nSounds good."])) }
