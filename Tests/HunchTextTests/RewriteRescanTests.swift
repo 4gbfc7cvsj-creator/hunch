@@ -43,6 +43,16 @@ struct RewriteRescanTests {
         #expect(!RewriteRescan.hasNonword("i will zorb it", isKnownWord: learned))
     }
 
+    @Test func keptWordsDoNotCount() throws {
+        // A word the user put back (or one on screen) stays as typed: no rescan for it.
+        #expect(!RewriteRescan.hasNonword("i wil be there", kept: ["wil"], isKnownWord: known))
+        #expect(RewriteRescan.hasNonword("i wil be tehre", kept: ["wil"], isKnownWord: known))
+        let t = try #require(RewriteTarget.find(before: "i wil be tehre.", finished: true))
+        let partial = FieldRewrite.edits(target: t, revised: "i wil be there.")
+        let held = RewriteRescan.heldText(partial.edits, on: t)
+        #expect(!RewriteRescan.wantsScan(after: partial, held: held, target: t, kept: ["wil"], isKnownWord: known))
+    }
+
     @Test func emptyOrPunctuationOnly() {
         #expect(!nonword(""))
         #expect(!nonword("... !! ?"))

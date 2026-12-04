@@ -291,6 +291,8 @@ public enum SettingsSearch {
               keywords: ["their there", "grammar", "real-word"], requires: .autocorrectOn),
         Entry("autocorrect.shorthand", "Allow chat shorthand", section: "Customizations",
               keywords: ["lol", "slang", "abbreviations", "informal"], requires: .autocorrectOn),
+        Entry("autocorrect.quotes", "Fix quotes", section: "Customizations",
+              keywords: ["quotation marks", "quoted", "literal", "as typed"], requires: .autocorrectOn),
         Entry("autocorrect.undoDoubleTap", "Undo with double Backspace (test)", section: "Advanced",
               keywords: ["undo", "backspace", "double tap", "revert fix"], requires: .autocorrectAutomatic),
         Entry("autocorrect.rewritePause", "Reread after a pause of", section: "Advanced",
@@ -421,6 +423,9 @@ public enum SettingsSearch {
         PlaceSetting("apps.punctuation", "Fix punctuation", keywords: ["autocorrect"]) { $0.fixesPunctuation != nil },
         PlaceSetting("apps.confused", "Fix commonly confused words", keywords: ["autocorrect"]) {
             $0.fixConfusedWordsAllowed != nil
+        },
+        PlaceSetting("apps.quotes", "Fix quotes", keywords: ["autocorrect", "quotation marks", "literal"]) {
+            $0.fixesQuotes != nil
         },
         PlaceSetting("apps.shorthand", "Allow chat shorthand", keywords: ["autocorrect", "slang"]) {
             $0.leavesChatShorthand != nil

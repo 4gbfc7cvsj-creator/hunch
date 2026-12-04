@@ -149,6 +149,10 @@ public struct RewriteOptions: Sendable, Equatable {
     public var fixesPunctuation = true
     /// Chat shorthand ("idk", "rn") is kept.
     public var leavesShorthand = false
+    /// Fix quotes off (the default): everything inside double quotes (any length, or still open at the
+    /// caret) and a word in single quotes stays as typed; quotes are literal. On (`leavesQuotes`
+    /// false): quoted text is fixed like any other.
+    public var leavesQuotes = true
     /// Most words added or dropped per sentence; more and none of that sentence's go in.
     public var maxAddedOrDropped = 2
     /// When the words in changes that may not go in exceed this share of the target's words, the
@@ -169,7 +173,7 @@ public struct RewriteOptions: Sendable, Equatable {
 
     public static func == (a: RewriteOptions, b: RewriteOptions) -> Bool {
         a.fixesCapitals == b.fixesCapitals && a.fixesPunctuation == b.fixesPunctuation
-            && a.leavesShorthand == b.leavesShorthand && a.maxAddedOrDropped == b.maxAddedOrDropped
+            && a.leavesShorthand == b.leavesShorthand && a.leavesQuotes == b.leavesQuotes && a.maxAddedOrDropped == b.maxAddedOrDropped
             && a.maxRejectedShare == b.maxRejectedShare && a.keptWords == b.keptWords
             && a.writesLowercaseI == b.writesLowercaseI
     }
@@ -208,11 +212,23 @@ public enum FieldRewrite {
             if !options.fixesPunctuation { k = k.filter { $0.isLetter || $0.isNumber } }
             return k
         }
-        let quoted = quotedTokens(a)
-        // A word quoted anywhere in the pass's text or before it is written about: it stays as typed
-        // everywhere ("recieve" quoted, then "typing recieve").
+        // Quotes are literal (Fix quotes off, the default; the user, 2026-12-04): words inside double
+        // quotes stay as typed, however many, and so does everything after a quote still open at the
+        // caret, and no word is added or dropped there. Read over the text before the target too, so a
+        // quote opened there counts. With Fix quotes on, quoted text is fixed like any other.
         let context = Token.split(target.before) + a
-        let quotedWords = Set(quotedTokens(context).map { core(context[$0].text).lowercased() })
+        let lead = context.count - a.count
+        let quotedAll = options.leavesQuotes ? quotedTokens(context, maxWords: nil, openToEnd: true) : []
+        let quoted = Set(quotedAll.filter { $0 >= lead }.map { $0 - lead })
+        let openAtEnd = options.leavesQuotes && !a.isEmpty
+            && quotedAll.contains(context.count - 1) && !quotedTokens(context, maxWords: nil).contains(context.count - 1)
+        /// Whether a word put in before token `i` of the target lands inside a quote.
+        func insideQuote(at i: Int) -> Bool {
+            i > 0 && quoted.contains(i - 1) && (quoted.contains(i) || (i >= a.count && openAtEnd))
+        }
+        // A word quoted on its own anywhere in the pass's text or before it is written about: it stays
+        // as typed everywhere ("recieve" quoted, then "typing recieve").
+        let quotedWords = options.leavesQuotes ? Set(quotedTokens(context).map { core(context[$0].text).lowercased() }) : []
         let keys = a.map(key)
         // A word that keeps its whole stretch as typed: stretches are never joined across or around it.
         func holds(_ k: Int) -> Bool {
@@ -270,7 +286,8 @@ public enum FieldRewrite {
                     // A word the stretch lines up unchanged (it joined two stretches) is no edit.
                     if kind != .added, kind != .dropped, text == typed { continue }
                     if ra.contains(where: { quoted.contains(hunk.a.lowerBound + $0)
-                        || quotedWords.contains(core(orig[$0].text).lowercased()) }) {
+                        || quotedWords.contains(core(orig[$0].text).lowercased()) })
+                        || (ra.isEmpty && insideQuote(at: hunk.a.lowerBound + ra.lowerBound)) {
                         rejected.append(RejectedRewrite(original: typed, replacement: new[rb].map(\.text).joined(separator: " "),
                                                         reason: .quoted))
                         continue
@@ -472,10 +489,11 @@ public enum FieldRewrite {
         return out
     }
 
-    /// Indexes of tokens inside quotes: a closed pair of double quotes around at most
-    /// `maxQuotedWords` words, or one word in single quotes. A word quoted on its own is often
-    /// written about as typed ("recieve" is not fixed).
-    static func quotedTokens(_ tokens: [Token]) -> Set<Int> {
+    /// Indexes of tokens inside quotes: a closed pair of double quotes around at most `maxWords`
+    /// words (nil: any number), or one word in single quotes (an apostrophe looks the same, so a
+    /// longer single-quoted stretch isn't read as a quote). `openToEnd`: a double quote still open at
+    /// the end quotes everything after it (the writer is typing the quote).
+    static func quotedTokens(_ tokens: [Token], maxWords: Int? = maxQuotedWords, openToEnd: Bool = false) -> Set<Int> {
         let opens: Set<Character> = ["\"", "“"], closes: Set<Character> = ["\"", "”"]
         var out = Set<Int>()
         var start: Int?
@@ -483,9 +501,9 @@ public enum FieldRewrite {
             let w = Array(t.text)
             if let s = start {
                 if w.contains(where: closes.contains) {
-                    if k - s < maxQuotedWords { out.formUnion(s...k) }
+                    if maxWords.map({ k - s < $0 }) ?? true { out.formUnion(s...k) }
                     start = nil
-                } else if k - s + 1 >= maxQuotedWords {
+                } else if let m = maxWords, k - s + 1 >= m {
                     start = nil  // too long for a word quoted as typed
                 }
                 continue
@@ -499,11 +517,12 @@ public enum FieldRewrite {
                 out.insert(k)  // 'recieve'
             }
         }
+        if openToEnd, let s = start { out.formUnion(s..<tokens.count) }
         return out
     }
 
-    /// Most words a quote may hold and stay as typed: one. Longer quotes are mostly names of things
-    /// ("leave chat shortand" for a setting) whose slips are slips.
+    /// Most words a quote may hold for its words to stay as typed everywhere else too: one. A word
+    /// quoted on its own is written about ("recieve"); words of a longer quote elsewhere are ordinary.
     static let maxQuotedWords = 1
 
     // MARK: What may change

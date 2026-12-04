@@ -106,6 +106,9 @@ public struct AppPolicy: Codable, Sendable, Equatable {
     /// "Fix commonly confused words" here (their/there, your/you're, then/than...; only with Fix
     /// automatically, and only where the general switch is on). Off in Chats by default.
     public var fixConfusedWordsAllowed: Bool
+    /// "Fix quotes" here: true fixes words inside quotes, false keeps quoted text as typed; nil follows
+    /// the general setting (off by default).
+    public var fixesQuotes: Bool? = nil
     /// Emoji for emoticons such as ":)". Base value: the general emoji setting.
     public var emoticonEmojiEnabled: Bool
     /// Emoji search after ":" (":smile"). Base value: the general emoji setting.
@@ -260,6 +263,8 @@ public struct AppPolicyPatch: Codable, Sendable, Equatable {
     /// Per-app "Fix commonly confused words"; nil follows the layer below (on, off in Chats; gated by
     /// the general switch).
     public var fixConfusedWordsAllowed: Bool?
+    /// Per-app "Fix quotes"; nil follows the general setting (off: quoted text stays as typed).
+    public var fixesQuotes: Bool?
     /// Per-app emoticon emoji (":)"); nil follows the general emoji setting.
     public var emoticonEmojiEnabled: Bool?
     /// Per-app ":" emoji search; nil follows the general emoji setting.

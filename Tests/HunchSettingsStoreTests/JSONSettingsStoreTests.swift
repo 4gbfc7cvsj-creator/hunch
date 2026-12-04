@@ -339,3 +339,10 @@ private func tempURL() -> URL {
     let empty = try JSONSerialization.data(withJSONObject: [String: Any]())
     #expect(JSONSettingsStore.decodeTolerant(empty)?.screenContextTokenLimit == 500)
 }
+
+@Test func olderFileLeavesQuotesAsTyped() {
+    let old = #"{"enabled":true,"autocorrectFixAutomatically":true}"#
+    #expect(JSONSettingsStore.decodeTolerant(Data(old.utf8))?.autocorrectFixQuotes == false)
+    let on = #"{"autocorrectFixQuotes":true}"#
+    #expect(JSONSettingsStore.decodeTolerant(Data(on.utf8))?.autocorrectFixQuotes == true)
+}

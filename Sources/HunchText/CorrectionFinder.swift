@@ -249,6 +249,8 @@ public struct CorrectionFinder: Sendable {
     /// iPhone). Set on a copy per call from the global and per-app switches. A fix right away, on
     /// both the Tab path and "Fix automatically".
     public var fixesCapitals = false
+    /// Words inside quotes stay as typed (quotes are literal). Off: quoted words are fixed like any.
+    public var leavesQuotes = true
     /// Strength Light: only what the system spell checker alone is sure of. A word with several
     /// possible fixes (the model would choose), two-letter words, real-word slips, confused words, timed
     /// swaps and multi-word regroupings are all left alone, so nothing ever needs the model. Punctuation, capital and text
@@ -357,6 +359,9 @@ public struct CorrectionFinder: Sendable {
             return .fix(fix)
         }
         guard let (stripped, token, trailing) = Self.lastWord(before) else { return nil }
+        // Quotes are literal: a word inside quotes, still open or just closed, stays as typed (the
+        // user, 2026-12-04; Strong leaves quoted text alone too).
+        if leavesQuotes, Self.insideQuote(String(before.dropLast(trailing.count).dropLast(token.count))) { return nil }
         // Links, paths, identifiers, code, abbreviations...: no fix path touches them (`NeverTouch`).
         if NeverTouch.insideCode(before) || NeverTouch.kind(of: NeverTouch.lastChunk(of: stripped)) != nil { return nil }
         if leavesShorthand, ChatShorthand.contains(token) { return nil }
@@ -1063,6 +1068,26 @@ public struct CorrectionFinder: Sendable {
     /// True when the last word of `text` is a link, path, identifier, code... (`NeverTouch`).
     static func touchesNeverTouch(_ text: String) -> Bool {
         NeverTouch.protectsLastWord(in: text)
+    }
+
+    /// Whether a word starting right after `prefix` is inside quotes: a double quote (straight or
+    /// curly) opened in its paragraph and not closed, or a quote mark or backtick right before it. A
+    /// straight quote after a digit (5" screen) is an inch mark, not a quote.
+    static func insideQuote(_ prefix: String) -> Bool {
+        if opensQuote(prefix.last) { return true }
+        let paragraph = prefix.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline).last ?? ""
+        var straight = 0, curly = 0
+        var previous: Character?
+        for c in paragraph {
+            switch c {
+            case "\"" where !(previous?.isNumber ?? false): straight += 1
+            case "\u{201C}": curly += 1
+            case "\u{201D}": curly = max(0, curly - 1)
+            default: break
+            }
+            previous = c
+        }
+        return straight % 2 == 1 || curly > 0
     }
 
     /// A quote mark or backtick right before a word: what follows is likely quoted as typed.

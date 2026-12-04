@@ -49,6 +49,13 @@ enum AppsGridSnapshot {
                 }
             }
         }
+        // `GT_SNAPSHOT_AUTOCORRECT_SHEET=1`: Notes' sheet with Autocorrect open (its per-app switches).
+        if ProcessInfo.processInfo.environment["GT_SNAPSHOT_AUTOCORRECT_SHEET"] == "1" {
+            model.selection = .app(bundleID: "com.apple.Notes")
+            AppsToneSnapshot.renderAutocorrect(model: model, to: dir) { view, size, url, dark in
+                render(view, size: size, to: url, dark: dark)
+            }
+        }
         // `GT_SNAPSHOT_DOCS_SCREEN=1`: Docs' sheet with screen context off (job 121's warning).
         if ProcessInfo.processInfo.environment["GT_SNAPSHOT_DOCS_SCREEN"] == "1" {
             model.selection = .domain(pattern: "docs.google.com")

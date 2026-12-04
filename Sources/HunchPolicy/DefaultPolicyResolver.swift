@@ -37,6 +37,7 @@ extension AppPolicy {
         if let v = p.appliesTextReplacements { r.appliesTextReplacements = v }
         if let v = p.fixesPunctuation { r.fixesPunctuation = v }
         if let v = p.fixConfusedWordsAllowed { r.fixConfusedWordsAllowed = v }
+        if let v = p.fixesQuotes { r.fixesQuotes = v }
         if let v = p.emoticonEmojiEnabled { r.emoticonEmojiEnabled = v }
         if let v = p.emojiSearchEnabled { r.emojiSearchEnabled = v }
         if let v = p.smartQuotesEnabled { r.smartQuotesEnabled = v }

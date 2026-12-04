@@ -63,6 +63,8 @@ struct AutocorrectPane: View {
                     toggle(AutocorrectCopy.shorthandTitle, \.autocorrectLeaveChatShorthand,
                            info: AutocorrectCopy.shorthandInfo)
                     .searchAnchor("autocorrect.shorthand")
+                    toggle(AutocorrectCopy.quotesTitle, \.autocorrectFixQuotes, info: AutocorrectCopy.quotesInfo)
+                    .searchAnchor("autocorrect.quotes")
                 } header: { Text("Customizations") } footer: {
                     FooterText("Tips: Apps, sites and categories can override these switches in "
                                + SettingsLinks.md("Apps & Sites \u{2192} Autocorrect", "apps.autocorrect") + ".")

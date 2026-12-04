@@ -113,7 +113,7 @@ public enum HunchURLCommand {
         case enabled, secureExcluded, insertion, tabAcceptEnabled, midLineEnabled, overlay, engineOverride
         case wakeChromiumAX, omitSurfaceContext, screenContextAllowed, learningAllowed, personalInfoAllowed
         case autocorrectEnabled, autocorrectStrength, fixAutomaticallyAllowed, autoCapitalizationAllowed
-        case fixesPunctuation, fixConfusedWordsAllowed, leavesChatShorthand, appliesTextReplacements
+        case fixesPunctuation, fixConfusedWordsAllowed, fixesQuotes, leavesChatShorthand, appliesTextReplacements
         case emoticonEmojiEnabled, emojiSearchEnabled, smartQuotesEnabled, excludeSearchFields, suggestedRepliesAllowed
         case nonBreakingSpaces, spaceAsKeyEvent, backspaceAfterPaste, greySuggestionColorEnabled
         case length, shellCommandMode, writeShape, acceptWordKey, acceptFullKey
@@ -184,6 +184,7 @@ public enum HunchURLCommand {
             case (.autoCapitalizationAllowed, .bool(let b)): patch.autoCapitalizationAllowed = b
             case (.fixesPunctuation, .bool(let b)): patch.fixesPunctuation = b
             case (.fixConfusedWordsAllowed, .bool(let b)): patch.fixConfusedWordsAllowed = b
+            case (.fixesQuotes, .bool(let b)): patch.fixesQuotes = b
             case (.leavesChatShorthand, .bool(let b)): patch.leavesChatShorthand = b
             case (.appliesTextReplacements, .bool(let b)): patch.appliesTextReplacements = b
             case (.emoticonEmojiEnabled, .bool(let b)): patch.emoticonEmojiEnabled = b
@@ -226,6 +227,7 @@ public enum HunchURLCommand {
             case .autoCapitalizationAllowed: patch.autoCapitalizationAllowed = nil
             case .fixesPunctuation: patch.fixesPunctuation = nil
             case .fixConfusedWordsAllowed: patch.fixConfusedWordsAllowed = nil
+            case .fixesQuotes: patch.fixesQuotes = nil
             case .leavesChatShorthand: patch.leavesChatShorthand = nil
             case .appliesTextReplacements: patch.appliesTextReplacements = nil
             case .emoticonEmojiEnabled: patch.emoticonEmojiEnabled = nil

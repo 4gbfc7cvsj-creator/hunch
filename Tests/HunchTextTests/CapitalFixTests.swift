@@ -120,7 +120,8 @@ struct SentenceStartCapitalTests {
         #expect(fix("Really? this ") == "This")
         #expect(fix("Please wait.\nthis ") == "This")
         #expect(fix("Please wait.\n\nthis ") == "This")
-        #expect(fix("\"hello ") == "Hello")
+        // Quotes are literal (the user, 2026-12-04): no capital inside a quote.
+        #expect(fix("\"hello ") == nil)
         #expect(fix("He said \"go.\" then ") == "Then")
         #expect(fix("Hello, then ") == nil)
         #expect(fix("Hello then ") == nil)

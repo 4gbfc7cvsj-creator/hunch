@@ -29,6 +29,8 @@ public struct InheritedPolicy: Sendable, Equatable {
     public var fixesPunctuation: Bool
     /// "Fix commonly confused words": on here and on in general.
     public var fixConfusedWords: Bool
+    /// "Fix quotes": the layer's value, else the general setting.
+    public var fixesQuotes: Bool
     public var emoticonEmoji: Bool
     public var emojiSearch: Bool
     public var smartQuotes: Bool
@@ -84,6 +86,7 @@ public struct InheritedPolicy: Sendable, Equatable {
         appliesTextReplacements = p.appliesTextReplacements
         fixesPunctuation = settings.fixPunctuation && p.fixesPunctuation
         fixConfusedWords = settings.autocorrectFixConfusedWords && p.fixConfusedWordsAllowed
+        fixesQuotes = p.fixesQuotes ?? settings.autocorrectFixQuotes
         emoticonEmoji = p.emoticonEmojiEnabled
         emojiSearch = p.emojiSearchEnabled
         smartQuotes = p.smartQuotesEnabled

@@ -14,8 +14,11 @@ public enum RewriteRescan {
 
     /// Whether `text` has a word the real-word check doesn't know. Not counted: text inside `"…"`,
     /// `“…”`, `‘…’` or `` `…` ``; tokens with digits, `@` or `/`; a lowercase word known with a capital
-    /// (`paris`); and the last `heldTail` UTF-16 units (the unfinished word at the caret).
-    public static func hasNonword(_ text: String, heldTail: Int = 0, isKnownWord: (String) -> Bool) -> Bool {
+    /// (`paris`); words in `kept` (lowercased: words on screen and words the user put back, which no
+    /// pass changes, so another scan can't help); and the last `heldTail` UTF-16 units (the unfinished
+    /// word at the caret).
+    public static func hasNonword(_ text: String, heldTail: Int = 0, kept: Set<String> = [],
+                                  skipsQuotes: Bool = true, isKnownWord: (String) -> Bool) -> Bool {
         let units = Array(text.utf16)
         let end = max(0, units.count - max(0, heldTail))
         let checked = heldTail > 0 ? String(decoding: units[..<end], as: UTF16.self) : text
@@ -27,6 +30,7 @@ public enum RewriteRescan {
                 outside.append(" ")
                 continue
             }
+            guard skipsQuotes else { outside.append(ch); continue }
             switch ch {
             case "\"": closer = "\""
             case "“": closer = "”"
@@ -39,7 +43,7 @@ public enum RewriteRescan {
         for token in outside.split(whereSeparator: \.isWhitespace) {
             if token.contains(where: { $0.isNumber || $0 == "@" || $0 == "/" }) { continue }
             let word = token.trimmingCharacters(in: .punctuationCharacters.union(.symbols))
-            if word.isEmpty || !word.contains(where: \.isLetter) { continue }
+            if word.isEmpty || !word.contains(where: \.isLetter) || kept.contains(word.lowercased()) { continue }
             if !isKnownWord(word), !isKnownWord(word.prefix(1).uppercased() + word.dropFirst()) { return true }
         }
         return false
@@ -58,10 +62,13 @@ public enum RewriteRescan {
     }
 
     /// Whether another scan runs after a result whose held text is `held`: only when that result
-    /// changed something and a non-word is left outside the unfinished word.
+    /// changed something and a non-word is left outside the unfinished word and the kept words
+    /// (`RewriteOptions.keptWords`).
     public static func wantsScan(after result: FieldRewrite.Result, held: String, target: RewriteTarget,
+                                 kept: Set<String> = [], skipsQuotes: Bool = true,
                                  isKnownWord: (String) -> Bool) -> Bool {
-        !result.edits.isEmpty && hasNonword(held, heldTail: target.heldTail, isKnownWord: isKnownWord)
+        !result.edits.isEmpty && hasNonword(held, heldTail: target.heldTail, kept: kept, skipsQuotes: skipsQuotes,
+                                            isKnownWord: isKnownWord)
     }
 
     /// What a later scan's answer does to the chain.

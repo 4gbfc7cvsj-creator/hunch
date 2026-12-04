@@ -1044,7 +1044,8 @@ final class AutocorrectFollowUp {
             let laterStart = ContinuousClock.now
             var lastScan: Duration = .zero
             while scans < RewriteRescan.maxScans,
-                  RewriteRescan.wantsScan(after: result, held: held, target: sent.target, isKnownWord: isKnown) {
+                  RewriteRescan.wantsScan(after: result, held: held, target: sent.target, kept: options.keptWords,
+                                            skipsQuotes: options.leavesQuotes, isKnownWord: isKnown) {
                 // Within the time cap: a scan starts only if one more like the last still fits.
                 guard ContinuousClock.now - laterStart + lastScan <= RewriteRescan.laterScansCap else { break }
                 let scanStart = ContinuousClock.now
@@ -1425,10 +1426,31 @@ final class AutocorrectFollowUp {
     /// the model before it must not eat into the hold's time limit (`KeyHoldQueue.maxHoldNanoseconds`).
     private func holdAndRead(_ field: FieldID) async -> TextContext? {
         hooks.holdKeys()
-        guard let fresh = await hooks.readNow(field), fresh.field == field, fresh.selectionLength == 0,
-              !fresh.hasMarkedText else { return nil }
+        let started = ContinuousClock.now
+        // A read that comes back empty (a slow host such as an Electron app with a long text, the
+        // read's time limit passed) is tried again while the hold has time left (2026-12-04: passes
+        // in the Claude app dropped at apply twice in a row).
+        var read = await hooks.readNow(field)
+        var tries = 1
+        while read == nil, tries < Self.readTries, ContinuousClock.now - started < Self.readRetryWindow {
+            read = await hooks.readNow(field)
+            tries += 1
+        }
+        let ms = SuggestionCoordinator.ms(since: started)
+        guard let fresh = read else {
+            Self.log("read: none after \(tries) tries, \(ms) ms")
+            return nil
+        }
+        guard fresh.field == field else { Self.log("read: another field (\(ms) ms)"); return nil }
+        guard fresh.selectionLength == 0 else { Self.log("read: text selected (\(ms) ms)"); return nil }
+        guard !fresh.hasMarkedText else { Self.log("read: marked text (\(ms) ms)"); return nil }
+        if tries > 1 { Self.log("read: took \(tries) tries, \(ms) ms") }
         return fresh
     }
+
+    /// Reads `holdAndRead` tries, within this time from the first (the key hold lasts 1.5 s).
+    private static let readTries = 3
+    private static let readRetryWindow: Duration = .milliseconds(700)
 
     /// Typing goes out only while the user's keys are still held: a hold that ran out has let their
     /// keys through, and synthesized keys would land among them.

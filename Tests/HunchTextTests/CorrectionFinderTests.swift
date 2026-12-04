@@ -20,6 +20,25 @@ private func finder(known: Set<String> = [], suggester: any CorrectionSuggesting
 }
 
 struct CorrectionFinderTests {
+    /// Quotes are literal (the user, 2026-12-04): no fix inside a quote, open or just closed.
+    @Test func wordsInsideQuotesStayAsTyped() {
+        let f = finder()
+        #expect(f.proposal(before: "I typed \"recieve ") == nil)
+        #expect(f.proposal(before: "I typed \"the recieve ") == nil)
+        #expect(f.proposal(before: "I typed \"the recieve\" ") == nil)
+        #expect(f.proposal(before: "I typed \u{201C}the recieve ") == nil)
+        #expect(f.proposal(before: "I typed 'recieve' ") == nil)
+        // Closed earlier in the paragraph, or on an earlier line: ordinary text again.
+        #expect(f.proposal(before: "I typed \"hello\" and recieve ")?.replacement == "receive")
+        #expect(f.proposal(before: "I typed \"hello\nand recieve ")?.replacement == "receive")
+        #expect(f.proposal(before: "I typed \u{201C}hello\u{201D} and recieve ")?.replacement == "receive")
+        var on = f
+        on.leavesQuotes = false
+        #expect(on.proposal(before: "I typed \"recieve ")?.replacement == "receive")
+        // An inch mark is no quote.
+        #expect(f.proposal(before: "a 5\" screen, recieve ")?.replacement == "receive")
+    }
+
     @Test func wordPlusSpace() {
         let p = finder().proposal(before: "I recieve ")
         #expect(p == CorrectionProposal(misspelled: "recieve", replacement: "receive", deleteCount: 8, trailing: " "))

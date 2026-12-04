@@ -281,10 +281,50 @@ struct FieldRewriteTests {
         #expect(run("he wrote \"recieve\" twice, teh word", "he wrote \"receive\" twice, the word", options: o).0
             == "he wrote \"recieve\" twice, the word")
         #expect(run("he wrote 'recieve' twice", "he wrote 'receive' twice", options: o).0 == "he wrote 'recieve' twice")
-        // A longer quote (a setting's name) is ordinary text.
+        // Quotes are literal at any length (the user, 2026-12-04).
+        #expect(run("rename \"leave chat shortand\" now", "rename \"leave chat shorthand\" now", options: o).0
+            == "rename \"leave chat shortand\" now")
+        #expect(run("i typed \"wher eit\" by mistake, teh end", "i typed \"where it\" by mistake, the end", options: o).0
+            == "i typed \"wher eit\" by mistake, the end")
+        #expect(run("she said \u{201C}I cant beleive it\u{201D} about teh plan.", "she said \u{201C}I can't believe it\u{201D} about the plan.",
+                    options: o).0 == "she said \u{201C}I cant beleive it\u{201D} about the plan.")
+        // Only a word quoted on its own stays as typed elsewhere too.
+        #expect(FieldRewrite.quotedTokens(FieldRewrite.Token.split("say \"hi\" and \"two words\" ok")) == [1])
+        #expect(FieldRewrite.quotedTokens(FieldRewrite.Token.split("say \"hi\" and \"two words\" ok"), maxWords: nil)
+            == [1, 3, 4])
+    }
+
+    @Test func noWordAddedOrDroppedInsideAQuote() {
+        let o = checked
+        #expect(run("he wrote \"I going home\" and teh rest", "he wrote \"I am going home\" and the rest", options: o).0
+            == "he wrote \"I going home\" and the rest")
+        #expect(run("he wrote \"I going home", "he wrote \"I am going home", options: o).0 == "he wrote \"I going home")
+        // After the closing quote it's ordinary text again.
+        #expect(run("he said \"no\" went home", "he said \"no\" and went home", options: o).0
+            == "he said \"no\" and went home")
+    }
+
+    @Test func fixQuotesOnFixesInsideQuotes() {
+        var o = checked
+        o.leavesQuotes = false
         #expect(run("rename \"leave chat shortand\" now", "rename \"leave chat shorthand\" now", options: o).0
             == "rename \"leave chat shorthand\" now")
-        #expect(FieldRewrite.quotedTokens(FieldRewrite.Token.split("say \"hi\" and \"two words\" ok")) == [1])
+        var plain = RewriteOptions()
+        plain.leavesQuotes = false
+        #expect(run("she wrote \"helo there", "she wrote \"hello there\"", options: plain).0 == "she wrote \"hello there")
+    }
+
+    @Test func aQuoteStillOpenAtTheCaretStaysAsTyped() {
+        let o = checked
+        #expect(run("teh example was \"wher eit", "the example was \"where it", options: o).0
+            == "The example was \"wher eit")
+        // Opened in text before the target (an earlier sentence), still open.
+        let typed = "He said \"no. thats teh one"
+        let target = RewriteTarget.find(before: typed, checked: "He said \"no. ", finished: true)!
+        let r = FieldRewrite.edits(target: target, revised: "That's the one", options: o)
+        #expect(FieldRewrite.apply(r.edits, to: typed) == typed)
+        #expect(FieldRewrite.quotedTokens(FieldRewrite.Token.split("a \"b c"), maxWords: nil, openToEnd: true) == [1, 2])
+        #expect(FieldRewrite.quotedTokens(FieldRewrite.Token.split("a \"b c"), maxWords: nil) == [])
     }
 
     @Test func stretchesAreNotJoinedAcrossProtectedWords() {
@@ -389,7 +429,8 @@ struct FieldRewriteMarksTests {
 
     @Test func fixInsideKeepsTheFixWithoutTheCloser() {
         #expect(run("I said (mabye we go there", "I said (maybe we go there)").0 == "I said (maybe we go there")
-        #expect(run("she wrote \"helo there", "she wrote \"hello there\"").0 == "she wrote \"hello there")
+        // Inside a quote still open the words stay as typed (quotes are literal).
+        #expect(run("she wrote \"helo there", "she wrote \"hello there\"").0 == "she wrote \"helo there")
     }
 
     /// The model closed and ended the sentence ("version)."): neither goes in.

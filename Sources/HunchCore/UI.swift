@@ -760,6 +760,10 @@ public struct HunchSettings: Codable, Sendable, Equatable {
     /// "Allow chat shorthand" (u, thx, gonna stay as typed): the global gate for the per-app switch,
     /// which is on in Chats. Off: shorthand is corrected everywhere. On by default.
     public var autocorrectLeaveChatShorthand: Bool = true
+    /// "Fix quotes": off (default), text inside quotes stays exactly as typed (fix-as-you-type skips
+    /// words in an open or just-closed quote; Strong leaves all quoted text alone). On: quoted words
+    /// are corrected like any other (the user, 2026-12-04).
+    public var autocorrectFixQuotes: Bool = false
     /// "Use my personal information": tell the model who the user is: their macOS account name and
     /// the "About me" text. On by default; apps and sites can turn it off. Stays on the Mac with the
     /// local model.

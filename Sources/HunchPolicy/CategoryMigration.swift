@@ -40,6 +40,7 @@ public enum CategoryMigration {
         clear(\.fixAutomaticallyAllowed); clear(\.leavesChatShorthand); clear(\.autoCapitalizationAllowed); clear(\.appliesTextReplacements)
         clear(\.fixesPunctuation)
         clear(\.fixConfusedWordsAllowed)
+        clear(\.fixesQuotes)
         clear(\.emoticonEmojiEnabled); clear(\.emojiSearchEnabled); clear(\.smartQuotesEnabled)
         clear(\.writeShape); clear(\.writeCustomShapeID); clear(\.overlay)
         clear(\.screenContextAllowed); clear(\.learningAllowed); clear(\.personalInfoAllowed)

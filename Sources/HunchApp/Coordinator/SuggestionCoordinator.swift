@@ -1089,6 +1089,7 @@ final class SuggestionCoordinator {
         options.fixesCapitals = policy.autoCapitalizationAllowed && settings().autocorrectCapitalization
         options.fixesPunctuation = settings().fixPunctuation && policy.fixesPunctuation
         options.leavesShorthand = settings().autocorrectLeaveChatShorthand && policy.leavesChatShorthand
+        options.leavesQuotes = !(policy.fixesQuotes ?? settings().autocorrectFixQuotes)
         // Names and terms on screen are never changed (the finder leaves them alone too).
         options.keptWords = screen?.screenWords(for: context.field, policy: policy).words ?? []
         options.isKnownWord = (isMisspelled ?? screen?.isMisspelled).map { misspelled in { @Sendable word in !misspelled(word) } }
@@ -1157,6 +1158,7 @@ final class SuggestionCoordinator {
         }
         finder.modelFree = !correctionMode(policy).usesModel
         finder.leavesShorthand = settings().autocorrectLeaveChatShorthand && policy.leavesChatShorthand
+        finder.leavesQuotes = !(policy.fixesQuotes ?? settings().autocorrectFixQuotes)
         finder.fixesCapitals = policy.autoCapitalizationAllowed && settings().autocorrectCapitalization
         finder.fixesConfusedWords = settings().autocorrectFixConfusedWords && policy.fixConfusedWordsAllowed
         finder.textReplacements = TextReplacements.system()

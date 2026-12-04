@@ -20,5 +20,7 @@ enum AutocorrectCopy {
     static let confusedTitle = "Fix commonly confused words"
     static let confusedInfo = "Fixes their/there/they\u{2019}re, your/you\u{2019}re, its/it\u{2019}s, then/than and a few more pairs, only when the sentence clearly calls for the other word. Off in Chats by default."
     static let shorthandTitle = "Allow chat shorthand"
+    static let quotesTitle = "Fix quotes"
+    static let quotesInfo = "Off: text inside quotation marks stays exactly as you typed it, so a typo you quote on purpose is kept. On: words inside quotes are corrected like any other."
     static let shorthandInfo = "Shorthand like \u{201C}u\u{201D}, \u{201C}thx\u{201D} and \u{201C}gonna\u{201D} stays as typed. On in Chats by default. Turn it off here to correct shorthand everywhere."
 }

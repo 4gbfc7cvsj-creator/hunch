@@ -617,7 +617,8 @@ func runRewriteCommand(_ args: [String]) async -> Int32 {
                     var input = RewriteRescan.heldText(result.edits, on: sent.target)
                     for _ in 0..<rescans {
                         if rescanIfNonword,
-                           !RewriteRescan.wantsScan(after: current, held: input, target: sent.target, isKnownWord: isKnownWord) { break }
+                           !RewriteRescan.wantsScan(after: current, held: input, target: sent.target, kept: opts.keptWords,
+                                                   isKnownWord: isKnownWord) { break }
                         let req = RewriteRequest(target: input, before: target.before, surface: c.surface, appName: c.app,
                                                  screenWords: screenTerms(c.screen), fixesCapitals: opts.fixesCapitals,
                                                  fixesPunctuation: opts.fixesPunctuation, keepsShorthand: opts.leavesShorthand)

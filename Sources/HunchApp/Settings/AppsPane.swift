@@ -1031,9 +1031,12 @@ private struct PatchEditor: View {
     @State private var confirmDelete = false
     @State private var advancedInsertionOpen = false
     @State private var advancedAppearanceOpen = false
-    @State private var open: Set<Part> = PatchEditor.snapshotOpensContext ? [.context] : []
+    @State private var open: Set<Part> = PatchEditor.snapshotOpensContext ? [.context]
+        : PatchEditor.snapshotOpensAutocorrect ? [.autocorrect] : []
     /// Offscreen renders only (`ToneSnapshot`): the editor starts with Context open.
     @MainActor static var snapshotOpensContext = false
+    /// Offscreen renders: the sheet opens with Autocorrect open (`GT_SNAPSHOT_AUTOCORRECT_SHEET`).
+    @MainActor static var snapshotOpensAutocorrect = false
 
     /// The editor's sections, each closed until clicked.
     fileprivate enum Part: Hashable {
@@ -1161,6 +1164,9 @@ private struct PatchEditor: View {
                             .disabled(autocorrectOff)
                         tri("Allow chat shorthand", \.leavesChatShorthand, base?.leavesChatShorthand)
                         .searchAnchor("apps.shorthand")
+                            .disabled(autocorrectOff)
+                        tri("Fix quotes", \.fixesQuotes, base?.fixesQuotes)
+                        .searchAnchor("apps.quotes")
                             .disabled(autocorrectOff)
                         tri("Apply Text Replacements", \.appliesTextReplacements, base?.appliesTextReplacements)
                         .searchAnchor("apps.textReplacements")
@@ -2182,6 +2188,17 @@ struct DisclosureBarLabel: View {
 /// Offscreen renders for the tone rework (job 77): the Mail sheet with Context open, so Tone and Notes show.
 @MainActor
 enum AppsToneSnapshot {
+    /// The selected place's sheet with Autocorrect open (its per-app switches).
+    static func renderAutocorrect(model: AppsModel, to dir: URL, render: (AnyView, CGSize, URL, Bool) -> Void) {
+        PatchEditor.snapshotOpensAutocorrect = true
+        defer { PatchEditor.snapshotOpensAutocorrect = false }
+        let pane = CGSize(width: 900, height: 1400)
+        for dark in [false, true] {
+            render(AnyView(AppsPane(model: model, sheetOnly: true, sheetPane: pane)), AppsPane.sheetSize(pane: pane),
+                   dir.appendingPathComponent("apps-notes-autocorrect-\(dark ? "dark" : "light").png"), dark)
+        }
+    }
+
     static func render(model: AppsModel, to dir: URL, name: String = "apps-mail-context",
                        render: (AnyView, CGSize, URL, Bool) -> Void) {
         PatchEditor.snapshotOpensContext = true
