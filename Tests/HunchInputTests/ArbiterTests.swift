@@ -337,3 +337,21 @@ private func noGhostDecision(_ chord: KeyChord, bindings: AcceptBindings = legac
     // A recorded plain Tab still goes to an input method that is composing.
     #expect(decide(.tab, word: .chord(.tab), tab: false) == .passThrough)
 }
+
+@Test func pickListOwnsPlainArrowsOnlyWhileUp() {
+    func decide(_ chord: KeyChord, picker: Bool, hold: Bool = false) -> InputVerdict {
+        var snap = ArbiterSnapshot(field: field, hasGhost: true, publishedAt: 1_000, tabAllowed: true, holdOnly: hold,
+                                   alternativesAvailable: false)
+        snap.pickerActive = picker
+        return ArbiterRules.decide(chord: chord, snapshot: snap, bindings: legacyBindings, now: 1_000, maxAgeTicks: 1_500)
+    }
+    #expect(decide(.downArrow, picker: true) == .cycleAlternative(forward: true))
+    #expect(decide(.upArrow, picker: true) == .cycleAlternative(forward: false))
+    #expect(decide(.downArrow, picker: false) == .passThrough)
+    #expect(decide(.upArrow, picker: false) == .passThrough)
+    #expect(decide(.downArrow, picker: true, hold: true) == .passThrough)
+    // Shift+Down (select a line) stays the app's; Tab still takes, Return is never consumed.
+    #expect(decide(KeyChord(keyCode: 125, modifiers: 0x20000), picker: true) == .passThrough)
+    #expect(decide(.tab, picker: true) == .accept(.word))
+    #expect(decide(KeyChord(keyCode: 36), picker: true) == .passThrough)
+}

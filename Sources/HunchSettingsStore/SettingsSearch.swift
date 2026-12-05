@@ -139,8 +139,25 @@ public enum SettingsSearch {
 
     // MARK: The index
 
-    public static let entries: [Entry] = general + suggestions + dictation + personalization + autocorrect + appearance
+    public static let entries: [Entry] = general + suggestions + dictation + personalization + autocorrect + macros + appearance
         + shortcuts + models + privacy + about
+
+    private static let macros: [Entry] = [
+        Entry("macros.enabled", "Macros", keywords: ["slash", "commands", "calculator", "math", "text expansion",
+                                                     "shortcuts", "turn off"]),
+        Entry("macros.category", "Category", section: "Category",
+              keywords: ["triggers", "slash", "character", "prefix", "=", "math", "units", "turn off"]),
+        Entry("macros.dates", "Date and time formats", section: "Category",
+              keywords: ["dates", "times", "format codes", "yyyy", "mmdd", "24h"]),
+        Entry("macros.snippets", "Snippets", section: "Category",
+              keywords: ["text expansion", "signature", "templates", "placeholders", "clipboard"]),
+        Entry("macros.commands", "Model Commands", section: "Category",
+              keywords: ["fix", "grammar", "formal", "shorter", "summary", "tldr", "rewrite", "prompt"]),
+        Entry("macros.examples", "Examples", section: "Examples", keywords: ["date", "units", "convert", "today"]),
+        Entry("macros.ask", "Ask a Model", section: "Category",
+              keywords: ["direct prompts", "prefix", "prompt", "online", "openai", "anthropic", "claude", "gemini",
+                         "deepseek", "openrouter", "api key", "ask"]),
+    ]
 
     private static let general: [Entry] = [
         Entry("general.openAtLogin", "Open at login", section: "Startup",
@@ -371,9 +388,6 @@ public enum SettingsSearch {
         Entry("model.providers", "Providers",
               keywords: ["api key", "online", "openai", "anthropic", "gemini", "deepseek", "openrouter", "ollama",
                          "server", "endpoint", "key"]),
-        Entry("model.directPrompts", "Direct Prompts",
-              keywords: ["prefix", "prompt", "online", "openai", "anthropic", "claude", "gemini", "deepseek",
-                         "openrouter", "api key", "ask"]),
         Entry("model.folder", "Models folder", keywords: ["location", "rescan", "directory", "path"]),
     ]
 
@@ -451,6 +465,12 @@ public enum SettingsSearch {
         PlaceSetting("apps.midSentence", "Mid-sentence suggestion", keywords: ["mid-line"]) { $0.midLineEnabled != nil },
         PlaceSetting("apps.emoticon", "Emoticon to emoji", keywords: ["smiley"]) { $0.emoticonEmojiEnabled != nil },
         PlaceSetting("apps.emoji", "Emoji", keywords: ["emoji suggestions"]) { $0.emojiSearchEnabled != nil },
+        PlaceSetting("apps.macros", "Macros", keywords: ["slash", "snippets", "math", "commands"]) {
+            $0.macrosEnabled != nil
+        },
+        PlaceSetting("apps.macroKinds", "Macro kinds and triggers", keywords: ["slash", "snippets", "math", "commands", "triggers"]) {
+            $0.macroKinds != nil || $0.macroTriggers != nil
+        },
         PlaceSetting("apps.smartQuotes", "Smart quotes", keywords: ["curly quotes"]) { $0.smartQuotesEnabled != nil },
         PlaceSetting("apps.shell", "Suggest shell commands", keywords: ["terminal", "command line"]) {
             $0.shellCommandMode != nil || $0.shellCommandsEnabled != nil

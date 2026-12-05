@@ -46,8 +46,22 @@ public enum PrivacySummary {
         for prompt in s.directPrompts {
             guard case .endpoint(let c) = prompt.source else { continue }
             if EndpointHost.isLoopback(c.baseURL) { local.append(name(c, s)) } else {
-                out.append(Item("Direct Prompts \u{2192} \(prompt.name.isEmpty ? name(c, s) : prompt.name)",
-                                "Only a prompt you type after its prefix, when you press Tab."))
+                out.append(Item("Ask a Model \u{2192} \(prompt.name.isEmpty ? name(c, s) : prompt.name)",
+                                "Only a prompt you type after its name, when you press Tab."))
+            }
+        }
+        for command in s.macros.commands {
+            guard case .endpoint(let c) = command.source else { continue }
+            if EndpointHost.isLoopback(c.baseURL) { local.append(name(c, s)) } else {
+                let what = command.input == .paragraph ? "the paragraph before it" : "the text above it in the box"
+                // Also read the screen: the window's text from screen awareness goes too (up to
+                // `ModelMacro.screenCharacterLimit` characters), when screen awareness has a read there.
+                let sent = command.readsScreen
+                    ? "Its instruction, \(what) and the text on screen in that window (up to "
+                        + "\(ModelMacro.screenCharacterLimit.formatted()) characters, when screen awareness "
+                        + "is on there), only when you press Tab on it."
+                    : "Its instruction and \(what), only when you press Tab on it."
+                out.append(Item("Macro \(s.macros.trigger(for: .commands))\(command.name) \u{2192} \(name(c, s))", sent))
             }
         }
         for server in uniqued(local) {
@@ -59,10 +73,11 @@ public enum PrivacySummary {
         // Any model or server outside Hunch: the Local only switch (job 122) keeps a place's text from it.
         let anyEndpoint = suggest != nil || write != nil
             || s.directPrompts.contains { if case .endpoint = $0.source { true } else { false } }
+            || s.macros.commands.contains { if case .endpoint = $0.source { true } else { false } }
         if anyEndpoint {
             out.append(Item("Local only", "Apps and websites set to Local only in Apps & Sites never send text to an "
                             + "online model: suggestions, autocorrect, Write for me, dictation cleanup and quick "
-                            + "replies there use only Hunch\u{2019}s own model, and Direct Prompts only models on this Mac."))
+                            + "replies there use only Hunch\u{2019}s own model, and macros only models on this Mac."))
         }
         if !s.providers.isEmpty {
             out.append(Item("API keys", "Kept in your Mac\u{2019}s Keychain and sent only to their own service."))
@@ -96,6 +111,7 @@ public enum PrivacySummary {
         + "up; what became of each suggestion and automatic fix (its words, not the rest of your text), kept "
         + "90 days; and what you dictated, with the cleaned text. Also logs timings, sizes and details about the "
         + "fields you type in. Files are in ~/Library/Logs/Hunch and ~/Library/Application Support/Hunch. "
+        + "While Settings is open, Hunch also shows a Dock icon so testing tools can find it. "
         + "Turning this off stops logging; saved logs stay until you delete them in Saved logs."
 
     /// `logsSaved`: whether any saved log is on disk (they stay after Debug logging is turned off).

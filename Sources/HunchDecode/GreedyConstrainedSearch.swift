@@ -280,6 +280,8 @@ final class SearchRun {
         var t = DynamicLengthTrace(startWords: dynamic.startWords, threshold: dynamic.threshold, ceiling: dynamic.ceiling,
                                    roomCharacters: dynamic.ceilingChars, generatedWords: TextRules.wordCount(branch.text),
                                    generatedMean: branch.mean, stop: branch.stop ?? .tokenCap)
+        t.riseTo = dynamic.riseTo
+        t.riseBy = dynamic.riseBy
         if let trimmed, dynamic.startWords != nil, branch.scoredCount > 0 {
             let ordinary = config.trimEnabled
                 ? ConfidenceTrim.trim(text: branch.text, spans: branch.spans, dropLogProb: config.trimDropLogProb,
@@ -561,7 +563,7 @@ final class SearchRun {
         // (an unsure start is cut back after the search, see `trim`).
         if let start = dynamic.startWords {
             if words <= start { return (words, .wordBudget) }
-            return (branch.total + score) / Float(branch.scoredCount + 1) >= dynamic.threshold
+            return (branch.total + score) / Float(branch.scoredCount + 1) >= dynamic.extendBar(forWord: words)
                 ? (words, .wordBudget) : (before, .confidenceStop)
         }
         let value: Float

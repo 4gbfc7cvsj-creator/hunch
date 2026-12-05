@@ -44,6 +44,8 @@ let package = Package(
         .target(name: "HunchEmoji", dependencies: ["HunchCore"]),
         // Shell-command suggestions at a terminal's shell prompt: history lookup, command checks.
         .target(name: "HunchShell", dependencies: ["HunchCore"]),
+        // Inline macros: a trigger and a query (math, units, dates, snippets, model commands). Pure.
+        .target(name: "HunchMacros", dependencies: ["HunchCore"]),
 
         // Executables.
         .executableTarget(
@@ -51,7 +53,7 @@ let package = Package(
             dependencies: [
                 "HunchCore", "HunchPolicy", "HunchPrompt", "HunchText", "HunchSession", "HunchDecode", "HunchModels",
                 "HunchLlama", "HunchEngine", "HunchEndpoint", "HunchFocus", "HunchInput", "HunchOverlay", "HunchSettingsStore", "HunchScreen", "HunchHistory", "HunchEmoji", "HunchShell",
-                "HunchWhisper",
+                "HunchWhisper", "HunchMacros",
             ]
         ),
         .executableTarget(
@@ -71,6 +73,7 @@ let package = Package(
         .testTarget(name: "HunchHistoryTests", dependencies: ["HunchHistory", "HunchCore"]),
         .testTarget(name: "HunchEmojiTests", dependencies: ["HunchEmoji", "HunchCore"]),
         .testTarget(name: "HunchShellTests", dependencies: ["HunchShell", "HunchCore"]),
+        .testTarget(name: "HunchMacrosTests", dependencies: ["HunchMacros", "HunchCore"]),
         .testTarget(name: "HunchFocusTests", dependencies: ["HunchFocus", "HunchPolicy", "HunchCore"]),
         .testTarget(name: "HunchOverlayTests", dependencies: ["HunchOverlay", "HunchCore"]),
         .testTarget(name: "HunchInputTests", dependencies: ["HunchInput", "HunchCore"]),

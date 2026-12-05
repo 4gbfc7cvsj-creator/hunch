@@ -21,8 +21,10 @@ public enum DiagnosticSections {
             why = "the next word wouldn't fit before the text field's right edge"
                 + (t.roomCharacters.map { " (room for about \($0) characters on the caret line)" } ?? "")
         case .confidenceStop:
+            let bar = t.extendBar(forWord: t.generatedWords + 1)
             why = "adding the next word would have taken the average confidence below the threshold of "
-                + "\(CutReason.percent(t.threshold)) (log \(CutReason.log(t.threshold)))"
+                + "\(CutReason.percent(bar)) (log \(CutReason.log(bar)))"
+                + (bar > t.threshold ? ", which rises with length past the first \(t.startWords ?? 1) words" : "")
         case .wordBudget: why = "it reached the \(t.ceiling)-word cap"
         default: why = t.stop.plainWords
         }
@@ -36,7 +38,10 @@ public enum DiagnosticSections {
 
     /// The settings a dynamic-length suggestion ran under and what happened, as a section.
     public static func dynamicLength(_ t: DynamicLengthTrace) -> DiagnosticSection {
-        let threshold = "\(CutReason.percent(t.threshold)) (log \(CutReason.log(t.threshold)))"
+        var threshold = "\(CutReason.percent(t.threshold)) (log \(CutReason.log(t.threshold)))"
+        if let to = t.riseTo, let by = t.riseBy {
+            threshold += ", rising to \(CutReason.percent(to)) (log \(CutReason.log(to))) by word \(by)"
+        }
         var items: [DiagnosticSection.Item] = [
             .init("Starts with", t.startWords.map { "\($0) words, then adds words while the average stays at or above \(threshold)" }
                   ?? "1 word, then adds words while the average stays at or above \(threshold)"),

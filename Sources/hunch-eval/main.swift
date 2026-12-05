@@ -80,6 +80,7 @@ func entry() async -> Int32 {
     case "fit-typist": return runFitTypistCommand(rest)
     case "sim-live": return await runSimLiveCommand(rest)
     case "suite": return await runSuiteCommand(rest)
+    case "length-sim": return runLengthSimCommand(rest)
     case "early-sweep": return await runEarlySweepCommand(rest)
     case "real-cases": return await runRealCasesCommand(rest)
     case "replies-check": return await runRepliesCheckCommand(rest)

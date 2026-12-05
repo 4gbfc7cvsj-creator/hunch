@@ -14,6 +14,8 @@ final class SettingsJump {
     /// Text a `hunch://settings?search=` link asked to type into the sidebar search; the
     /// Settings window takes it (and clears it) when it is open or opens.
     var requestedSearch: String?
+    /// A search result asked for the About popover (the sidebar footer opens it and clears this).
+    var showAbout = false
     /// The anchor drawn highlighted right now.
     private(set) var highlighted: String?
     @ObservationIgnored private var fade: Task<Void, Never>?
@@ -39,8 +41,10 @@ extension View {
 
     /// On a pane's Form: scrolls to the pending search anchor when it belongs to `pane`.
     /// `prepare` runs first, to open a closed group the row sits in.
-    func searchScrollTarget(_ pane: String, prepare: @escaping (String) -> Void = { _ in }) -> some View {
-        modifier(SearchScroll(pane: pane, prepare: prepare))
+    /// `fallback`: an anchor to land on when the result's own row isn't shown (a switch that hides it).
+    func searchScrollTarget(_ pane: String, fallback: String? = nil,
+                            prepare: @escaping (String) -> Void = { _ in }) -> some View {
+        modifier(SearchScroll(pane: pane, fallback: fallback, prepare: prepare))
     }
 }
 
@@ -68,6 +72,7 @@ private struct SearchAnchor: ViewModifier {
 
 private struct SearchScroll: ViewModifier {
     let pane: String
+    let fallback: String?
     let prepare: (String) -> Void
 
     /// The window the pane is in, found by a zero-size AppKit view behind it.
@@ -88,10 +93,12 @@ private struct SearchScroll: ViewModifier {
         // Give a pane that just appeared (or a group that just opened) a moment to lay out its rows.
         Task { @MainActor in
             try? await Task.sleep(for: .milliseconds(150))
-            if let window = host.window, let frame = jump.frames[anchor] {
+            // A row that isn't shown (hidden by a switch) lands on the fallback row instead.
+            let shown = jump.frames[anchor] != nil ? anchor : (fallback.flatMap { jump.frames[$0] != nil ? $0 : nil } ?? anchor)
+            if let window = host.window, let frame = jump.frames[shown] {
                 Self.center(frame, in: window)
             }
-            jump.flash(anchor)
+            jump.flash(shown)
         }
     }
 

@@ -276,7 +276,8 @@ public struct DynamicLengthTrace: Sendable, Equatable {
     /// back. Counts and scores only, never text.
     public var logFields: String {
         func f(_ v: Float) -> String { String(format: "%.2f", Double(v)) }
-        var s = "dyn=start\(startWords.map(String.init) ?? "-"),T\(f(threshold)),cap\(ceiling),room\(roomCharacters.map(String.init) ?? "none")"
+        let rise = riseTo.map { ",rise\(f($0))@\(riseBy.map(String.init) ?? "-")" } ?? ""
+        var s = "dyn=start\(startWords.map(String.init) ?? "-"),T\(f(threshold))\(rise),cap\(ceiling),room\(roomCharacters.map(String.init) ?? "none")"
             + " dynWrote=\(generatedWords) dynMean=\(f(generatedMean)) dynStop=\(stop.rawValue)"
         if let cutBackTo {
             s += " dynCutBack=\(cutBackTo) dynFromMean=\(f(trimmedMean ?? generatedMean)) dynKeptMean=\(keptMean.map(f) ?? "-")"
@@ -287,8 +288,19 @@ public struct DynamicLengthTrace: Sendable, Equatable {
     /// The words it starts with (`DynamicLength.startWords`), the threshold and the room it ran under.
     public var startWords: Int?
     public var threshold: Float
+    /// The rising floor's end bar and the word it's reached by (nil = flat `threshold`).
+    public var riseTo: Float?
+    public var riseBy: Int?
     public var ceiling: Int
     public var roomCharacters: Int?
+    /// The bar word `word` had to meet to be added past the start (the rising floor, else `threshold`).
+    public func extendBar(forWord word: Int) -> Float {
+        var d = DynamicLength(rule: .mean, threshold: threshold, ceiling: ceiling)
+        d.startWords = startWords
+        d.riseTo = riseTo
+        d.riseBy = riseBy
+        return d.extendBar(forWord: word)
+    }
     /// Words written before any cut, and why writing stopped (`room`, `confidenceStop`, `wordBudget`
     /// for the word ceiling, `endOfGeneration`, `newline`, …).
     public var generatedWords: Int
@@ -375,6 +387,19 @@ public struct DynamicLength: Codable, Sendable, Equatable {
     /// would run past the room (`ceilingChars`), and of course when the text has fewer words. A mid-word
     /// suggestion's finished word is word 1.
     public var minWords: Int?
+    /// v2's rising floor (the user's pick, 2026-12-04, docs/features/length-gates-results-20261204.md): past the
+    /// start, the running-mean bar for the next word rises in a straight line from `threshold` at `startWords`
+    /// to `riseTo` at word `riseBy`, then holds. Long suggestions mostly end at 8–9 words; text that stays very
+    /// sure (a quote, a copy) still runs on. nil = the flat `threshold`. The cut-back keeps `threshold`.
+    public var riseTo: Float?
+    public var riseBy: Int?
+
+    /// The running-mean bar word `word` must meet to be added past the start.
+    public func extendBar(forWord word: Int) -> Float {
+        guard let riseTo, let riseBy, let start = startWords, riseBy > start, word > start else { return threshold }
+        let t = min(1, Float(word - start) / Float(riseBy - start))
+        return max(threshold, threshold + (riseTo - threshold) * t)
+    }
 
     public init(rule: Rule = .mean, threshold: Float = -0.5, ceiling: Int = 15, ceilingChars: Int? = nil,
                 budgetMs: Int? = nil, freeWords: Int = 4) {
@@ -388,12 +413,15 @@ public struct DynamicLength: Codable, Sendable, Equatable {
     }
 
     /// The app's dynamic length (crunch job 18, the user's pick 2026-11-28, judged +2.20 words on test vs
-    /// Medium): start with 7 words, extend while the running mean log-prob stays at or above −0.9, else cut
-    /// back toward one word. At most 15 words: judges took nothing past that. The room on the caret line
-    /// (`ceilingChars`) is set per request.
+    /// Medium): start with 7 words, extend while the running mean log-prob stays at or above the bar, else cut
+    /// back toward one word. The bar is −0.9 through word 7 and rises to −0.5 by word 10 (2026-12-04: about one
+    /// unused word less per long suggestion, no measurable loss of taken words). At most 15 words: judges took
+    /// nothing past that. The room on the caret line (`ceilingChars`) is set per request.
     public static let app: DynamicLength = {
         var d = DynamicLength(rule: .mean, threshold: -0.9, ceiling: 15)
         d.startWords = 7
+        d.riseTo = -0.5
+        d.riseBy = 10
         if appMinWords > 1 { d.minWords = appMinWords }
         return d
     }()

@@ -113,6 +113,12 @@ public struct AppPolicy: Codable, Sendable, Equatable {
     public var emoticonEmojiEnabled: Bool
     /// Emoji search after ":" (":smile"). Base value: the general emoji setting.
     public var emojiSearchEnabled: Bool
+    /// Inline macros here; nil (the default) follows Settings → Macros.
+    public var macrosEnabled: Bool? = nil
+    /// Each macro kind on or off here (`MacroKind` raw value keys); a missing kind follows Settings → Macros.
+    public var macroKinds: [String: Bool]? = nil
+    /// Each macro kind's trigger here (`MacroKind` raw value keys); a missing kind uses Settings → Macros'.
+    public var macroTriggers: [String: String]? = nil
     /// Curly or straight quotes as the field already uses (true), or always straight (false),
     /// e.g. for apps that need plain ASCII quotes.
     public var smartQuotesEnabled: Bool
@@ -269,6 +275,12 @@ public struct AppPolicyPatch: Codable, Sendable, Equatable {
     public var emoticonEmojiEnabled: Bool?
     /// Per-app ":" emoji search; nil follows the general emoji setting.
     public var emojiSearchEnabled: Bool?
+    /// Per-app inline macros; nil follows Settings → Macros.
+    public var macrosEnabled: Bool?
+    /// Per-app macro kinds on or off, by `MacroKind` raw value; a missing kind follows the layer below.
+    public var macroKinds: [String: Bool]?
+    /// Per-app macro triggers, by `MacroKind` raw value; a missing kind follows the layer below.
+    public var macroTriggers: [String: String]?
     /// false forces straight quotes in suggestions; nil/true match the field.
     public var smartQuotesEnabled: Bool?
     /// true blocks search fields here; nil/false leave them allowed.

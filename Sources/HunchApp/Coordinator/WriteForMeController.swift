@@ -56,8 +56,11 @@ final class WriteForMeController: WriteForMePanelDelegate {
     private var target: Target?
     /// Voice instructions: what the user said last, shown (editable) in the panel.
     private var spoken: SpokenInstruction?
-    /// An accepted draft is going into the field.
-    private var inserting = false
+    /// An accepted draft (or an answer) is going into the field, or waits for the one before it.
+    private var inserting: Bool { pendingInserts > 0 }
+    private var pendingInserts = 0
+    /// The newest insert: the next one waits for it, so an answer arriving mid-insert isn't dropped.
+    private var insertQueue: Task<Void, Never>?
     private var mode: WriteMode = .write
     private var refinements: [String] = []
     private var previousDraft: String?
@@ -463,29 +466,42 @@ final class WriteForMeController: WriteForMePanelDelegate {
         close()
         self.target = nil
         spoken = nil
-        let text = target.range.insertion(for: draft)
-        reactivate(target.context.app)
-        inserting = true
-        Task {
-            await insert(text, into: target, since: closedAt)
-            inserting = false
-        }
+        enqueueInsert(target.range.insertion(for: draft), into: target, since: closedAt, reactivateApp: true)
     }
 
     /// A direct prompt's answer goes in place of the prefix and prompt (`span`, right before the caret
     /// in `context`), the same way an accepted draft does. Call after the answer panel has closed and
-    /// focus tracking resumed; `closedAt` is when the panel closed.
+    /// focus tracking resumed; `closedAt` is when the panel closed. `reactivateApp`: bring the field's
+    /// app back first (the answer panel had focus); false for a direct command, where focus never left
+    /// and taking it back would pull the user away from wherever they are now. While another insert
+    /// runs this one waits for it, then checks the field as usual.
     func insertAnswer(_ answer: String, replacing span: String, context: TextContext, geometry: CaretGeometry,
-                      policy: AppPolicy, closedAt: ContinuousClock.Instant) {
-        guard !inserting, context.before.hasSuffix(span) else { return }
+                      policy: AppPolicy, closedAt: ContinuousClock.Instant, reactivateApp: Bool = true) {
+        guard context.before.hasSuffix(span) else {
+            Self.log("answer span not before the caret")
+            return
+        }
         let range = WriteRange(source: span, deleteBackward: span.count, deleteForward: 0, replacesSelection: false,
                                textBefore: String(context.before.dropLast(span.count)), textAfter: context.after)
         let target = Target(context: context, geometry: geometry, range: range, policy: policy)
-        reactivate(context.app)
-        inserting = true
-        Task {
-            await insert(range.insertion(for: answer), into: target, since: closedAt)
-            inserting = false
+        enqueueInsert(range.insertion(for: answer), into: target, since: closedAt, reactivateApp: reactivateApp)
+    }
+
+    /// Runs `insert` after any insert still going (each checks the field when its turn comes).
+    private func enqueueInsert(_ text: String, into target: Target, since: ContinuousClock.Instant,
+                               reactivateApp: Bool) {
+        let previous = insertQueue
+        // Nothing ahead: bring the app back now, as before; a queued one does it when its turn comes.
+        if reactivateApp, pendingInserts == 0 { reactivate(target.context.app) }
+        let queued = pendingInserts > 0
+        if queued { Self.log("insert queued behind another") }
+        pendingInserts += 1
+        insertQueue = Task { [weak self] in
+            await previous?.value
+            guard let self else { return }
+            if reactivateApp, queued { self.reactivate(target.context.app) }
+            await self.insert(text, into: target, since: since)
+            self.pendingInserts -= 1
         }
     }
 
@@ -530,7 +546,9 @@ final class WriteForMeController: WriteForMePanelDelegate {
         let deadline = ContinuousClock.now + timeout
         var stable: (text: String, since: ContinuousClock.Instant)?
         while ContinuousClock.now < deadline {
-            if let latest = coordinator.latestSuggestionContext?.context, latest.capturedAt >= since,
+            // Reads where suggestions or macros are on: an Ask answer or a model command's result goes
+            // in with suggestions off too.
+            if let latest = coordinator.latestInsertContext, latest.capturedAt >= since,
                latest.field.pid == field.pid, latest.field.elementHash == field.elementHash {
                 trace.reads += 1
                 trace.lastBefore = latest.before.count
@@ -563,7 +581,7 @@ final class WriteForMeController: WriteForMePanelDelegate {
         guard let fresh = await awaitRead(of: field, since: since, timeout: Self.refocusWait, trace: &trace,
                                           until: { _ in true }) else {
             Self.log("no read of the same field after refocus (latest pid match: "
-                     + "\(coordinator.latestSuggestionContext?.context.field.pid == field.pid))")
+                     + "\(coordinator.latestInsertContext?.field.pid == field.pid))")
             fallBackToClipboard(draft)
             return
         }

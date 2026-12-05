@@ -48,6 +48,8 @@ public struct KeyChord: Codable, Hashable, Sendable {
     public static let optionShiftRight = KeyChord(keyCode: 124, modifiers: 0x80000 | 0x20000)
     public static let optionShiftLeft = KeyChord(keyCode: 123, modifiers: 0x80000 | 0x20000)
     public static let rightArrow = KeyChord(keyCode: 124)
+    public static let downArrow = KeyChord(keyCode: 125)
+    public static let upArrow = KeyChord(keyCode: 126)
     public static let optionRight = KeyChord(keyCode: 124, modifiers: 0x80000)
     public static let controlShiftZ = KeyChord(keyCode: 6, modifiers: 0x40000 | 0x20000)
 }
@@ -185,6 +187,9 @@ public struct ArbiterSnapshot: Sendable, Equatable {
     /// The style keys have something to do here (a style is on); otherwise they reach the app.
     public var styleNextAvailable: Bool = false
     public var stylePreviousAvailable: Bool = false
+    /// A pick list (`:` emoji or `/` macro names) is up under the caret: plain Up/Down move its
+    /// highlight (and the ghost with it). Otherwise the arrows stay the app's.
+    public var pickerActive: Bool = false
     /// At a shell prompt: Right arrow accepts the next word and Option+Right the whole suggestion
     /// (Option+Tab too); Tab stays with the shell.
     public var shellKeys: Bool
@@ -352,6 +357,15 @@ public enum HeldBackFit {
         let ends: Set<Character> = [".", "?", "!", "\u{2026}", "。", "？", "！"]
         guard let last = before.last(where: { !$0.isWhitespace && !closers.contains($0) }) else { return false }
         return ends.contains(last)
+    }
+
+    /// True when "Start suggesting after" is Auto and the line is still in its first three words,
+    /// where `EarlyLineFloor` holds suggestions to a higher bar: most guesses get held back there, so
+    /// the placeholder showed far too often and too early (the user, 2026-12-04). It shows from the
+    /// fourth word on (a half-typed fourth word counts). A fixed start setting is unaffected.
+    public static func inAutoEarlyWords(_ before: String, surface: SurfaceKind, startSetting: Int) -> Bool {
+        guard startSetting == HunchSettings.autoStartWords else { return false }
+        return TypedWords.onCurrentLine(before, surface: surface) < 4
     }
 
     /// True when the placeholder would be drawn over the field's own text, so it must not show:
@@ -639,6 +653,8 @@ public struct HunchSettings: Codable, Sendable, Equatable {
     public var addedModels: [AddedModel]
     /// Direct prompts: the models a typed prefix sends a prompt to (Settings → Performance & Models → Direct Prompts).
     public var directPrompts: [PromptModel] = []
+    /// Inline macros (Settings → Macros): a trigger and a query; Tab takes the result.
+    public var macros = MacroSettings()
     /// Model providers set up once (Settings → Performance & Models → Providers), picked wherever a
     /// model is chosen. Their keys are in the Keychain.
     public var providers: [ProviderAccount] = []

@@ -40,6 +40,10 @@ extension AppPolicy {
         if let v = p.fixesQuotes { r.fixesQuotes = v }
         if let v = p.emoticonEmojiEnabled { r.emoticonEmojiEnabled = v }
         if let v = p.emojiSearchEnabled { r.emojiSearchEnabled = v }
+        if let v = p.macrosEnabled { r.macrosEnabled = v }
+        // Per kind: this layer's entries win over the ones below, the rest stay.
+        if let v = p.macroKinds, !v.isEmpty { r.macroKinds = (r.macroKinds ?? [:]).merging(v) { $1 } }
+        if let v = p.macroTriggers, !v.isEmpty { r.macroTriggers = (r.macroTriggers ?? [:]).merging(v) { $1 } }
         if let v = p.smartQuotesEnabled { r.smartQuotesEnabled = v }
         if let v = p.excludeSearchFields { r.excludeSearchFields = v }
         if let v = p.suggestedRepliesAllowed { r.suggestedRepliesAllowed = v }

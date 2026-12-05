@@ -118,17 +118,14 @@ Run the tests with `swift test`. `scripts/make-dmg.sh` packages the built app as
 
 ## Updates
 
-What's new in **1.0.5** ([download](../../releases/latest)):
+What's new in **1.0.6** ([download](../../releases/latest)):
 
-- **Tone from where you write**: Hunch reads on your Mac whether a conversation is casual or formal and matches it. Styles are now Auto, Casual and Formal (length is dynamic length's job, so Concise and Detailed are gone).
-- **Write for me** answers the other side's newest message in chats and email drafts, and shows a note instead of a draft that only copies the screen.
-- **Online models**: add an online provider with its address and key, and send a prompt to any model by typing its prefix and pressing Tab (Direct Prompts). A new **Local only** switch per app, site and category keeps that place's text on this Mac, and the Privacy pane lists what goes online.
-- **Google Docs in Chrome** gets inline suggestions (turn on Docs' braille support); Gmail's Smart Compose stays out of the way, and Sheets stays quiet while you type a formula.
-- New apps start with Hunch on, with a one-time chip to turn things off (one per browser, not per site).
-- Strong autocorrect keeps fixing while a misspelled word is left, shows it as one correction, and never adds brackets or quotes.
-- **Fix quotes** (Autocorrect → Customizations, off by default): text inside quotation marks stays exactly as you typed it. Turn it on, in general or per app, site and category, to correct quoted words too.
-- Settings: tidier Suggestions and Dictation panes, collapsible Apps & Sites, and a **What's new** sheet the first time Settings opens after an update.
-- Fixes: quick replies no longer offer a copied sender header, avatar initials or timestamp; floating cards hide when you leave the text box; Strong's corrections are dropped less often in slower apps, and Strong no longer rereads a word you put back.
+- **Macros** (Settings → Macros): type a trigger and a macro in any text box, and Tab puts the result in. Math (/5*12, /200+10%), units (/10km to mi), dates (/tmrw, /today mmdd), your own snippets (/sig, with {date}, {clipboard} and {cursor}), model commands that rework the text before them (/fix), and Ask a model (/claude what's…). Each kind has its own switch and trigger, in general or per app, site and category, and macros work with Suggestions off.
+- Direct Prompts are now **Ask a model**: type the trigger and the model's name. Models saved without a prefix stay off until you turn them on.
+- Model commands can also **read the screen** (off by default); the Privacy pane says when that text goes online.
+- A **pick list** under the caret for emoji (:) and macro names (/): arrow keys pick, Tab puts it in, Escape closes. Apps with their own list keep theirs.
+- Settings: a regrouped sidebar, with About in a footer.
+- Long suggestions mostly end at 8–9 words, unless Hunch is very sure, and the blurred placeholder waits for the fourth word on a line when Start suggesting after is Auto.
 
 Earlier versions are on the wiki's [Updates](../../wiki/Updates) page.
 

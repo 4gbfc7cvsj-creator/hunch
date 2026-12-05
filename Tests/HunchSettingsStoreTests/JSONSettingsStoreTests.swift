@@ -346,3 +346,15 @@ private func tempURL() -> URL {
     let on = #"{"autocorrectFixQuotes":true}"#
     #expect(JSONSettingsStore.decodeTolerant(Data(on.utf8))?.autocorrectFixQuotes == true)
 }
+
+@Test func oldAskModelsGetUniqueMacroNames() throws {
+    let id1 = UUID().uuidString, id2 = UUID().uuidString, id3 = UUID().uuidString
+    let json = """
+    {"directPrompts":[
+      {"id":"\(id1)","name":"Claude","prefix":"$\\\\","source":{"local":{}}},
+      {"id":"\(id2)","name":"claude","prefix":"@\\\\","source":{"local":{}}},
+      {"id":"\(id3)","name":"Claude","prefix":"","source":{"local":{}}}]}
+    """
+    let s = try #require(JSONSettingsStore.decodeTolerant(Data(json.utf8)))
+    #expect(s.directPrompts.map(\.command) == ["claude", "claude2", ""])
+}

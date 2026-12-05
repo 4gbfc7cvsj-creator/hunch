@@ -139,6 +139,16 @@ public enum ProviderSync {
             out.source = .endpoint(followed)
             return out
         }
+        // A model command whose provider is gone goes back to this Mac's model (kept, unlike a
+        // direct prompt, because its name and instruction still work).
+        s.macros.commands = s.macros.commands.map { command in
+            guard case .endpoint(let config) = command.source, case .some(let followed) = follow(config) else {
+                return command
+            }
+            var out = command
+            out.source = followed.map { .endpoint($0) } ?? .local
+            return out
+        }
         return s == settings ? nil : s
     }
 }

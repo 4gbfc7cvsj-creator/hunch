@@ -33,6 +33,8 @@ public enum UncategorizedApps {
         p.emojiSearchEnabled = false
         p.smartQuotesEnabled = false
         p.appliesTextReplacements = false
+        // Ask a model used to follow the app's suggestions switch; it stays off here by default.
+        p.macroKinds = [MacroKind.ask.rawValue: false]
         return p
     }()
 

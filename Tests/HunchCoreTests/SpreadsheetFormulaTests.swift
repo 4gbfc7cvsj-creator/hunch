@@ -42,4 +42,18 @@ struct SpreadsheetFormulaScopeTests {
         // The loose shape still holds in a spreadsheet.
         #expect(SpreadsheetFormula.isFormula(before: "=", beforeIsCut: false, inSpreadsheet: true))
     }
+
+    /// Job 132: `=12*7+3` alone in a note is math for Macros; in Numbers it's a formula.
+    @Test func contextPicksTheShapeByApp() {
+        func context(_ bundleID: String, _ before: String, host: String? = nil) -> TextContext {
+            TextContext(app: AppIdentity(bundleID: bundleID, pid: 7, localizedName: "App"),
+                        field: FieldID(pid: 7, elementHash: 1, generation: 1), urlHost: host, before: before,
+                        after: "", metadata: FieldMetadata(surface: .note), contentSignature: 0)
+        }
+        #expect(!SpreadsheetFormula.isFormula(in: context("com.apple.TextEdit", "=12*7+3")))
+        #expect(!SpreadsheetFormula.isFormula(in: context("com.apple.TextEdit", "=")))
+        #expect(SpreadsheetFormula.isFormula(in: context("com.apple.TextEdit", "=SUM(")))
+        #expect(SpreadsheetFormula.isFormula(in: context("com.apple.iWork.Numbers", "=12*7+3")))
+        #expect(SpreadsheetFormula.isFormula(in: context("com.google.Chrome", "=12*7", host: "docs.google.com")))
+    }
 }

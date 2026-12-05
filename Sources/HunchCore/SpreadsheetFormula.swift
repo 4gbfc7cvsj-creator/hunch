@@ -35,6 +35,13 @@ public enum SpreadsheetFormula {
     ///   - beforeIsCut: the field's start is missing from `before` (a long field).
     ///   - inSpreadsheet: the field is in a spreadsheet app or site (`isSpreadsheet`); elsewhere only a clear
     ///     formula counts.
+    /// Whether `context`'s field holds a formula, by the loose shape in spreadsheet apps and sites and the
+    /// strict one elsewhere (so `=12*7+3` alone in a note is math for Macros, not a formula).
+    public static func isFormula(in context: TextContext) -> Bool {
+        isFormula(before: context.before, beforeIsCut: context.beforeIsCut,
+                  inSpreadsheet: isSpreadsheet(bundleID: context.app.bundleID, urlHost: context.urlHost))
+    }
+
     public static func isFormula(before: String, beforeIsCut: Bool, inSpreadsheet: Bool = true) -> Bool {
         // One line only: a formula has no line breaks, and a note that starts with one goes on.
         guard !beforeIsCut, before.contains("="), !before.contains(where: \.isNewline) else { return false }

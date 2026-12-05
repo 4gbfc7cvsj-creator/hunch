@@ -288,6 +288,8 @@ public final class JSONSettingsStore: SettingsStoring {
               var settings = try? decoder.decode(HunchSettings.self, from: d) else { return nil }
         // Concise and Detailed no longer ship: unedited saved copies go.
         settings.suggestionStyles = SuggestionStyle.droppingUneditedRetired(settings.suggestionStyles)
+        // Two Ask models can't share a macro name (files from before macros derived them from the names).
+        settings.directPrompts = PromptModel.uniquingCommands(settings.directPrompts)
         return settings
     }
 

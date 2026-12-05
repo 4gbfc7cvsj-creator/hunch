@@ -41,10 +41,19 @@ public enum CategoryMigration {
         clear(\.fixesPunctuation)
         clear(\.fixConfusedWordsAllowed)
         clear(\.fixesQuotes)
-        clear(\.emoticonEmojiEnabled); clear(\.emojiSearchEnabled); clear(\.smartQuotesEnabled)
+        clear(\.emoticonEmojiEnabled); clear(\.emojiSearchEnabled); clear(\.macrosEnabled); clear(\.smartQuotesEnabled)
         clear(\.writeShape); clear(\.writeCustomShapeID); clear(\.overlay)
         clear(\.screenContextAllowed); clear(\.learningAllowed); clear(\.personalInfoAllowed)
         clear(\.appearance)
+        // Per-kind macro entries: drop the ones the category already sets the same way.
+        if let mine = p.macroKinds {
+            let kept = mine.filter { category.macroKinds?[$0.key] != $0.value }
+            p.macroKinds = kept.isEmpty ? nil : kept
+        }
+        if let mine = p.macroTriggers {
+            let kept = mine.filter { category.macroTriggers?[$0.key] != $0.value }
+            p.macroTriggers = kept.isEmpty ? nil : kept
+        }
         if let k = p.layerAcceptWordKey, k == category.layerAcceptWordKey { p.acceptWordKey = nil; p.tabAcceptEnabled = nil }
         if let m = p.layerShellCommandMode, m == category.layerShellCommandMode {
             p.shellCommandMode = nil; p.shellCommandsEnabled = nil

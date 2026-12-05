@@ -1,8 +1,62 @@
 import SwiftUI
 
-/// About: version and credits for the third-party data Hunch ships.
-struct AboutPane: View {
+/// About, at the bottom of the Settings sidebar: a grey "About" with an info icon. Like `InfoTip`,
+/// the pointer on it shows the version and credits in a popover and a click keeps it open (so its
+/// License notices button can be clicked). A search result for About opens it too.
+struct AboutFooter: View {
+    @State private var showing = false
+    @State private var pinned = false
     @State private var showingNotices = false
+    private let jump = SettingsJump.shared
+
+    var body: some View {
+        HStack {
+            Button {
+                pinned = !showing || !pinned
+                showing = pinned
+            } label: {
+                HStack(spacing: 4) {
+                    Image(systemName: "info.circle")
+                    Text("About")
+                }
+                .font(.callout)
+                .foregroundStyle(.secondary)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.borderless)
+            .onHover { inside in
+                if inside { showing = true } else if !pinned { showing = false }
+            }
+            .popover(isPresented: Binding(get: { showing },
+                                          set: { showing = $0; if !$0 { pinned = false } }),
+                     arrowEdge: .trailing) {
+                AboutContent(showNotices: {
+                    showing = false
+                    pinned = false
+                    showingNotices = true
+                })
+            }
+            .accessibilityLabel("About Hunch")
+            Spacer()
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 10)
+        .onAppear(perform: takeRequest)
+        .onChange(of: jump.showAbout) { takeRequest() }
+        .sheet(isPresented: $showingNotices) { NoticesSheet() }
+    }
+
+    private func takeRequest() {
+        guard jump.showAbout else { return }
+        jump.showAbout = false
+        pinned = true
+        showing = true
+    }
+}
+
+/// The About popover: version and credits for the third-party data Hunch ships.
+private struct AboutContent: View {
+    var showNotices: () -> Void
 
     private var version: String {
         let info = Bundle.main.infoDictionary
@@ -12,26 +66,26 @@ struct AboutPane: View {
     }
 
     var body: some View {
-        Form {
-            Section {
-                LabeledContent("Version", value: version)
-                .searchAnchor("about.version")
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .firstTextBaseline) {
+                Text("Hunch").font(.headline)
+                Text("Version \(version)").foregroundStyle(.secondary).textSelection(.enabled)
+                    .searchAnchor("about.version")
             }
-            Section("Acknowledgements") {
-                Text("Hunch's list of common English words, which keeps everyday words from being learned, "
-                     + "is built from these word lists:")
-                credit("12dicts", "by Alan Beale, public domain. Frequency bands for everyday words.")
-                credit("AGID", "by Kevin Atkinson. Plurals and verb forms (uses WordNet 1.6, Princeton University).")
-                credit("SCOWL", "by Kevin Atkinson. Keeps only ordinary lowercase words.")
-                LabeledContent("License notices") {
-                    Button("Show…") { showingNotices = true }
-                }
+            Divider()
+            Text("Acknowledgements").font(.subheadline.weight(.semibold))
+            Text("Hunch's list of common English words, which keeps everyday words from being learned, "
+                 + "is built from these word lists:")
+            credit("12dicts", "by Alan Beale, public domain. Frequency bands for everyday words.")
+            credit("AGID", "by Kevin Atkinson. Plurals and verb forms (uses WordNet 1.6, Princeton University).")
+            credit("SCOWL", "by Kevin Atkinson. Keeps only ordinary lowercase words.")
+            Button("License Notices…", action: showNotices)
                 .searchAnchor("about.licenses")
-            }
         }
-        .formStyle(.grouped)
-        .searchScrollTarget("about")
-        .sheet(isPresented: $showingNotices) { NoticesSheet() }
+        .font(.callout)
+        .fixedSize(horizontal: false, vertical: true)
+        .frame(width: 320, alignment: .leading)
+        .padding(14)
     }
 
     private func credit(_ name: String, _ detail: String) -> some View {

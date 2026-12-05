@@ -114,7 +114,7 @@ public enum HunchURLCommand {
         case wakeChromiumAX, omitSurfaceContext, screenContextAllowed, learningAllowed, personalInfoAllowed
         case autocorrectEnabled, autocorrectStrength, fixAutomaticallyAllowed, autoCapitalizationAllowed
         case fixesPunctuation, fixConfusedWordsAllowed, fixesQuotes, leavesChatShorthand, appliesTextReplacements
-        case emoticonEmojiEnabled, emojiSearchEnabled, smartQuotesEnabled, excludeSearchFields, suggestedRepliesAllowed
+        case emoticonEmojiEnabled, emojiSearchEnabled, macrosEnabled, smartQuotesEnabled, excludeSearchFields, suggestedRepliesAllowed
         case nonBreakingSpaces, spaceAsKeyEvent, backspaceAfterPaste, greySuggestionColorEnabled
         case length, shellCommandMode, writeShape, acceptWordKey, acceptFullKey
     }
@@ -189,6 +189,7 @@ public enum HunchURLCommand {
             case (.appliesTextReplacements, .bool(let b)): patch.appliesTextReplacements = b
             case (.emoticonEmojiEnabled, .bool(let b)): patch.emoticonEmojiEnabled = b
             case (.emojiSearchEnabled, .bool(let b)): patch.emojiSearchEnabled = b
+            case (.macrosEnabled, .bool(let b)): patch.macrosEnabled = b
             case (.smartQuotesEnabled, .bool(let b)): patch.smartQuotesEnabled = b
             case (.excludeSearchFields, .bool(let b)): patch.excludeSearchFields = b
             case (.suggestedRepliesAllowed, .bool(let b)): patch.suggestedRepliesAllowed = b
@@ -232,6 +233,7 @@ public enum HunchURLCommand {
             case .appliesTextReplacements: patch.appliesTextReplacements = nil
             case .emoticonEmojiEnabled: patch.emoticonEmojiEnabled = nil
             case .emojiSearchEnabled: patch.emojiSearchEnabled = nil
+            case .macrosEnabled: patch.macrosEnabled = nil
             case .smartQuotesEnabled: patch.smartQuotesEnabled = nil
             case .excludeSearchFields: patch.excludeSearchFields = nil
             case .suggestedRepliesAllowed: patch.suggestedRepliesAllowed = nil

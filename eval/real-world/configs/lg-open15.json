@@ -1,0 +1,1 @@
+{ "name": "lg-open15", "model": "$M/gemma-4-E4B-it.i1-Q5_K_M.gguf", "args": ["--dynamic", "mean:-99:15", "--dynamic-start", "7", "--trim", "off", "--floor", "-99"], "seeds": "1,2", "replies": false }

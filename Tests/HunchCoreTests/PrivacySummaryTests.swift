@@ -143,8 +143,20 @@ import Testing
         s.directPrompts = [PromptModel(name: "Ask Claude", prefix: "$\\", source: .endpoint(openAI)),
                            PromptModel(name: "Local", prefix: "$$", source: .local)]
         s.providers = [ProviderAccount(kind: .openAI, baseURL: openAI.baseURL)]
-        #expect(labels(s).contains("Direct Prompts \u{2192} Ask Claude"))
-        #expect(!labels(s).contains("Direct Prompts \u{2192} Local"))
+        #expect(labels(s).contains("Ask a Model \u{2192} Ask Claude"))
+        #expect(!labels(s).contains("Ask a Model \u{2192} Local"))
         #expect(labels(s).contains("API keys"))
+    }
+
+    /// A model command with "Also read the screen" sends screen text online: the row must say so.
+    @Test func onlineCommandReadingTheScreenSaysSo() throws {
+        var s = HunchSettings()
+        s.macros.commands = [ModelMacro(name: "tldr", label: "TL;DR", instruction: "Sum up.", input: .allAbove,
+                                        source: .endpoint(openAI), readsScreen: true),
+                             ModelMacro(name: "fix", label: "Fix", instruction: "Fix.", source: .endpoint(openAI))]
+        let screen = try #require(leaves(s).first { $0.label?.contains("tldr") == true })
+        #expect(screen.text.contains("text on screen"))
+        let plain = try #require(leaves(s).first { $0.label?.contains("fix") == true })
+        #expect(!plain.text.contains("screen"))
     }
 }

@@ -43,9 +43,11 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
          models: ModelsPaneModel = ModelsPaneModel(), learning: LearningPaneModel = LearningPaneModel(),
          policiesChanged: @escaping () -> Void = {},
          settingsChanged: @escaping (HunchSettings) -> Void = { _ in }) {
+        let dockRelay = DockRelay()
         let settingsModel = SettingsModel(store: store) { s in
             resolver?.setCompletionsEnabledByDefault(s.completionsEnabledByDefault)
             settingsChanged(s)
+            dockRelay.update()
         }
         self.settingsModel = settingsModel
         self.modelsPane = models
@@ -65,6 +67,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         window.setFrameAutosaveName("HunchSettings")
         super.init(window: window)
         window.delegate = self
+        dockRelay.update = { [weak self] in self?.updateDockIcon() }
         if models.chooseFolder == nil {
             models.chooseFolder = { [weak self] in self?.pickFolder() }
         }
@@ -113,7 +116,25 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         if window?.isMiniaturized == true { window?.deminiaturize(nil) }
         window?.makeKeyAndOrderFront(nil)
         window?.orderFrontRegardless()
+        updateDockIcon()
         showWhatsNewIfNeeded()
+    }
+
+    func windowWillClose(_ notification: Notification) {
+        updateDockIcon(closing: true)
+    }
+
+    /// With debug logging on, Hunch shows a Dock icon while Settings is open. Computer-use tools only
+    /// find a running app that has a Dock icon (and skip LSUIElement apps), so this lets them drive the
+    /// window. Without debug logging, and once Settings closes, Hunch stays menu-bar only.
+    private func updateDockIcon(closing: Bool = false) {
+        let open = !closing && window?.isVisible == true
+        let wanted: NSApplication.ActivationPolicy =
+            open && settingsModel.settings.debugLogging ? .regular : .accessory
+        guard NSApp.activationPolicy() != wanted else { return }
+        NSApp.setActivationPolicy(wanted)
+        // Going back to accessory deactivates the app; keep the open window in front.
+        if open { window?.makeKeyAndOrderFront(nil) }
     }
 
     /// The first time Settings opens after an update: the new versions' notes, once.
@@ -250,10 +271,11 @@ private final class ModelFileChoice: NSObject {
 }
 
 private enum SettingsPane: String, CaseIterable, Identifiable {
-    case general, suggestions, dictation, personalization, autocorrect, appearance, shortcuts, apps, model, privacy, about
+    case general, suggestions, dictation, autocorrect, macros, personalization, appearance, apps, shortcuts, model, privacy
     var id: String { rawValue }
 
-    /// Old persisted values ("writing", "learning", "context") open Personalization; "endpoint" opens Model.
+    /// Old persisted values ("writing", "learning", "context") open Personalization; "endpoint" opens
+    /// Model; "about" (now the sidebar's footer) opens General.
     init(stored raw: String) {
         switch raw {
         case "writing", "learning", "context": self = .personalization
@@ -270,11 +292,11 @@ private enum SettingsPane: String, CaseIterable, Identifiable {
         case .appearance: "Appearance"
         case .personalization: "Personalization"
         case .autocorrect: "Autocorrect"
+        case .macros: "Macros"
         case .shortcuts: "Shortcuts"
         case .apps: "Apps & Sites"
         case .model: "Performance & Models"
         case .privacy: "Privacy & Data"
-        case .about: "About"
         }
     }
 
@@ -286,11 +308,11 @@ private enum SettingsPane: String, CaseIterable, Identifiable {
         case .appearance: "paintbrush.fill"
         case .personalization: "sparkles"
         case .autocorrect: "text.badge.checkmark"
+        case .macros: "text.badge.plus"
         case .shortcuts: "command"
         case .apps: "square.grid.2x2"
         case .model: "cpu"
         case .privacy: "hand.raised.fill"
-        case .about: "info.circle.fill"
         }
     }
 
@@ -302,17 +324,17 @@ private enum SettingsPane: String, CaseIterable, Identifiable {
         case .appearance: .teal
         case .personalization: .purple
         case .autocorrect: .green
+        case .macros: .yellow
         case .shortcuts: .pink
         case .apps: .orange
         case .model: .indigo
         case .privacy: .blue
-        case .about: .gray
         }
     }
 
     static let groups: [[SettingsPane]] = [
-        [.general, .suggestions, .dictation, .personalization, .autocorrect, .appearance, .shortcuts],
-        [.apps, .model, .privacy, .about],
+        [.general, .suggestions, .dictation, .autocorrect, .macros],
+        [.personalization, .appearance, .apps, .shortcuts, .model, .privacy],
     ]
 }
 
@@ -395,6 +417,8 @@ private struct SettingsRoot: View {
         pickedResult = result.id
         let jump = SettingsJump.shared
         switch result.target {
+        case .anchor(let anchor) where SettingsSearch.pane(of: anchor) == "about":
+            jump.showAbout = true
         case .anchor(let anchor):
             selectedRaw = SettingsPane(stored: SettingsSearch.pane(of: anchor)).rawValue
             jump.pending = anchor
@@ -450,10 +474,19 @@ private struct SettingsRoot: View {
                         }
                     }
                 }
+                // About is the sidebar's footer, not a pane: its results open the footer's popover.
+                if let about = byPane["about"] {
+                    Section("About") {
+                        ForEach(about) { result in
+                            SettingsSearchResultRow(result: result).tag(SidebarItem.result(result.id))
+                        }
+                    }
+                }
             }
             .overlay {
-                if panes.isEmpty { ContentUnavailableView.search(text: lowered) }
+                if panes.isEmpty && byPane["about"] == nil { ContentUnavailableView.search(text: lowered) }
             }
+            .safeAreaInset(edge: .bottom, spacing: 0) { AboutFooter() }
         } else {
             List(selection: listSelection) {
                 ForEach(Array(SettingsPane.groups.enumerated()), id: \.offset) { _, group in
@@ -464,6 +497,7 @@ private struct SettingsRoot: View {
                     }
                 }
             }
+            .safeAreaInset(edge: .bottom, spacing: 0) { AboutFooter() }
         }
     }
 
@@ -475,11 +509,16 @@ private struct SettingsRoot: View {
         case .appearance: AppearancePane(model: settings)
         case .personalization: PersonalizationPane(model: settings, learning: learning, screen: screen, models: models)
         case .autocorrect: AutocorrectPane(model: settings)
+        case .macros: MacrosPane(model: settings)
         case .shortcuts: ShortcutsPane(model: settings)
         case .apps: AppsPane(model: apps)
         case .model: ModelsPane(model: models, endpoints: endpoints, settings: settings)
         case .privacy: PrivacyDataPane(model: settings)
-        case .about: AboutPane()
         }
     }
+}
+
+/// Lets the settings-change callback, built before `self` exists, reach the window controller.
+private final class DockRelay {
+    var update: () -> Void = {}
 }

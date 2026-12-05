@@ -153,6 +153,19 @@ import Testing
         }
     }
 
+    /// Auto start: no placeholder during a line's first three words; from the fourth on it may show.
+    @Test func noPlaceholderInAutoEarlyWords() {
+        let auto = HunchSettings.autoStartWords
+        for s in ["", "I", "I am", "I am a", "I am a ", "Done.\nOne two three"] {
+            #expect(HeldBackFit.inAutoEarlyWords(s, surface: .unknown, startSetting: auto), "\(s)")
+        }
+        for s in ["I am a te", "I am a test ", "One two three four five"] {
+            #expect(!HeldBackFit.inAutoEarlyWords(s, surface: .unknown, startSetting: auto), "\(s)")
+        }
+        // A fixed start setting keeps the old behavior.
+        #expect(!HeldBackFit.inAutoEarlyWords("I am", surface: .unknown, startSetting: 2))
+    }
+
     /// Job 65: typing mid-sentence in a chat box, the blurred placeholder covered the words after the caret.
     @Test func noPlaceholderOverFollowingText() {
         // Mid-line: words after the caret on its line, inline or card.

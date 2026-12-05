@@ -391,6 +391,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             coordinator.ownPanelBusy = { [weak prompts, weak writeForMe] in
                 prompts?.isGeneratingLocally == true || writeForMe?.isDraftingLocally == true
             }
+            coordinator.directCommandStart = { [weak prompts] in prompts?.directCommandStart }
+            coordinator.cancelDirectCommand = { [weak prompts] in prompts?.cancelDirect() }
         }
 
         replies = SuggestedRepliesController(

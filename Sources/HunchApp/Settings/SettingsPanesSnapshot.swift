@@ -26,6 +26,7 @@ enum SettingsPanesSnapshot {
             ("personalization", AnyView(PersonalizationPane(model: model, learning: LearningPaneModel(),
                                                              screen: ScreenPaneModel(settings: model), models: models))),
             ("autocorrect", AnyView(AutocorrectPane(model: model))),
+            ("macros", AnyView(MacrosPane(model: model))),
             ("appearance", AnyView(AppearancePane(model: model))),
             ("shortcuts", AnyView(ShortcutsPane(model: model))),
             ("privacy", AnyView(PrivacyDataPane(model: model))),

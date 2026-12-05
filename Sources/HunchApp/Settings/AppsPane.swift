@@ -1024,11 +1024,21 @@ private struct CategoryRow: View {
 
 private enum Tri: Hashable { case inherit, on, off }
 
+/// The search anchor for a list of rows goes on its first row (an anchor on a `ForEach` marks nothing).
+private struct FirstKindAnchor: ViewModifier {
+    let isFirst: Bool
+    func body(content: Content) -> some View {
+        if isFirst { content.searchAnchor("apps.macroKinds") } else { content }
+    }
+}
+
 private struct PatchEditor: View {
     let model: AppsModel
     let key: PolicyKey
     @State private var replay = 0
     @State private var confirmDelete = false
+    /// Bumped when a typed macro trigger is refused, so the field shows the stored trigger again.
+    @State private var triggerRefresh = 0
     @State private var advancedInsertionOpen = false
     @State private var advancedAppearanceOpen = false
     @State private var open: Set<Part> = PatchEditor.snapshotOpensContext ? [.context]
@@ -1040,7 +1050,7 @@ private struct PatchEditor: View {
 
     /// The editor's sections, each closed until clicked.
     fileprivate enum Part: Hashable {
-        case suggestions, writeForMe, autocorrect, context, appearance
+        case suggestions, writeForMe, autocorrect, context, macros, appearance
 
         /// The section a search anchor's row sits in.
         init?(anchor: String) {
@@ -1053,6 +1063,7 @@ private struct PatchEditor: View {
                  "confused", "shorthand", "textReplacements": self = .autocorrect
             case "writeShape": self = .writeForMe
             case "screenContext", "learning", "personalInfo", "instructions", "tone": self = .context
+            case "macros", "macroKinds": self = .macros
             case "display", "look", "textSize", "verticalOffset": self = .appearance
             default: return nil
             }
@@ -1192,6 +1203,7 @@ private struct PatchEditor: View {
                         }
                     }
                 }
+                macrosSection(base)
             } else {
                 Section {
                     DisclosureGroup(isExpanded: openBinding(.context)) {
@@ -1214,6 +1226,7 @@ private struct PatchEditor: View {
                         FooterText(Self.canvasScreenContextWarning(globalOn: model.generalSettings.screenContextEnabled))
                     }
                 }
+                macrosSection(base)
                 appearanceSection(base)
             }
             Section {
@@ -1231,6 +1244,117 @@ private struct PatchEditor: View {
             Button("Delete", role: .destructive) { model.deleteCategory(categoryKeyName) }
         } message: {
             Text("Its settings are deleted and its apps and websites move to No category. What Hunch learned there is kept.")
+        }
+    }
+
+    // MARK: Macros
+
+    /// Macros here: the switch, then each kind's trigger and on/off (Settings → Macros → Category).
+    /// Works with suggestions off, so it never greys out with them.
+    @ViewBuilder private func macrosSection(_ base: InheritedPolicy?) -> some View {
+        let general = model.generalSettings.macros
+        let fromCategory = model.categoryPatch(for: key)
+        let on = model.patch(key).macrosEnabled ?? fromCategory?.macrosEnabled ?? base?.macros ?? general.enabled
+        Section {
+            DisclosureGroup(isExpanded: openBinding(.macros)) {
+                tri("Macros", \.macrosEnabled, general.enabled ? base?.macros : false, allowOn: general.enabled)
+                    .searchAnchor("apps.macros")
+                if general.enabled {
+                    // Indented under the switch: each kind is part of it.
+                    ForEach(MacroKind.allCases) { kind in
+                        macroKindRow(kind, base: base, category: fromCategory, general: general)
+                            .padding(.leading, 20)
+                            .modifier(FirstKindAnchor(isFirst: kind == MacroKind.allCases.first))
+                    }
+                    .disabled(!on)
+                }
+            } label: {
+                DisclosureBarLabel("Macros", isOpen: openBinding(.macros))
+            }
+        } footer: {
+            if !general.enabled {
+                FooterText("Macros are off in \(SettingsLinks.md("Macros", "macros.enabled")).")
+            } else if !on {
+                FooterText("Macros are off here, so the settings below don\u{2019}t apply.")
+            } else if let note = macroClashNote(base: base, category: fromCategory, general: general) {
+                FooterText(note)
+            } else if open.contains(.macros) {
+                FooterText("Tips: Leave a trigger empty to use the one from "
+                           + "\(SettingsLinks.md("Macros", "macros.category")); type a character to use your own here.")
+            }
+        }
+    }
+
+    /// A warning when this app's triggers put two macros with one name on one trigger, or nil.
+    private func macroClashNote(base: InheritedPolicy?, category: AppPolicyPatch?, general: MacroSettings) -> String? {
+        let own = model.patch(key)
+        func trigger(_ kind: MacroKind) -> String {
+            let raw = kind.rawValue
+            return own.macroTriggers?[raw] ?? base?.macroTriggers[kind]
+                ?? category?.macroTriggers?[raw] ?? general.trigger(for: kind)
+        }
+        func isOn(_ kind: MacroKind) -> Bool {
+            own.macroKinds?[kind.rawValue] ?? base?.macroKinds[kind]
+                ?? category?.macroKinds?[kind.rawValue] ?? general.isOn(kind)
+        }
+        return MacroNames.clashNote(MacroNames.clashes(in: general, asks: model.generalSettings.directPrompts,
+                                                       triggerOf: trigger, isOn: isOn))
+    }
+
+    /// One macro kind here: its own trigger (empty shows the inherited one, greyed) and Default/On/Off.
+    private func macroKindRow(_ kind: MacroKind, base: InheritedPolicy?, category: AppPolicyPatch?,
+                              general: MacroSettings) -> some View {
+        let raw = kind.rawValue
+        let inheritedTrigger = base?.macroTriggers[kind]
+            ?? category?.macroTriggers?[raw] ?? general.trigger(for: kind)
+        let categoryOn = category?.macroKinds?[raw]
+        let inheritedOn = base?.macroKinds[kind] ?? categoryOn ?? general.isOn(kind)
+        let trigger = Binding<String>(
+            get: { _ = triggerRefresh; return model.patch(key).macroTriggers?[raw] ?? "" },
+            set: { typed in
+                let value = String(typed.trimmingCharacters(in: .whitespaces).suffix(1))
+                guard value.isEmpty || MacroSettings.isUsableTrigger(value) else {
+                    triggerRefresh += 1  // the field goes back to the stored trigger
+                    return
+                }
+                model.edit(key) { p in
+                    var map = p.macroTriggers ?? [:]
+                    map[raw] = value.isEmpty || value == inheritedTrigger ? nil : value
+                    p.macroTriggers = map.isEmpty ? nil : map
+                }
+            })
+        let state = Binding<Tri>(
+            get: {
+                switch model.patch(key).macroKinds?[raw] {
+                case nil: .inherit; case true?: .on; case false?: .off
+                }
+            },
+            set: { v in
+                model.edit(key) { p in
+                    var map = p.macroKinds ?? [:]
+                    map[raw] = v == .inherit ? nil : v == .on
+                    p.macroKinds = map.isEmpty ? nil : map
+                }
+            })
+        return LabeledContent {
+            HStack(spacing: 8) {
+                TextField("", text: trigger, prompt: Text(inheritedTrigger))
+                    .labelsHidden()
+                    .font(.body.monospaced())
+                    .multilineTextAlignment(.center)
+                    .frame(width: 44)
+                    .help("Trigger here; empty uses \(inheritedTrigger)")
+                Picker("", selection: state) {
+                    Text(defaultLabel(inheritedOn ? "On" : "Off",
+                                      from: categoryOn == nil ? nil : model.category(key))).tag(Tri.inherit)
+                    Text("On").tag(Tri.on)
+                    Text("Off").tag(Tri.off)
+                }
+                .labelsHidden()
+                .fixedSize()
+            }
+        } label: {
+            Text(kind.title)
         }
     }
 
@@ -1298,10 +1422,13 @@ private struct PatchEditor: View {
         }
         .searchAnchor("apps.localOnly")
     }
-    static let localOnlyInfo = "Text typed here never goes to an online model or another server. Suggestions, "
-        + "autocorrect, Write for me, dictation cleanup and quick replies use only Hunch\u{2019}s own model on this "
-        + "Mac, and Direct Prompts here offer only models on this Mac. Where no model is on this Mac, those "
-        + "features don\u{2019}t work here."
+    static let localOnlyInfo = "Text typed here never goes to an online model or another server. "
+        + "\(SettingsLinks.md("Suggestions", "suggestions.enabled")), "
+        + "\(SettingsLinks.md("Autocorrect", "autocorrect")), Write for me, "
+        + "\(SettingsLinks.md("dictation", "dictation.enabled")) cleanup and quick replies use only Hunch\u{2019}s "
+        + "own model on this Mac, and \(SettingsLinks.md("macros", "macros.enabled")) here (Ask a Model, model "
+        + "commands) use only models on this Mac. Where no model is on this Mac, those features "
+        + "don\u{2019}t work here."
 
     private var memberList: String {
         let names = model.members(of: categoryKeyName).map(model.title)

@@ -33,6 +33,12 @@ public struct InheritedPolicy: Sendable, Equatable {
     public var fixesQuotes: Bool
     public var emoticonEmoji: Bool
     public var emojiSearch: Bool
+    /// Inline macros: the layer's value, else Settings → Macros (off there turns them off everywhere).
+    public var macros: Bool
+    /// Each macro kind on or off from below, ending at Settings → Macros.
+    public var macroKinds: [MacroKind: Bool]
+    /// Each macro kind's trigger from below, ending at Settings → Macros.
+    public var macroTriggers: [MacroKind: String]
     public var smartQuotes: Bool
     public var excludeSearchFields: Bool
     /// Suggested replies: on here and on in General.
@@ -89,6 +95,16 @@ public struct InheritedPolicy: Sendable, Equatable {
         fixesQuotes = p.fixesQuotes ?? settings.autocorrectFixQuotes
         emoticonEmoji = p.emoticonEmojiEnabled
         emojiSearch = p.emojiSearchEnabled
+        macros = settings.macros.enabled && (p.macrosEnabled ?? true)
+        var kinds: [MacroKind: Bool] = [:]
+        var triggers: [MacroKind: String] = [:]
+        for kind in MacroKind.allCases {
+            kinds[kind] = p.macroKinds?[kind.rawValue] ?? settings.macros.isOn(kind)
+            triggers[kind] = p.macroTriggers?[kind.rawValue].flatMap { MacroSettings.isUsableTrigger($0) ? $0 : nil }
+                ?? settings.macros.trigger(for: kind)
+        }
+        macroKinds = kinds
+        macroTriggers = triggers
         smartQuotes = p.smartQuotesEnabled
         excludeSearchFields = p.excludeSearchFields
         suggestedReplies = settings.suggestedRepliesEnabled && p.suggestedRepliesAllowed

@@ -113,12 +113,15 @@ import Testing
 
 /// Dynamic length v2: start length first, then extend while the mean holds, or cut back to one word.
 @Suite struct DynamicStartTests {
-    private func run(_ script: [String: [(String, Float)]], start: Int, threshold: Float, room: Int? = nil) throws -> String {
+    private func run(_ script: [String: [(String, Float)]], start: Int, threshold: Float, room: Int? = nil,
+                     rise: (to: Float, by: Int)? = nil) throws -> String {
         var c = DecodeConfig(minWords: 1, maxWords: 2, minMeanLogProb: -10, wordStartMinFirstLogProb: nil,
                              midWordMinMeanLogProb: nil, stopAtSentenceEnd: false, trimEnabled: false)
         c.maxTokens = 48
         var d = DynamicLength(rule: .mean, threshold: threshold, ceiling: 15, ceilingChars: room)
         d.startWords = start
+        d.riseTo = rise?.to
+        d.riseBy = rise?.by
         c.dynamicLength = d
         return try #require(try GreedyConstrainedSearch().searchScored(in: FakeSession(script: makeScript(script)), requiredPrefix: [],
                                                                       config: c, bias: LearnedBias()) { _ in }.first).candidate.text
@@ -129,6 +132,32 @@ import Testing
     ]
     @Test func confidentStartExtends() throws {
         #expect(try run(sure, start: 2, threshold: -0.5) == " one two three four red apple")
+    }
+    // MARK: rising floor (2026-12-04)
+
+    private let steady: [String: [(String, Float)]] = [
+        "": [(" one", -0.3)], " one": [(" two", -0.3)], " one two": [(" three", -0.3)],
+        " one two three": [(" four", -0.3)], " one two three four": [(" red", -0.3)],
+    ]
+    @Test func flatThresholdLetsSteadyTextRun() throws {
+        #expect(try run(steady, start: 2, threshold: -0.5) == " one two three four red")
+    }
+    @Test func risingFloorStopsSteadyTextOnceTheBarPassesIt() throws {
+        // Bar −0.5 through word 2, −0.35 for word 3, −0.2 from word 4: the mean of −0.3 passes word 3 only.
+        #expect(try run(steady, start: 2, threshold: -0.5, rise: (-0.2, 4)) == " one two three")
+    }
+    @Test func risingFloorLetsVerySureTextRunOn() throws {
+        #expect(try run(sure, start: 2, threshold: -0.5, rise: (-0.2, 4)) == " one two three four red apple")
+    }
+    @Test func extendBarRisesThenHolds() {
+        let app = DynamicLength.app
+        #expect(app.extendBar(forWord: 7) == -0.9)
+        #expect(abs(app.extendBar(forWord: 8) - (-0.9 + 0.4 / 3)) < 0.0001)
+        #expect(abs(app.extendBar(forWord: 10) - (-0.5)) < 0.0001)
+        #expect(abs(app.extendBar(forWord: 15) - (-0.5)) < 0.0001)
+        var flat = app
+        flat.riseTo = nil
+        #expect(flat.extendBar(forWord: 12) == -0.9)
     }
     @Test func roomStopsTheExtension() throws {
         #expect(try run(sure, start: 2, threshold: -0.5, room: 12) == " one two three")
@@ -292,6 +321,7 @@ import Testing
         let json = #"{"rule":"mean","threshold":-0.9,"ceiling":15,"freeWords":4,"startWords":7}"#
         let d = try JSONDecoder().decode(DynamicLength.self, from: Data(json.utf8))
         #expect(d.minWords == nil)
+        #expect(d.riseTo == nil && d.extendBar(forWord: 12) == -0.9)
         #expect(DynamicLength.app.minWords == DynamicLength.appMinWords)
     }
 }

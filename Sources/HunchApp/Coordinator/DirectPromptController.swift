@@ -13,6 +13,11 @@ struct DirectPromptAsk {
     var context: TextContext
     var geometry: CaretGeometry
     var policy: AppPolicy
+    /// What Cancel takes out of the field (nil: `span`). A model macro's span includes the text it
+    /// works on, which Cancel must leave; only the typed trigger and name go.
+    var cancelSpan: String? = nil
+    /// A model command that puts its result straight in: no panel, a working pill meanwhile.
+    var direct = false
 }
 
 /// Direct prompts: Tab on the hint opens the answer panel and sends the prompt as it was typed to
@@ -27,6 +32,17 @@ final class DirectPromptController: DirectPromptPanelDelegate {
     /// The panel's input gets suggestions and autocorrect while it is open.
     private let ownInputsOpen: (Bool) -> Void
     private let panel = DirectPromptPanel()
+    /// Shows a direct model command working, or why it failed.
+    private let pill = DictationPill()
+    private var directTask: Task<Void, Never>?
+    private var directGenerator: (any DirectPromptGenerating)?
+    /// The running direct command's ask: its field must stay as it was until the result lands.
+    private var directAsk: DirectPromptAsk?
+    /// Bumped by every direct command and cancel: a late result from an older one is dropped.
+    private var directRun = 0
+    /// While a direct model command works (until its result has been handed to the insert): the read
+    /// it started from. The coordinator holds that field still and cancels on any change.
+    var directCommandStart: TextContext? { directTask != nil ? directAsk?.context : nil }
 
     private var ask: DirectPromptAsk?
     private var turns: [ChatTurn] = []
@@ -58,6 +74,7 @@ final class DirectPromptController: DirectPromptPanelDelegate {
             NSSound.beep()
             return
         }
+        if ask.direct { return runDirect(ask) }
         self.ask = ask
         turns = ask.prompt.isEmpty ? [] : [ChatTurn(.user, ask.prompt)]
         generator = makeGenerator(ask.model)
@@ -65,6 +82,83 @@ final class DirectPromptController: DirectPromptPanelDelegate {
         panel.show(near: ask.geometry.caretRect, modelName: ask.model.name, online: ask.model.isOnline)
         // The prefix alone: wait for the prompt typed in the panel.
         if !turns.isEmpty { generate() }
+    }
+
+    /// A model command without the panel: the result goes straight in place of its span. A failure
+    /// shows on the pill and leaves the text as it was.
+    private func runDirect(_ ask: DirectPromptAsk) {
+        guard directTask == nil else {
+            NSSound.beep()
+            return
+        }
+        guard let generator = makeGenerator(ask.model) else {
+            showDirectProblem("No local model is loaded. Choose one in Settings → Models.", near: ask)
+            return
+        }
+        let local = if case .local = ask.model.source { true } else { false }
+        isGeneratingLocally = local
+        pill.show(.working("\(ask.model.name)…"), near: ask.geometry.caretRect)
+        directRun += 1
+        let run = directRun
+        directGenerator = generator
+        directAsk = ask
+        directTask = Task { [weak self] in
+            let outcome: Result<String, any Error>
+            do {
+                outcome = .success(try await generator.chat([ChatTurn(.user, ask.prompt)]) { _ in })
+            } catch {
+                outcome = .failure(error)
+            }
+            // Cancelled (Escape, typing, focus left) or replaced meanwhile: the result is dropped.
+            guard let self, self.directRun == run else { return }
+            self.endDirect(local: local)
+            switch outcome {
+            case .success(let answer):
+                let text = answer.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !text.isEmpty else {
+                    self.showDirectProblem("The model answered with nothing.", near: ask)
+                    return
+                }
+                // Never take focus back: if the user is in another app now, the result is dropped
+                // (the clipboard is left alone) and the pill says so. The text in the field stays.
+                guard NSWorkspace.shared.frontmostApplication?.processIdentifier == ask.context.app.pid else {
+                    NSSound.beep()
+                    self.showDirectProblem("Not inserted: you switched to another app.", near: ask)
+                    return
+                }
+                self.pill.hide()
+                self.writeForMe.insertAnswer(text, replacing: ask.span, context: ask.context,
+                                             geometry: ask.geometry, policy: ask.policy,
+                                             // Focus never left the field, so an unchanged field sends no
+                                             // new read: the one the command was found in counts.
+                                             closedAt: ask.context.capturedAt, reactivateApp: false)
+            case .failure(let error):
+                if error is CancellationError { return self.pill.hide() }
+                self.showDirectProblem(Self.describe(error), near: ask)
+            }
+        }
+    }
+
+    /// Escape, typing, or focus leaving the field while a direct command works: stop it; nothing goes in.
+    func cancelDirect() {
+        guard directTask != nil else { return }
+        directRun += 1
+        directTask?.cancel()
+        directGenerator?.cancelChats()
+        endDirect(local: isGeneratingLocally && !panel.isVisible)
+        pill.hide()
+    }
+
+    private func endDirect(local: Bool) {
+        directTask = nil
+        directGenerator = nil
+        directAsk = nil
+        if local { isGeneratingLocally = false }
+    }
+
+    private func showDirectProblem(_ text: String, near ask: DirectPromptAsk) {
+        pill.show(.message(text, isProblem: true), near: ask.geometry.caretRect)
+        pill.hide(after: 4)
     }
 
     private func makeGenerator(_ model: PromptModel) -> (any DirectPromptGenerating)? {
@@ -179,7 +273,7 @@ final class DirectPromptController: DirectPromptPanelDelegate {
         let closedAt = ContinuousClock.now
         close()
         self.ask = nil
-        writeForMe.deleteSpan(ask.span, context: ask.context, geometry: ask.geometry, policy: ask.policy,
+        writeForMe.deleteSpan(ask.cancelSpan ?? ask.span, context: ask.context, geometry: ask.geometry, policy: ask.policy,
                               closedAt: closedAt)
     }
 

@@ -28,6 +28,14 @@ public enum WhatsNew {
 
     /// Newest first.
     public static let entries: [Entry] = [
+        Entry(version: "1.0.6", date: "2026-12-05", bullets: [
+            "**Macros** (Settings → Macros): type a trigger and a macro in any text box, and Tab puts the result in. Math (/5*12, /200+10%), units (/10km to mi), dates (/tmrw, /today mmdd), your own snippets (/sig, with {date}, {clipboard} and {cursor}), model commands that rework the text before them (/fix), and Ask a model (/claude what's…). Each kind has its own switch and trigger, in general or per app, site and category, and macros work with Suggestions off.",
+            "Direct Prompts are now **Ask a model**: type the trigger and the model's name. Models saved without a prefix stay off until you turn them on.",
+            "Model commands can also **read the screen** (off by default); the Privacy pane says when that text goes online.",
+            "A **pick list** under the caret for emoji (:) and macro names (/): arrow keys pick, Tab puts it in, Escape closes. Apps with their own list keep theirs.",
+            "Settings: a regrouped sidebar, with About in a footer.",
+            "Long suggestions mostly end at 8–9 words, unless Hunch is very sure, and the blurred placeholder waits for the fourth word on a line when Start suggesting after is Auto.",
+        ]),
         Entry(version: "1.0.5", date: "2026-12-04", bullets: [
             "**Tone from where you write**: Hunch reads on your Mac whether a conversation is casual or formal and matches it. Styles are now Auto, Casual and Formal (length is dynamic length's job, so Concise and Detailed are gone).",
             "**Write for me** answers the other side's newest message in chats and email drafts, and shows a note instead of a draft that only copies the screen.",

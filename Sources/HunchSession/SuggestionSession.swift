@@ -279,9 +279,7 @@ public struct SuggestionSession: Sendable {
         }
 
         // A spreadsheet formula (`=VLOOKUP(A2,…`) is no place for prose: nothing is asked.
-        if SpreadsheetFormula.isFormula(before: context.before, beforeIsCut: context.beforeIsCut,
-                                         inSpreadsheet: SpreadsheetFormula.isSpreadsheet(bundleID: context.app.bundleID,
-                                                                                         urlHost: context.urlHost)) {
+        if SpreadsheetFormula.isFormula(in: context) {
             return commands + [cancelRequest()] + dropGhost()
         }
 

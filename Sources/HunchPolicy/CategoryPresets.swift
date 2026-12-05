@@ -52,6 +52,7 @@ public enum CategoryPresets {
         terminals.customInstructions = ai.customInstructions
         terminals.writeShape = .aiPrompt
         terminals.emojiSearchEnabled = false
+        terminals.macrosEnabled = false
         terminals.emoticonEmojiEnabled = false
         terminals.personalInfoAllowed = false
         terminals.length = .long

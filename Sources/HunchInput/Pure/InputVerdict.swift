@@ -79,6 +79,11 @@ public enum ArbiterRules {
             if acceptable(snapshot.fullKey.resolved(bindings.full)) { return .accept(.full) }
             if !snapshot.holdOnly {
                 if ChordMatcher.matches(chord, .escape) { return .dismiss }
+                // A pick list's arrows (plain Up/Down only while it is up) step through its rows.
+                if snapshot.pickerActive {
+                    if ChordMatcher.matches(chord, .downArrow) { return .cycleAlternative(forward: true) }
+                    if ChordMatcher.matches(chord, .upArrow) { return .cycleAlternative(forward: false) }
+                }
                 // Style keys before alternatives: a user may bind both to the same chord.
                 if snapshot.styleNextAvailable, ChordMatcher.matches(chord, bindings.styleNext) { return .switchStyle(forward: true) }
                 if snapshot.stylePreviousAvailable, ChordMatcher.matches(chord, bindings.stylePrevious) { return .switchStyle(forward: false) }

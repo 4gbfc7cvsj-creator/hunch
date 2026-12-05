@@ -241,7 +241,6 @@ struct ModelsPane: View {
                 categorySection(use, isLast: use == Self.shownUses.last)
             }
             ProvidersSection(settings: settings)
-            DirectPromptsSection(settings: settings)
             Section("Models folder") {
                 LabeledContent {
                     Text(model.folderPath ?? "None").textSelection(.enabled).lineLimit(2).truncationMode(.middle)

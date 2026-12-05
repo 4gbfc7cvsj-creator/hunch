@@ -127,12 +127,15 @@ struct ConfidenceOverrides {
     /// Dynamic length's word minimum (crunch job 54): `--dynamic-min 2`. Applies to `--dynamic` or the
     /// settings' dynamic length.
     var dynamicMin: Int?
+    /// Dynamic length's rising floor (2026-12-04): `--dynamic-rise -0.5:10` (bar reached by that word) or `off`
+    /// (flat threshold). Applies to `--dynamic` or the settings' dynamic length. Outer nil = leave as is.
+    var dynamicRise: (to: Float, by: Int)??
 
     static let options: Set<String> = ["--trim", "--trim-drop", "--trim-window", "--floor", "--hold-end", "--hold-tail",
                                        "--fanout", "--scoring", "--first-floor", "--midword-floor",
-                                       "--confident-words", "--confident-mean", "--dynamic", "--sentence-stop", "--dynamic-start", "--dynamic-min"]
+                                       "--confident-words", "--confident-mean", "--dynamic", "--sentence-stop", "--dynamic-start", "--dynamic-min", "--dynamic-rise"]
     static let usage = "[--trim on|off] [--trim-drop -3] [--trim-window 1] [--floor -2.5] [--hold-end on|off] [--hold-tail -1.4] "
-        + "[--fanout 1] [--scoring sum|mean] [--first-floor -1.0|off] [--midword-floor -8|off] [--confident-words 7] [--confident-mean -0.5] [--dynamic mean:-0.5[:15[:600[:40]]]] (rule:threshold:words:budget ms:room chars|field|field2) [--sentence-stop on|off] [--dynamic-start 4] [--dynamic-min 2]"
+        + "[--fanout 1] [--scoring sum|mean] [--first-floor -1.0|off] [--midword-floor -8|off] [--confident-words 7] [--confident-mean -0.5] [--dynamic mean:-0.5[:15[:600[:40]]]] (rule:threshold:words:budget ms:room chars|field|field2) [--sentence-stop on|off] [--dynamic-start 4] [--dynamic-min 2] [--dynamic-rise -0.5:10|off]"
 
     init(_ parsed: ParsedArgs) throws {
         if let value = parsed.value("--trim") {
@@ -172,6 +175,15 @@ struct ConfidenceOverrides {
         dynamicMin = try parsed.value("--dynamic-min").map { value in
             guard let n = Int(value), n >= 1 else { throw EvalError("--dynamic-min takes a whole number ≥ 1") }
             return n
+        }
+        if let value = parsed.value("--dynamic-rise") {
+            if value == "off" { dynamicRise = .some(nil) } else {
+                let parts = value.split(separator: ":")
+                guard parts.count == 2, let to = Float(parts[0]), let by = Int(parts[1]), by > 1 else {
+                    throw EvalError("--dynamic-rise takes <bar>:<word> (e.g. -0.5:10) or off")
+                }
+                dynamicRise = .some((to, by))
+            }
         }
         sentenceStop = try parsed.value("--sentence-stop").map { value in
             guard value == "on" || value == "off" else { throw EvalError("--sentence-stop takes on|off") }
@@ -232,6 +244,10 @@ struct ConfidenceOverrides {
         }
         if let sentenceStop { decode.stopAtSentenceEnd = sentenceStop }
         if let dynamicMin, decode.dynamicLength != nil { decode.dynamicLength?.minWords = dynamicMin }
+        if let dynamicRise, decode.dynamicLength != nil {
+            decode.dynamicLength?.riseTo = dynamicRise?.to
+            decode.dynamicLength?.riseBy = dynamicRise?.by
+        }
     }
 }
 

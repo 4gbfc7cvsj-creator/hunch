@@ -92,15 +92,59 @@ public struct PromptModel: Codable, Sendable, Equatable, Identifiable {
     public var id: UUID
     /// Shown in the hint and the panel ("Ask Claude").
     public var name: String
-    /// Typed before a prompt, e.g. `$\`. Empty = the model has no prefix yet (never triggers).
+    /// The old typed prefix (e.g. `$\`). Kept for files written before macros; no longer triggers.
     public var prefix: String
     public var source: Source
+    /// The macro name typed after the Ask trigger (`/claude what's…`). Empty: never triggers.
+    public var command: String
 
-    public init(id: UUID = UUID(), name: String, prefix: String, source: Source) {
+    public init(id: UUID = UUID(), name: String, prefix: String = "", source: Source, command: String? = nil) {
         self.id = id
         self.name = name
         self.prefix = prefix
         self.source = source
+        self.command = command ?? Self.commandName(from: name)
+    }
+
+    private enum CodingKeys: String, CodingKey { case id, name, prefix, source, command }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(UUID.self, forKey: .id)
+        name = try c.decode(String.self, forKey: .name)
+        prefix = try c.decodeIfPresent(String.self, forKey: .prefix) ?? ""
+        source = try c.decode(Source.self, forKey: .source)
+        // Files from before macros: the model's name becomes its macro name ("Claude" → "claude"),
+        // except for a model saved with no prefix, which the old UI said never triggers: it stays off.
+        command = try c.decodeIfPresent(String.self, forKey: .command)
+            ?? (prefix.isEmpty ? "" : Self.commandName(from: name))
+    }
+
+    /// Makes macro names unique, case-insensitively: a later model with a name an earlier one has gets a
+    /// number ("claude2", "claude3"), or none at all when that would be over the length limit.
+    public static func uniquingCommands(_ models: [PromptModel]) -> [PromptModel] {
+        var seen = Set<String>()
+        return models.map { model in
+            var out = model
+            guard !out.command.isEmpty else { return out }
+            if seen.contains(out.command.lowercased()) {
+                let base = out.command
+                var n = 2
+                while true {
+                    let candidate = "\(base)\(n)"
+                    if candidate.count <= 24, !seen.contains(candidate.lowercased()) { out.command = candidate; break }
+                    if candidate.count > 24 { out.command = ""; break }
+                    n += 1
+                }
+            }
+            if !out.command.isEmpty { seen.insert(out.command.lowercased()) }
+            return out
+        }
+    }
+
+    /// A macro name from a display name: lowercase letters, digits, "-" and "_" only.
+    public static func commandName(from name: String) -> String {
+        String(name.lowercased().filter { $0.isLetter || $0.isNumber || $0 == "-" || $0 == "_" }.prefix(24))
     }
 
     /// The text leaves this Mac.
