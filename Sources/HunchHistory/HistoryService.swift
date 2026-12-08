@@ -10,7 +10,8 @@ public enum HistoryObservation: Sendable {
                          boosted: Set<String> = [])
     case accepted(field: FieldID, text: String)
     /// `appKey` (see `AppKey`) labels saved style snippets and credits learned words to an app.
-    case textChanged(field: FieldID, before: String, appKey: String? = nil)
+    /// `countsShorthand`: chat shorthand is allowed here, so the user's typing feeds `ShorthandHabits`.
+    case textChanged(field: FieldID, before: String, appKey: String? = nil, countsShorthand: Bool = false)
     case dismissed(field: FieldID)
     /// The user kept a flagged word instead of taking the spelling fix.
     case correctionSkipped(field: FieldID, word: String)
@@ -51,6 +52,9 @@ public actor HistoryService {
     private var styleFields: [FieldID: StyleFieldState] = [:]
     private var styleAccepts: [FieldID: (text: String, at: Date)] = [:]
     private var stylePins: [FieldID: [String]] = [:]
+    /// The user's own typing per field where chat shorthand is allowed (`ShorthandHabits`).
+    private var shorthandFields: [FieldID: ShorthandFieldState] = [:]
+    private var shorthandAccepts: [FieldID: String] = [:]
     /// The app key last seen for each field, used to credit learned words to where they were typed.
     private var fieldApps: [FieldID: String] = [:]
     /// Last text seen per field, to notice a sent message (the field empties after typing).
@@ -112,14 +116,17 @@ public actor HistoryService {
                                              scores: scores, boosted: boosted, at: now)
         case let .accepted(field, text):
             if styleCaptureEnabled { styleAccepts[field] = (text, now) }
+            if shorthandFields[field] != nil { shorthandAccepts[field] = text }
             events = tracker.accepted(field: field, text: text, at: now)
-        case let .textChanged(field, before, appKey):
+        case let .textChanged(field, before, appKey, countsShorthand):
             if let appKey { fieldApps[field] = appKey }
             observeStyle(field: field, text: before, appKey: appKey, at: now)
+            observeShorthand(field: field, text: before, counts: countsShorthand, at: now)
             events = tracker.textChanged(field: field, before: before, at: now)
         case let .dismissed(field): events = tracker.dismissed(field: field, at: now)
         case let .focusLeft(field):
             leaveStyleField(field, at: now)
+            finishShorthand(field, at: now)
             events = tracker.focusLeft(field: field, at: now)
         case .tick: events = tracker.tick(at: now)
         case let .correctionSkipped(field, word): events = [LearningEvent(field: field, kind: .correctionSkipped(word: word))]
@@ -217,6 +224,8 @@ public actor HistoryService {
         styleFields = [:]
         styleAccepts = [:]
         stylePins = [:]
+        shorthandFields = [:]
+        shorthandAccepts = [:]
     }
 
     /// Wipes the learned data, the file (and stray temp files), and the key. In-memory state is
@@ -463,6 +472,79 @@ public actor HistoryService {
         }
     }
 
+    // MARK: Chat shorthand habits
+
+    private func observeShorthand(field: FieldID, text: String, counts: Bool, at now: Date) {
+        // Not counted here (shorthand not allowed, or the conversation reads formal): drop what was typed.
+        guard counts else {
+            shorthandFields[field] = nil
+            shorthandAccepts[field] = nil
+            return
+        }
+        guard var st = shorthandFields[field] else {
+            shorthandFields[field] = ShorthandFieldState(latest: text)
+            return
+        }
+        let (rest, sent) = st.observe(text, accepted: shorthandAccepts[field])
+        shorthandAccepts[field] = rest.flatMap { $0.isEmpty ? nil : $0 }
+        if sent { countShorthand(st.take(), at: now) }
+        shorthandFields[field] = st
+    }
+
+    private func finishShorthand(_ field: FieldID, at now: Date) {
+        shorthandAccepts[field] = nil
+        guard var st = shorthandFields.removeValue(forKey: field) else { return }
+        countShorthand(st.take(), at: now)
+    }
+
+    private func countShorthand(_ typed: String, at now: Date) {
+        guard !typed.isEmpty, !SecretSanitizer.containsSecret(typed) else { return }
+        let counts = ShorthandSwap.count(typed, extra: model.shorthand.custom)
+        guard !counts.isEmpty else { return }
+        model.shorthand.add(counts, at: now)
+        markStyleChanged()
+    }
+
+    /// Counts the saved sentences from places where shorthand is allowed, once (the counter starts from
+    /// what the user already wrote). `isShorthandPlace` takes an app key.
+    public func seedShorthandIfNeeded(isShorthandPlace: @Sendable (String) -> Bool) {
+        load()
+        guard !model.shorthand.seeded, !loadState.isReadOnly else { return }
+        for s in model.style.snippets.sorted(by: { $0.createdAt < $1.createdAt }) {
+            guard let key = s.appKey, isShorthandPlace(key) else { continue }
+            model.shorthand.add(ShorthandSwap.count(s.text, extra: model.shorthand.custom), at: s.createdAt)
+        }
+        model.shorthand.seeded = true
+        markStyleChanged()
+    }
+
+    /// The shorthand the user usually types, for swapping into suggestions.
+    public func shorthandProfile(now: Date = Date()) -> ShorthandProfile {
+        load()
+        return model.shorthand.profile(now: now)
+    }
+
+    /// The Chat shorthand list (Learned data).
+    public func shorthandRows(now: Date = Date()) -> [ShorthandHabits.Row] {
+        load()
+        return model.shorthand.rows(now: now)
+    }
+
+    /// Shorthand the user added or made theirs: autocorrect leaves it alone where shorthand is allowed.
+    public func yourShorthand() -> Set<String> {
+        load()
+        return model.shorthand.mine
+    }
+
+    /// Edits the Chat shorthand list; throws when the store is read-only. Returns the edit's result.
+    @discardableResult
+    public func editShorthand<T>(_ edit: (inout ShorthandHabits, Date) -> T, now: Date = Date()) throws -> T {
+        try beginEdit()
+        let result = edit(&model.shorthand, now)
+        markStyleChanged()
+        return result
+    }
+
     // MARK: Learned replies
 
     /// The user sent `answer` in reply to the message whose question sentences are `keys`, in `appKey`.
@@ -509,6 +591,8 @@ public actor HistoryService {
         styleFields = [:]
         styleAccepts = [:]
         stylePins = [:]
+        shorthandFields = [:]
+        shorthandAccepts = [:]
         dropPhraseIndexes()
         fieldApps = [:]
         tracker = OutcomeTracker(settleInterval: tracker.settleInterval)

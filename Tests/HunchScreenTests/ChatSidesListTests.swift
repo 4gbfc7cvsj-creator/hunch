@@ -99,10 +99,15 @@ private struct ListScreen {
         s.group("Sam & MOD 9:07 AM", avatar: samAvatar, ["The ferry leaves at noon tomorrow"])
         s.group("11:03 PM", avatar: alexAvatar, ["nice", "almost finished packing the tent"])
         s.group("Sam & MOD 9:12 AM", avatar: samAvatar, ["Bring snacks"])
-        let out = try #require(s.assign(sent: ["almost finished packing the tent"]))
+        // "nice" was sent too (short sent messages match only exactly).
+        let out = try #require(s.assign(sent: ["nice", "almost finished packing the tent"]))
         #expect(s.labeled(out) == ["Them: The ferry leaves at noon tomorrow", "Me: nice",
                                   "Me: almost finished packing the tent", "Them: Bring snacks"])
-        #expect(out.learned == [MyAvatar(print: alexAvatar, names: [""], learnedAt: out.learned[0].learnedAt)])
+        #expect(out.learned.map(\.print) == [alexAvatar] && out.learned.map(\.names) == [[""]])
+        // "nice" not among the sent messages: still the writer's group, but nothing learned.
+        let unsure = try #require(s.assign(sent: ["almost finished packing the tent"]))
+        #expect(s.labeled(unsure).filter { $0.hasPrefix("Me:") } == ["Me: nice", "Me: almost finished packing the tent"])
+        #expect(unsure.learned.isEmpty)
     }
 
     /// Job 66: OCR missed the writer's own header (a one-letter name and a time) under someone else's
@@ -133,13 +138,52 @@ private struct ListScreen {
                                     "Me: yes its still stuck to the fridge door"])
     }
 
+    @Test func sentMessageBelowAMisreadHeaderTeachesNothing() throws {
+        // The writer's header row read as a scrap ("V0 PM") right under a reply to them: no tall gap,
+        // but the scrap marks the header, so the reply's sender isn't learned as the writer.
+        var s = ListScreen()
+        s.group("Rosa Lee 12:24 PM", avatar: rosaAvatar, ["live a little"],
+                preview: "@a ive never been to the coast")
+        s.y -= 16   // the scrap sits close under the last line (no tall gap)
+        s.lines.append(("A0 PM", CGRect(x: 72, y: s.y, width: 60, height: 29)))
+        s.avatars.append((s.y, alexAvatar))
+        s.y += 29 + 4
+        s.lines.append(("i mostly stay in the city these days", CGRect(x: 72, y: s.y, width: 260, height: 16)))
+        let sent = ["i mostly stay in the city these days"]
+
+        let out = try #require(s.assign(sent: sent))
+        #expect(out.learned.isEmpty)
+        #expect(s.labeled(out).last == "Me: i mostly stay in the city these days")
+        #expect(!s.labeled(out).contains { $0.contains("A0 PM") })
+        #expect(!s.labeled(out).contains("Me: live a little"))
+    }
+
+    @Test func headerRemnants() {
+        for t in ["V0 PM", "v 2:2 PM", "a 12:2 am", "x0PM"] { #expect(ChatSides.isHeaderRemnant(t), "\(t)") }
+        for t in ["see you at the pier", "PM me", "lets meet at 5 PM tomorrow", "Pam", "ok"] {
+            #expect(!ChatSides.isHeaderRemnant(t), "\(t)")
+        }
+    }
+
     @Test func sentMessageRightUnderItsHeaderStillTeaches() throws {
         // A normal header and wrapped/consecutive lines: no tall gap, so the avatar is learned as before.
         var s = ListScreen()
         s.group("Rosa Lee 3:57 PM", avatar: rosaAvatar, ["see you at the pier"])
-        s.group("3:58 PM", avatar: alexAvatar, ["running late", "yes its still stuck to the fridge door"])
-        let out = try #require(s.assign(sent: ["yes its still stuck to the fridge door"]))
+        s.group("3:58 PM", avatar: alexAvatar, ["running late today", "yes its still stuck to the fridge door"])
+        let out = try #require(s.assign(sent: ["running late today", "yes its still stuck to the fridge door"]))
         #expect(out.learned.map(\.print) == [alexAvatar])
+        #expect(out.learned.first?.sentKey == "yes its still stuck to the fridge door")
+    }
+
+    @Test func aLineNotSentAboveTheSentMessageTeachesNothing() throws {
+        // The group is still the writer's (labeled Me), but a line of unknown authorship between the
+        // header and the sent message could be someone else's run: no avatar learned.
+        var s = ListScreen()
+        s.group("Rosa Lee 3:57 PM", avatar: rosaAvatar, ["see you at the pier"])
+        s.group("Rosa Lee 3:58 PM", avatar: rosaAvatar, ["live a little", "yes its still stuck to the fridge door"])
+        let out = try #require(s.assign(sent: ["yes its still stuck to the fridge door"]))
+        #expect(out.learned.isEmpty)
+        #expect(s.labeled(out).last == "Me: yes its still stuck to the fridge door")
     }
 
     @Test func learnedAvatarFindsTheWriter() throws {
@@ -256,14 +300,54 @@ private struct ListScreen {
         let empty = [UInt8](repeating: 20, count: 120 * 130 * 4)
         #expect(AvatarFinder.print(rgba: empty, width: 120, height: 130, minSide: 30, maxSide: 90) == nil)
     }
+
+    /// An avatar cut off at the patch's top or bottom edge: the square around it reaches past the
+    /// patch, which used to trap on a backwards range (a crash seen in the app).
+    @Test func anAvatarCutOffAtTheEdgeDoesNotCrash() {
+        let width = 120, height = 40
+        for rows in [10..<40, 0..<30] {
+            var px = [UInt8](repeating: 0, count: width * height * 4)
+            for y in 0..<height {
+                for x in 0..<width {
+                    let inBox = rows.contains(y) && x >= 10 && x < 55
+                    let p = (y * width + x) * 4
+                    px[p] = inBox ? 200 : 20; px[p + 1] = inBox ? 120 : 20; px[p + 2] = inBox ? 90 : 24; px[p + 3] = 255
+                }
+            }
+            let found = AvatarFinder.find(rgba: px, width: width, height: height, minSide: 20, maxSide: 90)
+            #expect(found != nil, "\(rows)")
+        }
+    }
+}
+
+/// Learns an avatar the way a real one gets saved: under two different sent messages.
+private func learnConfirmed(_ store: MyAvatarStore, _ entry: MyAvatar, app: String, now: Date = Date()) {
+    for key in ["first sent message", "second sent message"] {
+        var e = entry
+        e.sentKey = key
+        store.learn([e], app: app, now: now)
+    }
 }
 
 @Suite struct MyAvatarStoreTests {
+    @Test func newAvatarNeedsTwoDifferentSentMessages() {
+        let store = MyAvatarStore(fileURL: nil)
+        let seen = MyAvatar(print: alexAvatar, names: [""], sentKey: "yes its still stuck")
+        store.learn([seen], app: "discord")
+        store.learn([seen], app: "discord")   // the same message read again
+        #expect(store.avatars(app: "discord").isEmpty)
+        store.learn([MyAvatar(print: alexAvatar, names: ["alex"], sentKey: "see you at the pier")], app: "discord")
+        #expect(store.avatars(app: "discord").map(\.names) == [["", "alex"]])
+        // Saved ones refresh on one sighting.
+        store.learn([MyAvatar(print: alexAvatar, names: ["al"], sentKey: "x")], app: "discord")
+        #expect(store.avatars(app: "discord").first?.names == ["", "alex", "al"])
+    }
+
     @Test func learnsMergesAndForgets() {
         let store = MyAvatarStore(fileURL: nil)
         let t0 = Date(timeIntervalSince1970: 1_000_000)
-        store.learn([MyAvatar(print: alexAvatar, names: [""])], app: "discord", now: t0)
-        store.learn([MyAvatar(print: alexAvatar, names: ["alex"])], app: "discord", now: t0)
+        learnConfirmed(store, MyAvatar(print: alexAvatar, names: [""]), app: "discord", now: t0)
+        learnConfirmed(store, MyAvatar(print: alexAvatar, names: ["alex"]), app: "discord", now: t0)
         #expect(store.avatars(app: "discord", now: t0).map(\.names) == [["", "alex"]])
         #expect(store.avatars(app: "other", now: t0).isEmpty)
         // `perApp` more avatars, each clearly different (one channel bright per quarter of the range).
@@ -271,7 +355,7 @@ private struct ListScreen {
             solid(UInt8((i & 1) * 240), UInt8(((i >> 1) & 1) * 240), UInt8(((i >> 2) & 1) * 240 + 10))
         }
         for (i, p) in others.enumerated() {
-            store.learn([MyAvatar(print: p, names: [])], app: "discord", now: t0 + Double(i + 1))
+            learnConfirmed(store, MyAvatar(print: p, names: []), app: "discord", now: t0 + Double(i + 1))
         }
         #expect(store.avatars(app: "discord", now: t0 + 10).count == MyAvatarStore.perApp)
         #expect(!store.avatars(app: "discord", now: t0 + 10).contains { $0.print == alexAvatar })
@@ -281,7 +365,7 @@ private struct ListScreen {
     @Test func savesAcrossLaunches() throws {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("my-avatars-\(UUID().uuidString).json")
         defer { try? FileManager.default.removeItem(at: url) }
-        MyAvatarStore(fileURL: url).learn([MyAvatar(print: alexAvatar, names: [""])], app: "discord")
+        learnConfirmed(MyAvatarStore(fileURL: url), MyAvatar(print: alexAvatar, names: [""]), app: "discord")
         #expect(MyAvatarStore(fileURL: url).avatars(app: "discord").count == 1)
     }
 }
@@ -292,8 +376,8 @@ private struct ListScreen {
         var changes = 0
         store.onChange = { changes += 1 }
         let t0 = Date()
-        store.learn([MyAvatar(print: alexAvatar, names: [""])], app: "discord", now: t0)
-        store.learn([MyAvatar(print: samAvatar, names: ["alex"])], app: "discord", now: t0 + 1)
+        learnConfirmed(store, MyAvatar(print: alexAvatar, names: [""]), app: "discord", now: t0)
+        learnConfirmed(store, MyAvatar(print: samAvatar, names: ["alex"]), app: "discord", now: t0 + 1)
         #expect(store.all(now: t0 + 2).map(\.avatar.print) == [samAvatar, alexAvatar])
         store.delete(app: "discord", print: samAvatar)
         #expect(store.avatars(app: "discord", now: t0 + 2).map(\.print) == [alexAvatar])

@@ -1,5 +1,6 @@
 import AppKit
 import HunchCore
+import HunchHistory
 import HunchSettingsStore
 import SwiftUI
 
@@ -8,6 +9,19 @@ import SwiftUI
 /// Tall enough that nothing scrolls. Sample settings only; the user's settings file is never read.
 @MainActor
 enum SettingsPanesSnapshot {
+    /// Sample rows for the Chat shorthand list in Learned data.
+    static func sampleShorthand() -> LearningPaneModel {
+        var h = ShorthandHabits()
+        let t = Date()
+        for m in ["omw rn", "busy rn", "rn tbh", "idk", "rn"] { h.add(ShorthandSwap.count(m), at: t) }
+        h.addCustom(short: "gl", long: "good luck", now: t)
+        h.makeMine("tbh", now: t)
+        h.setBlocked("idk", true)
+        let learning = LearningPaneModel()
+        learning.showSampleShorthand(h.rows(now: t))
+        return learning
+    }
+
     static func writeIfRequested() {
         guard let folder = ProcessInfo.processInfo.environment["GT_SNAPSHOT_SETTINGS"] else { return }
         let dir = URL(fileURLWithPath: folder)
@@ -36,12 +50,17 @@ enum SettingsPanesSnapshot {
                 render(view, to: dir.appendingPathComponent("\(name)-\(dark ? "dark" : "light").png"), dark: dark)
             }
         }
+        // Learned data's sheet is wider than a pane.
+        for dark in [false, true] {
+            render(AnyView(ChatShorthandEditor(learning: sampleShorthand()).padding(20)),
+                   to: dir.appendingPathComponent("chat-shorthand-\(dark ? "dark" : "light").png"), dark: dark,
+                   size: CGSize(width: 720, height: 460))
+        }
         try? FileManager.default.removeItem(at: file)
         exit(0)
     }
 
-    private static func render(_ view: AnyView, to url: URL, dark: Bool) {
-        let size = CGSize(width: 620, height: 2200)
+    private static func render(_ view: AnyView, to url: URL, dark: Bool, size: CGSize = CGSize(width: 620, height: 2200)) {
         let page = view.frame(width: size.width, height: size.height).background(Color(nsColor: .windowBackgroundColor))
         let host = NSHostingView(rootView: page)
         host.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)

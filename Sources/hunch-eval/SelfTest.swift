@@ -11,6 +11,8 @@ func runSelfTest() -> Int32 {
     }
     check(percentile([], 0.5) == nil, "empty percentile")
     SessionSteer.selfTest(check)
+    Drift.selfTest(check)
+    KeptCalibration.selfTest(check)
     do {
         let long = String(repeating: "x", count: 30)
         func cap(_ text: String, _ screen: String) -> ReplayCase {

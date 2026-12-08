@@ -687,7 +687,7 @@ public enum FieldRewrite {
     static func slipFix(typed: String, model: String, options: RewriteOptions) -> Bool {
         guard let known = options.isKnownWord else { return false }
         let x = typed.lowercased().filter(\.isLetter), y = model.lowercased().filter(\.isLetter)
-        guard !x.isEmpty, !y.isEmpty, !typed.contains(where: \.isNumber), !ChatShorthand.contains(x) else { return false }
+        guard !x.isEmpty, !y.isEmpty, !typed.contains(where: \.isNumber), !ChatShorthand.isClear(x) else { return false }
         switch casing([typed]) {
         case .lower, .title: break
         case .upper, .other: return false

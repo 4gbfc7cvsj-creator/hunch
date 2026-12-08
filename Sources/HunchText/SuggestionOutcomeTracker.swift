@@ -38,6 +38,11 @@ public struct SuggestionOutcomeTracker<Field: Hashable & Sendable, Info: Sendabl
         /// The taken text was edited within the settle interval. Nil when nothing was taken, or the
         /// taken text was never seen in the field (unknown).
         public var editedAfterAccept: Bool?
+        /// Seconds from the end of the suggestion to the edit into its taken text (when edited).
+        public var editedAfterSeconds: Double?
+        /// How long the taken text was watched: the settle interval, or less when focus left first
+        /// (leaving the field usually means the text was sent or kept). Nil when nothing was taken.
+        public var watchedSeconds: Double?
         /// From shown until it stopped showing.
         public var visibleSeconds: Double
     }
@@ -60,6 +65,8 @@ public struct SuggestionOutcomeTracker<Field: Hashable & Sendable, Info: Sendabl
         var settleAt: Date?
         var seenInField = false
         var edited = false
+        var editedAt: Date?
+        var finishedAt: Date?
 
         var takenEnd: String { start + String(suggestion.prefix(consumed)) }
     }
@@ -68,7 +75,9 @@ public struct SuggestionOutcomeTracker<Field: Hashable & Sendable, Info: Sendabl
     private var visible: Episode?
     private var settling: [Episode] = []
 
-    public init(settleInterval: TimeInterval = 10) {
+    /// 30 s: the "kept" check. Edits within 10 s still count as regret in the report, from
+    /// `editedAfterSeconds`.
+    public init(settleInterval: TimeInterval = 30) {
         self.settleInterval = settleInterval
     }
 
@@ -143,7 +152,11 @@ public struct SuggestionOutcomeTracker<Field: Hashable & Sendable, Info: Sendabl
     public mutating func focusEnded(at now: Date) -> [Record] {
         var out = sweep(now)
         if let v = visible { out += end(v.accepts > 0 ? .acceptedPartial : .left, at: now) }
-        out += settling.map { finish($0) }
+        out += settling.map { e in
+            var done = e
+            done.finishedAt = now
+            return finish(done)
+        }
         settling = []
         return out
     }
@@ -175,6 +188,7 @@ public struct SuggestionOutcomeTracker<Field: Hashable & Sendable, Info: Sendabl
                 kept.append(e)
             } else if e.seenInField {
                 e.edited = true
+                e.editedAt = now
                 out.append(finish(e))
             } else {
                 kept.append(e)   // the insert hasn't shown up in a read yet
@@ -188,7 +202,11 @@ public struct SuggestionOutcomeTracker<Field: Hashable & Sendable, Info: Sendabl
         var out: [Record] = []
         var kept: [Episode] = []
         for e in settling {
-            if let at = e.settleAt, now >= at { out.append(finish(e)) } else { kept.append(e) }
+            if let at = e.settleAt, now >= at {
+                var done = e
+                done.finishedAt = at
+                out.append(finish(done))
+            } else { kept.append(e) }
         }
         settling = kept
         return out
@@ -196,9 +214,13 @@ public struct SuggestionOutcomeTracker<Field: Hashable & Sendable, Info: Sendabl
 
     private func finish(_ e: Episode) -> Record {
         let edited: Bool? = e.acceptedChars == 0 ? nil : (e.edited ? true : (e.seenInField ? false : nil))
+        let ended = e.endedAt ?? e.shownAt
+        let editedAfter = e.editedAt.map { max(0, $0.timeIntervalSince(ended)) }
+        let watchEnd = e.editedAt ?? e.finishedAt
+        let watched: Double? = e.acceptedChars == 0 ? nil : watchEnd.map { max(0, $0.timeIntervalSince(ended)) }
         return Record(info: e.info, suggestion: e.suggestion, result: e.result ?? .left,
                       acceptedChars: e.acceptedChars, accepts: e.accepts, typedAlongChars: e.typedAlongChars,
-                      editedAfterAccept: edited,
+                      editedAfterAccept: edited, editedAfterSeconds: editedAfter, watchedSeconds: watched,
                       visibleSeconds: max(0, (e.endedAt ?? e.shownAt).timeIntervalSince(e.shownAt)))
     }
 

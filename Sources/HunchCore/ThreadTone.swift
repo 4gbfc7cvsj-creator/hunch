@@ -55,11 +55,39 @@ public enum ThreadTone: String, Sendable, Equatable, Codable {
     /// The tone the messages add up to (nil = no clear tone).
     public static func pick(_ messages: [Message], reader: Reader = .current) -> ThreadTone? {
         guard !messages.isEmpty else { return nil }
-        let total = messages.reduce(0.0) { $0 + score($1.text, reader: reader) * ($1.mine ? ownWeight : 1) }
+        return pick(total: total(messages, reader: reader))
+    }
+
+    /// The weighted score of the messages (the writer's own count `ownWeight` times).
+    public static func total(_ messages: [Message], reader: Reader = .current) -> Double {
+        messages.reduce(0.0) { $0 + score($1.text, reader: reader) * ($1.mine ? ownWeight : 1) }
+    }
+
+    /// The tone a weighted score adds up to (nil = no clear tone).
+    public static func pick(total: Double) -> ThreadTone? {
         if total >= threshold { return .casual }
         if total <= -threshold { return .formal }
         return nil
     }
+
+    /// The part of a chat or email field that is the writer's own draft: an email reply's quoted
+    /// original (from an "On … wrote:", "-----Original Message-----" or "From:" line, or ">" lines) is cut
+    /// off, so the other side's words don't count as the writer's. Nil when nothing is left.
+    public static func draft(_ text: String) -> String? {
+        var kept: [Substring] = []
+        for line in text.split(separator: "\n", omittingEmptySubsequences: false) {
+            let t = line.trimmingCharacters(in: .whitespaces)
+            if t.hasPrefix(">") { continue }
+            if (t.hasPrefix("On ") && t.hasSuffix("wrote:")) || t.hasPrefix("-----Original Message")
+                || t.hasPrefix("From:") { break }
+            kept.append(line)
+        }
+        let draft = kept.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+        return draft.isEmpty ? nil : String(draft.suffix(draftLimit))
+    }
+
+    /// At most this many characters of a draft are read (the end, nearest the caret's usual place).
+    public static let draftLimit = 2000
 
     // MARK: Reading messages off the screen
 

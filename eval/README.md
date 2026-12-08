@@ -130,6 +130,20 @@ The parts can also run alone:
 - `replies-check --model <gguf> --moments eval/replies/tier-moments.jsonl [private moments]`: suggested
   replies with automatic flags for wrong language/script, the wrong speaker's side (parroting, copying the
   screen, hand-listed wrong-side phrases, answering when the writer spoke last) and meta text.
+- `live [--calibration eval/local/live-kept-calibration.json]`: the live log's numbers per build. Its
+  headline is **kept**: suggestions taken with the accept keys and not edited back within 30 s (until
+  focus leaves, which usually means sent), per shown and per 100 typed. Builds from before 2026-12-06
+  watched for 10 s only and are marked †. `--calibration` writes the kept rate per first-word confidence
+  band and suggestion length; with that file in place, the suite adds **est. characters kept per 100
+  typed** (each replay accept times its cell's live rate; cells with under 50 live accepts use the overall
+  rate). Refresh the file before a bake-off; runs from before 2026-12-06 lack the per-cell accepts and skip
+  the row.
+- `drift <replay dir>...` and `drift --live`: voice drift, measures only (no judges): letters per word,
+  rare words, contractions, punctuation, capitals after a sentence's first word, and Apple's on-device
+  sentiment. Replays compare each shown suggestion with what the writer really typed next (same number of
+  words); live compares the text taken with Tab with the same number of the writer's own words before it.
+  The gap is suggestions − writer with a 95 % bootstrap interval. The suite adds the same measures as
+  **voice** rows (the two arms' suggestions; the writer's value in the label).
 
 Everything personal stays under `eval/local/real-world/`.
 

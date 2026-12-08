@@ -423,6 +423,8 @@ struct ReplayCaseResult: Sendable {
     var earlyTyped = [0, 0, 0]
     var earlyShown = [0, 0, 0]
     var earlyHelped = [0, 0, 0]
+    /// Accepted characters per kept-calibration cell (`KeptCalibration.key`).
+    var acceptedByKey: [String: Int] = [:]
 }
 
 struct ReplayProbe: Sendable {
@@ -474,6 +476,8 @@ struct ReplayOptions {
     var earlyLine: EarlyLineTuning?
     /// `--points`: probe only these points (`[{"caseID", "cut"}]`) under the last profile, without typing.
     var pointsPath: String?
+    /// `--probes-only`: only the rating points (`--probes`) under the last profile, without typing.
+    var probesOnly = false
 
     static let lengthUsage = "[--length short|medium|long|veryLong|ultra] "
     /// Reads `--length`; nil (with a message) when the value isn't a preset.
@@ -489,7 +493,7 @@ struct ReplayOptions {
 
 func runReplayCommand(_ args: [String]) async -> Int32 {
     let parsed = ParsedArgs(args, valueOptions: Set(["--models", "--cases", "--profiles", "--out", "--limit", "--probes", "--early-probes", "--seed",
-                                                     "--framer", "--points", "--app-screen-tag", "--length", "--phrases", "--phrase-strength", "--phrase-curve"])
+                                                     "--framer", "--points", "--app-screen-tag", "--screen-summary", "--summary-feed", "--length", "--phrases", "--phrase-strength", "--phrase-curve"])
         .union(ConfidenceOverrides.options).union(RealTypistArgs.options))
     var options = ReplayOptions()
     do {
@@ -522,6 +526,19 @@ func runReplayCommand(_ args: [String]) async -> Int32 {
     evalAppScreenTag = parsed.value("--app-screen-tag")
     evalScreenSides = !parsed.flags.contains("--no-sides")
     options.pointsPath = parsed.value("--points")
+    options.probesOnly = parsed.flags.contains("--probes-only")
+    if let path = parsed.value("--screen-summary") {
+        do { evalScreenSummaries = try loadScreenSummaries(path) } catch {
+            printErr("replay: \(error)")
+            return ExitCode.usage
+        }
+        guard let feed = SummaryFeed(rawValue: parsed.value("--summary-feed") ?? "only") else {
+            printErr("replay: --summary-feed is only or lines")
+            return ExitCode.usage
+        }
+        evalSummaryFeed = feed
+        printErr("replay: \(evalScreenSummaries.count) screen summaries (\(feed.rawValue))")
+    }
     guard !options.models.isEmpty, parsed.positionals.isEmpty else {
         printErr("usage: hunch-eval replay --models <file.gguf>... [--cases eval/replay/cases.jsonl] "
             + "[--profiles p.json...] [--limit N] [--probes 40] [--seed 2] [--framer id] [--out dir] [--drop-interface] [--app-screen] [--app-screen-tag src:repo] [--no-sides] "
@@ -597,11 +614,11 @@ private func replay(_ options: ReplayOptions) async throws {
             printErr("skipping \(path): not a usable model")
             continue
         }
-        runs.append(try await replayModel(entry: entry, cases: cases, profiles: options.pointsPath == nil ? profiles : [],
+        runs.append(try await replayModel(entry: entry, cases: cases, profiles: options.pointsPath == nil && !options.probesOnly ? profiles : [],
                                           probeProfile: profiles.last, points: points, options: options))
     }
     guard !runs.isEmpty else { throw EvalError("no usable model") }
-    if options.pointsPath != nil {
+    if options.pointsPath != nil || options.probesOnly {
         // Probes only (steering moments): the suggestions, nothing typed.
         try confidenceJSONL(runs, probeProfile: profiles.last?.name ?? "")
             .write(toFile: outDir + "/confidence.jsonl", atomically: true, encoding: .utf8)
@@ -762,6 +779,14 @@ nonisolated(unsafe) var evalRequestSettings = HunchSettings()
 /// The case's screen text as the app would have it for this request (nil when the profile sends none).
 func replayScreen(_ replayCase: ReplayCase, profile: ReplayProfile, before: String) -> String? {
     guard profile.screen else { return nil }
+    if !evalScreenSummaries.isEmpty {
+        let raw: String? = if evalAppScreen && (evalAppScreenTag.map { (replayCase.tags ?? []).contains($0) } ?? true) {
+            replayCase.screen.flatMap { pipelineScreen($0, before: before, surface: replayCase.surface,
+                                                        domain: replayCase.domain, app: replayCase.app) }
+        } else { replayCase.screen.map(appScreenLines) }
+        if let block = summarizedScreen(caseID: replayCase.id, raw: raw) { return block }
+        return raw
+    }
     if evalAppScreen && (evalAppScreenTag.map { (replayCase.tags ?? []).contains($0) } ?? true) {
         return replayCase.screen.flatMap { pipelineScreen($0, before: before, surface: replayCase.surface,
                                                          domain: replayCase.domain, app: replayCase.app) }
@@ -876,6 +901,7 @@ private func replayOne(_ replayCase: ReplayCase, profile: ReplayProfile, model: 
         events[index].units = typist.eventUnits[index]
         events[index].chars = typist.eventChars[index]
     }
+    result.acceptedByKey = acceptedByKeptKey(events)
     result.keys = typist.keys
     result.acceptKeys = typist.acceptKeys
     result.acceptedChars = typist.acceptedChars

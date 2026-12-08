@@ -66,8 +66,12 @@ public enum AvatarFinder {
                 let y0 = Int(cy - Double(side) / 2 + Double(side * cy0) / Double(n))
                 let y1 = Int(cy - Double(side) / 2 + Double(side * (cy0 + 1)) / Double(n))
                 var sum = (0, 0, 0), count = 0
-                for y in max(0, y0)..<min(height, max(y0 + 1, y1)) {
-                    for x in max(0, x0)..<min(width, max(x0 + 1, x1)) {
+                // The square can reach past the patch when the avatar is cut off at its edge: a cell
+                // wholly outside it is empty (and gets the background below), never a backwards range.
+                let ys = max(0, y0), ye = max(ys, min(height, max(y0 + 1, y1)))
+                let xs = max(0, x0), xe = max(xs, min(width, max(x0 + 1, x1)))
+                for y in ys..<ye {
+                    for x in xs..<xe {
                         let p = (y * width + x) * 4
                         sum.0 += Int(rgba[p]); sum.1 += Int(rgba[p + 1]); sum.2 += Int(rgba[p + 2])
                         count += 1

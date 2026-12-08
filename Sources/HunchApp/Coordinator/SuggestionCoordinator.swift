@@ -421,7 +421,11 @@ final class SuggestionCoordinator {
             if suggestionsOn { screen?.noteContext(context, geometry: geometry, policy: policy) }
             autocorrect?.preContext(context)
             if suggestionsOn {
-                learning?.noteContext(context)
+                // The tone the newest request read here: typing in a formal conversation doesn't count
+                // toward shorthand habits.
+                let known = shorthandTone?.field == context.field ? shorthandTone : nil
+                learning?.noteContext(context, countsShorthand: ShorthandGate.countsTyping(
+                    threadTone: known?.tone, pickedStyleID: known?.styleID))
                 evalCapture.noteContext(context)
                 outcomes.noteContext(context)
             } else {
@@ -705,15 +709,41 @@ final class SuggestionCoordinator {
     /// number of messages on screen changes (`ThreadToneCache`).
     private var threadTones = ThreadToneCache()
 
-    /// The tone of the conversation around `context` (nil when the screen shows no thread or no clear tone),
+    /// The tone and picked style the newest suggestion request saw, for the field it was for: they turn
+    /// "Allow chat shorthand" off in a formal conversation (`ShorthandGate`). Nil until a request runs.
+    private var shorthandTone: (field: FieldID, tone: ThreadTone?, styleID: String?)?
+
+    /// Whether this request's suggestion may use the user's own chat shorthand: "Use my chat shorthand" on,
+    /// learning allowed here, a chat screen and the conversation clearly casual.
+    /// Reads the tone `makeRequest` just stored for the field.
+    private func shorthandSwaps(policy: AppPolicy, context: TextContext) -> Bool {
+        guard settings().learning.enabled,
+              CodeSurfaceRules.learningAllowed(policy: policy, surface: context.metadata.surface) else { return false }
+        let known = shorthandTone?.field == context.field ? shorthandTone : nil
+        return ShorthandGate.suggestionsSwap(settingOn: settings().suggestionsUseChatShorthand,
+                                             isChat: context.metadata.surface == .chat,
+                                             threadTone: known?.tone, pickedStyleID: known?.styleID)
+    }
+
+    /// Whether autocorrect leaves chat shorthand alone in `field`: the setting (global and per app), turned
+    /// off where the newest request read the conversation as formal or saw the Formal style picked.
+    private func shorthandOutcome(policy: AppPolicy, field: FieldID) -> ShorthandGate.Outcome {
+        let known = shorthandTone?.field == field ? shorthandTone : nil
+        return ShorthandGate.decide(settingAllows: settings().autocorrectLeaveChatShorthand && policy.leavesChatShorthand,
+                                    threadTone: known?.tone, pickedStyleID: known?.styleID)
+    }
+
+    /// The tone of the conversation around `context`, with the field's own text as the user's draft (nil when
+    /// neither the screen nor the draft gives a clear tone),
     /// how it was reached, and the conversation it is kept under (nil: this field only).
     private func threadToneReading(for context: TextContext, screen excerpt: String?)
         -> (reading: ThreadToneReading, conversation: String?) {
         let conversation = ConversationKey.make(bundleID: context.app.bundleID, urlHost: context.urlHost,
                                                 windowTitle: context.windowTitle, appName: context.app.localizedName)
         let key = conversation ?? "field:\(context.field.pid):\(context.field.elementHash)"
+        // What the user is typing counts too, as one more of their messages (an empty chat has only that).
         let reading = threadTones.reading(key: key, screen: excerpt, surface: context.metadata.surface,
-                                          writerName: NSFullUserName())
+                                          writerName: NSFullUserName(), draft: context.before + context.after)
         return (reading, conversation)
     }
 
@@ -1215,7 +1245,7 @@ final class SuggestionCoordinator {
         var options = RewriteOptions()
         options.fixesCapitals = policy.autoCapitalizationAllowed && settings().autocorrectCapitalization
         options.fixesPunctuation = settings().fixPunctuation && policy.fixesPunctuation
-        options.leavesShorthand = settings().autocorrectLeaveChatShorthand && policy.leavesChatShorthand
+        options.leavesShorthand = shorthandOutcome(policy: policy, field: context.field).leavesShorthand
         options.leavesQuotes = !(policy.fixesQuotes ?? settings().autocorrectFixQuotes)
         // Names and terms on screen are never changed (the finder leaves them alone too).
         options.keptWords = screen?.screenWords(for: context.field, policy: policy).words ?? []
@@ -1272,7 +1302,8 @@ final class SuggestionCoordinator {
     }
 
     /// The finder rebuilt only when the learned-word set changes (it indexes those words).
-    /// The shorthand switch is per app (and gated globally), so it is set on a copy for each call (the cache is shared).
+    /// The shorthand switch is per app (gated globally, and off in a formal conversation), so it is set on a
+    /// copy for each call (the cache is shared).
     private func cachedFinder(_ make: () -> CorrectionFinder, policy: AppPolicy, field: FieldID,
                               bundleID: String, urlHost: String?) -> CorrectionFinder {
         let words = learningWordsSnapshot()
@@ -1284,7 +1315,7 @@ final class SuggestionCoordinator {
             finderCache = (words, finder)
         }
         finder.modelFree = !correctionMode(policy).usesModel
-        finder.leavesShorthand = settings().autocorrectLeaveChatShorthand && policy.leavesChatShorthand
+        finder.leavesShorthand = shorthandOutcome(policy: policy, field: field).leavesShorthand
         finder.leavesQuotes = !(policy.fixesQuotes ?? settings().autocorrectFixQuotes)
         finder.fixesCapitals = policy.autoCapitalizationAllowed && settings().autocorrectCapitalization
         finder.fixesConfusedWords = settings().autocorrectFixConfusedWords && policy.fixConfusedWordsAllowed
@@ -2404,6 +2435,11 @@ final class SuggestionCoordinator {
         request.streamsCheckedPartials = settings().showWhileWriting
         let learning = self.learning
         let delay = requestDelay
+        // The user's own chat shorthand in a casual conversation (`ShorthandSwap`); needs learning here,
+        // since it comes from what they typed.
+        let swapsShorthand = shorthandSwaps(policy: policy, context: context)
+        // The suggestion starts inside the word being typed: that word is the user's, never swapped.
+        let continuesWord = context.before.last.map { $0.isLetter || $0.isNumber } ?? false
         inflight = Task { [weak self] in
             do {
                 // A new keystroke within the pause cancels this task before any GPU work starts.
@@ -2428,6 +2464,7 @@ final class SuggestionCoordinator {
                     request.input.vocabulary = notes.words
                     request.learnedNotes = notes.diagnostics
                 }
+                let shorthand = swapsShorthand ? await learning?.shorthandProfile() ?? .empty : .empty
                 try Task.checkCancellation()
                 self?.inflightAtModel = id
                 defer { self?.requestEnded(id) }
@@ -2438,14 +2475,26 @@ final class SuggestionCoordinator {
                 let streamsPartials = request.streamsCheckedPartials
                 let result = try await engine.complete(request) { [weak self] text in
                     guard streamsPartials else { return }
-                    Task { @MainActor in self?.streamed(id: id, text: text, context: context) }
+                    // A phrase that may still grow into a swapped one is held back until it's finished.
+                    let shown = ShorthandSwap.apply(text, profile: shorthand, continuesWord: continuesWord,
+                                                    partial: true).text
+                    guard !shown.isEmpty else { return }
+                    Task { @MainActor in self?.streamed(id: id, text: shown, context: context) }
                 }
                 guard !Task.isCancelled, let self else {
                     Self.perf("superseded id=\(id.raw)")
                     DiagnosticNotes.judge(id, .notDisplayed("the result came back after you had typed on, so it was dropped"))
                     return
                 }
-                let text: String? = if case .show(let text) = result.outcome { text } else { nil }
+                var text: String? = if case .show(let text) = result.outcome { text } else { nil }
+                if let raw = text, !shorthand.isEmpty {
+                    let swapped = ShorthandSwap.apply(raw, profile: shorthand, continuesWord: continuesWord)
+                    text = swapped.text
+                    if !swapped.swaps.isEmpty {
+                        Self.perf("shorthand id=\(id.raw) swaps=\(swapped.swaps.count) cap=\(shorthand.cap) "
+                                  + "qualifying=\(shorthand.forms.count)")
+                    }
+                }
                 let late = id != self.session.latestRequestID
                 self.send(.result(id: result.id, text: text, requestContext: context))
                 if case .suppress(.lowConfidence) = result.outcome, !late {
@@ -2585,6 +2634,11 @@ final class SuggestionCoordinator {
                                                     environment: environment)
         request.input.toneDiagnostic = toneDiagnostic(tone, context: context, policy: policy,
                                                       style: environment.style?.name)
+        shorthandTone = (context.field, tone.reading.tone, environment.style?.id)
+        if let line = ShorthandGate.consoleLine(shorthandOutcome(policy: policy, field: context.field)),
+           let diagnostic = request.input.toneDiagnostic {
+            request.input.toneDiagnostic = diagnostic + "\n" + line
+        }
         evalCapture.noteRequest(context, screen: request.input.screenContext)
         // Screen timing (perf.log only): how old the screen this request carries is, "none" when it
         // carries none though screen context is allowed here, "off" when it isn't.

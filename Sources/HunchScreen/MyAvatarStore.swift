@@ -3,8 +3,10 @@ import HunchCore
 
 /// The writer's own avatars in list chats (Discord), learned from groups holding a message they sent
 /// (`ChatSides.assignList`), saved per app (and site) so they survive relaunches. Holds avatar
-/// fingerprints and the names read beside them, never message text. A new avatar is learned the next
-/// time a sent message shows up under it; old ones drop out by count and age. Main-thread use only.
+/// fingerprints and the names read beside them, never message text. A new avatar is saved only once
+/// two different sent messages showed up under it (a wrong one would label someone else as the
+/// writer for months; late is better). Saved ones refresh on any sighting; old ones drop out by
+/// count and age. Main-thread use only.
 public final class MyAvatarStore {
     /// Avatars kept per app: several, since each Discord server can show its own (server profile).
     public static let perApp = 8
@@ -13,6 +15,10 @@ public final class MyAvatarStore {
 
     private let fileURL: URL?
     private var byApp: [String: [MyAvatar]] = [:]
+    /// Different sent messages needed under a new avatar before it's saved.
+    public static let confirmationsNeeded = 2
+    /// New avatars seen under a sent message, not saved yet, with the sent messages' keys. In memory.
+    private var pending: [String: [(avatar: MyAvatar, keys: Set<String>)]] = [:]
     /// Called after every change (learned, deleted), for Settings.
     public var onChange: (() -> Void)?
 
@@ -42,8 +48,18 @@ public final class MyAvatarStore {
                 e.print = entry.print
                 e.learnedAt = now
                 list.append(e)
-            } else {
-                list.append(MyAvatar(print: entry.print, names: entry.names, learnedAt: now))
+            } else if let key = entry.sentKey {
+                var waiting = pending[app] ?? []
+                let i = waiting.firstIndex { $0.avatar.print.distance(to: entry.print) <= ChatSides.avatarMatch }
+                var item = i.map { waiting.remove(at: $0) } ?? (avatar: MyAvatar(print: entry.print, names: []), keys: [])
+                for n in entry.names where !item.avatar.names.contains(n) { item.avatar.names.append(n) }
+                item.keys.insert(key)
+                if item.keys.count >= Self.confirmationsNeeded {
+                    list.append(MyAvatar(print: entry.print, names: item.avatar.names, learnedAt: now))
+                } else {
+                    waiting.append(item)
+                }
+                pending[app] = Array(waiting.suffix(Self.perApp))
             }
         }
         list = Array(list.suffix(Self.perApp))
@@ -68,6 +84,7 @@ public final class MyAvatarStore {
 
     /// Forgets every saved avatar.
     public func clear() {
+        pending = [:]
         guard !byApp.isEmpty else { return }
         byApp = [:]
         write()

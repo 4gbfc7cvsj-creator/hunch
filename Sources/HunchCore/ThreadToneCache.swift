@@ -24,9 +24,13 @@ public struct ThreadToneReading: Sendable, Equatable {
 
     public var tone: ThreadTone?
     public var source: Source
-    public init(tone: ThreadTone?, source: Source) {
+    /// The signals in the writer's draft (the field's own text) when it counted toward the tone; nil when
+    /// there was no draft, it gave no signal, or this isn't a chat or email.
+    public var draftSignals: [String]?
+    public init(tone: ThreadTone?, source: Source, draftSignals: [String]? = nil) {
         self.tone = tone
         self.source = source
+        self.draftSignals = draftSignals
     }
 
     /// The console's tone line ("Casual (read from this conversation: 6 messages; slang: lol, haha)").
@@ -41,7 +45,7 @@ public struct ThreadToneReading: Sendable, Equatable {
             if tone.isEmpty { return "no tone note (\(place) sets none)" }
             return "default tone (\(place)): \"\(tone)\""
         }()
-        let why: String
+        var why: String
         switch source {
         case .readNow(let n, let signals):
             why = "read from this conversation: \(Self.messages(n))" + (signals.isEmpty ? "" : "; " + signals.joined(separator: "; "))
@@ -58,6 +62,9 @@ public struct ThreadToneReading: Sendable, Equatable {
         case .notAThread(let at):
             why = at.map { "not a chat or email field; kept the tone read at \(Self.messages($0))" }
                 ?? "not a chat or email field"
+        }
+        if let draftSignals {
+            why += "; with your draft: " + (draftSignals.isEmpty ? "no clear signal" : draftSignals.joined(separator: "; "))
         }
         let base: String = {
             if let tone { return "\(tone == .casual ? "Casual" : "Formal") (\(why))" }
@@ -77,6 +84,8 @@ public struct ThreadToneCache: Sendable {
         var messageCount: Int
         /// Messages on screen when the tone was read.
         var readAt: Int
+        /// Their weighted score then (`ThreadTone.total`), for adding a draft to.
+        var total: Double
     }
 
     private var entries: [String: Entry] = [:]
@@ -93,37 +102,62 @@ public struct ThreadToneCache: Sendable {
     }
 
     /// Same as `tone`, and how the answer was reached.
-    public mutating func reading(key: String, screen: String?, surface: SurfaceKind, writerName: String?) -> ThreadToneReading {
+    /// `draft`: the field's own text in a chat or email (`ThreadTone.draft`). It counts as one more of the
+    /// writer's messages, scored fresh on every call and never kept: in an empty chat it sets the tone alone,
+    /// in a thread it adds to the screen's score. When the sum gives no clear tone, the screen's tone stands.
+    public mutating func reading(key: String, screen: String?, surface: SurfaceKind, writerName: String?,
+                                 draft: String? = nil) -> ThreadToneReading {
+        let (screenReading, screenTotal) = self.screenReading(key: key, screen: screen, surface: surface,
+                                                              writerName: writerName)
+        guard surface == .chat || surface == .email, let draft = draft.flatMap(ThreadTone.draft) else {
+            return screenReading
+        }
+        let scored = ThreadTone.scored(draft, reader: .current)
+        guard scored.score != 0 else { return screenReading }
+        var reading = screenReading
+        reading.tone = ThreadTone.pick(total: screenTotal + scored.score * ThreadTone.ownWeight) ?? screenReading.tone
+        reading.draftSignals = Array(scored.signals.prefix(Self.signalLimit))
+        return reading
+    }
+
+    /// The tone from the screen alone, and the weighted score behind it (0 with no messages and nothing kept).
+    private mutating func screenReading(key: String, screen: String?, surface: SurfaceKind,
+                                        writerName: String?) -> (ThreadToneReading, Double) {
         let known = entries[key]
+        let knownTotal = known?.total ?? 0
         guard surface == .chat || surface == .email else {
-            return ThreadToneReading(tone: known?.tone, source: .notAThread(rememberedAt: known?.readAt))
+            return (ThreadToneReading(tone: known?.tone, source: .notAThread(rememberedAt: known?.readAt)), knownTotal)
         }
         guard let screen, !screen.isEmpty else {
-            return ThreadToneReading(tone: known?.tone, source: .noMessages(rememberedAt: known?.readAt))
+            return (ThreadToneReading(tone: known?.tone, source: .noMessages(rememberedAt: known?.readAt)), knownTotal)
         }
         let messages = ThreadTone.messages(in: screen, writerName: writerName)
         if messages.isEmpty {
-            return ThreadToneReading(tone: known?.tone, source: .noMessages(rememberedAt: known?.readAt))
+            return (ThreadToneReading(tone: known?.tone, source: .noMessages(rememberedAt: known?.readAt)), knownTotal)
         }
         if let known, known.messageCount == messages.count {
-            return ThreadToneReading(tone: known.tone, source: known.readAt == messages.count
-                                     ? .remembered(readAt: known.readAt, messages: messages.count)
-                                     : .unclearKeptRemembered(readAt: known.readAt, messages: messages.count))
+            return (ThreadToneReading(tone: known.tone, source: known.readAt == messages.count
+                                      ? .remembered(readAt: known.readAt, messages: messages.count)
+                                      : .unclearKeptRemembered(readAt: known.readAt, messages: messages.count)),
+                    knownTotal)
         }
-        guard let tone = ThreadTone.pick(messages) else {
+        let total = ThreadTone.total(messages)
+        guard let tone = ThreadTone.pick(total: total) else {
             // No clear tone now: keep the last one, but remember this count so the screen isn't re-scored.
             if var known {
                 known.messageCount = messages.count
                 entries[key] = known
-                return ThreadToneReading(tone: known.tone,
-                                         source: .unclearKeptRemembered(readAt: known.readAt, messages: messages.count))
+                return (ThreadToneReading(tone: known.tone,
+                                          source: .unclearKeptRemembered(readAt: known.readAt, messages: messages.count)),
+                        knownTotal)
             }
-            return ThreadToneReading(tone: nil, source: .unclear(messages: messages.count))
+            return (ThreadToneReading(tone: nil, source: .unclear(messages: messages.count)), total)
         }
         if entries.count >= Self.limit && known == nil { entries.removeAll() }
-        entries[key] = Entry(tone: tone, messageCount: messages.count, readAt: messages.count)
-        return ThreadToneReading(tone: tone, source: .readNow(messages: messages.count,
-                                                              signals: Self.mainSignals(messages, tone: tone)))
+        entries[key] = Entry(tone: tone, messageCount: messages.count, readAt: messages.count, total: total)
+        return (ThreadToneReading(tone: tone, source: .readNow(messages: messages.count,
+                                                               signals: Self.mainSignals(messages, tone: tone))),
+                total)
     }
 
     /// The signals pointing the way the thread was read, most frequent first (the writer's own messages

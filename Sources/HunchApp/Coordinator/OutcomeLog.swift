@@ -167,7 +167,9 @@ final class OutcomeLog {
                         model: stamp.model, app: r.info.app, site: r.info.site, surface: r.info.surface,
                         result: r.result.rawValue, suggestion: text, chars: r.suggestion.count,
                         acceptedChars: r.acceptedChars, accepts: r.accepts, typedAlongChars: r.typedAlongChars,
-                        editedAfterAccept: r.editedAfterAccept, visibleMs: (r.visibleSeconds * 1000).rounded(),
+                        editedAfterAccept: r.editedAfterAccept,
+                        editedAfterMs: r.editedAfterSeconds.map { ($0 * 1000).rounded() },
+                        watchedMs: r.watchedSeconds.map { ($0 * 1000).rounded() }, visibleMs: (r.visibleSeconds * 1000).rounded(),
                         firstLogProb: r.info.firstLogProb, meanLogProb: r.info.meanLogProb,
                         latencyMs: r.info.latencyMs?.rounded(), sinceKeyMs: r.info.sinceKeyMs?.rounded(),
                         late: r.info.late ? true : nil, before: before)
@@ -298,6 +300,10 @@ final class OutcomeLog {
         var accepts: Int?
         var typedAlongChars: Int?
         var editedAfterAccept: Bool?
+        /// From the suggestion's end to the edit into its taken text.
+        var editedAfterMs: Double?
+        /// How long the taken text was watched (30 s, or less when focus left first).
+        var watchedMs: Double?
         var visibleMs: Double?
         var firstLogProb: Float?
         var meanLogProb: Float?

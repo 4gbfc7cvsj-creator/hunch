@@ -210,6 +210,8 @@ public enum SettingsSearch {
               keywords: ["debounce", "delay", "battery", "gpu", "typing speed"], requires: .suggestionsOn),
         Entry("suggestions.stream", "Stream suggestions", section: "Advanced",
               keywords: ["streaming", "faster", "partial", "show while writing"], requires: .suggestionsOn),
+        Entry("suggestions.chatShorthand", "Use my chat shorthand", section: "Advanced",
+              keywords: ["shorthand", "abbreviations", "slang", "rn", "casual", "texting"], requires: .suggestionsOn),
         Entry("suggestions.confidence", "Suggestion confidence", section: "Advanced",
               keywords: ["threshold", "unsure", "floor", "probability", "quality"], requires: .suggestionsOn),
         Entry("suggestions.screenAmount", "Screen text amount", section: "Advanced",

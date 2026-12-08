@@ -793,6 +793,11 @@ public struct HunchSettings: Codable, Sendable, Equatable {
     /// Show the first words of a suggestion while the rest is still written (they pass
     /// the same checks); the finished suggestion then appears whole and replaces, shortens or hides them.
     public var showWhileWriting: Bool
+    /// "Use my chat shorthand" (Suggestions → Advanced): in a conversation read as casual, a suggestion's
+    /// spelled-out phrase becomes the shorthand the user usually types for it ("right now" → "rn",
+    /// `ShorthandSwap`). Only shorthand they type more often than the long form; on by default (it does
+    /// nothing until the user's own typing qualifies one).
+    public var suggestionsUseChatShorthand: Bool = true
     /// The `OnboardingFlow.currentVersion` of the welcome tour the user finished; nil = never
     /// finished, so the tour opens at launch.
     public var onboardingCompletedVersion: Int?

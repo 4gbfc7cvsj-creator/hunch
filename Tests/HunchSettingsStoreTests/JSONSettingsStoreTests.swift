@@ -347,6 +347,13 @@ private func tempURL() -> URL {
     #expect(JSONSettingsStore.decodeTolerant(Data(on.utf8))?.autocorrectFixQuotes == true)
 }
 
+@Test func olderFileUsesChatShorthandInSuggestions() {
+    let old = #"{"enabled":true}"#
+    #expect(JSONSettingsStore.decodeTolerant(Data(old.utf8))?.suggestionsUseChatShorthand == true)
+    let off = #"{"suggestionsUseChatShorthand":false}"#
+    #expect(JSONSettingsStore.decodeTolerant(Data(off.utf8))?.suggestionsUseChatShorthand == false)
+}
+
 @Test func oldAskModelsGetUniqueMacroNames() throws {
     let id1 = UUID().uuidString, id2 = UUID().uuidString, id3 = UUID().uuidString
     let json = """

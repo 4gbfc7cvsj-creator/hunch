@@ -16,7 +16,45 @@ struct EvalCaptureRecorderTests {
 
     func recorder(enabled: Bool = true) -> (EvalCaptureRecorder, URL) {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("evalcap-\(UUID().uuidString).jsonl")
-        return (EvalCaptureRecorder(isEnabled: { enabled }, fileURL: url), url)
+        return (EvalCaptureRecorder(isEnabled: { enabled }, fileURL: url, skipLogURL: nil), url)
+    }
+
+    @Test func shortChatMessageIsSavedButNotShortPrompt() {
+        let (r, url) = recorder()
+        for surface in [SurfaceKind.chat, .agentPrompt] {
+            r.noteContext(context("", surface: surface))
+            r.noteContext(context("see you at 7 then", surface: surface))
+            r.noteRequest(context("see you at 7 then", surface: surface), screen: "Sam: dinner?")
+            r.noteContext(context("", surface: surface))
+        }
+        #expect(lines(url).map { $0["surface"] as? String } == ["chat"])
+    }
+
+    @Test func boxLeftWithZeroWidthSpaceCountsAsSent() {
+        let (r, url) = recorder()
+        type(r)
+        r.noteContext(context("\u{200B}"))
+        #expect(lines(url).count == 1)
+    }
+
+    @Test func skipsAreLoggedWithReasonAndNoText() throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("evalcap-\(UUID().uuidString).jsonl")
+        let log = FileManager.default.temporaryDirectory.appendingPathComponent("evalskip-\(UUID().uuidString).log")
+        let r = EvalCaptureRecorder(isEnabled: { true }, fileURL: url, skipLogURL: log)
+        type(r, screen: nil)
+        r.noteContext(context(""))
+        r.noteContext(context("ok"))
+        r.noteRequest(context("ok"), screen: "x")
+        r.noteContext(context(""))
+        r.noteContext(context("", field: other))
+        r.noteContext(context("hello there", field: other))
+        r.noteRequest(context("hello there"), screen: "y")   // the request names the old field
+        r.focusEnded()
+        let text = try String(contentsOf: log, encoding: .utf8)
+        #expect(text.contains("reason=noScreen"))
+        #expect(text.contains("reason=tooShort"))
+        #expect(text.contains("reason=screenOnOtherField"))
+        #expect(!text.contains("laptops"))
     }
 
     func lines(_ url: URL) -> [[String: Any]] {

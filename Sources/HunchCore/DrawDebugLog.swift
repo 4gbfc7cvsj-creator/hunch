@@ -1,7 +1,7 @@
 import Foundation
 
-/// Opt-in drawing trace, on only while `~/Library/Application Support/Hunch/debug-geometry`
-/// exists (the same switch as the caret trace). Appends to `~/Library/Logs/Hunch/draw.log`.
+/// Opt-in drawing trace, on only while debug logging is on (Settings) and
+/// `~/Library/Application Support/Hunch/debug-geometry` exists (the same switches as the caret trace). Appends to `~/Library/Logs/Hunch/draw.log`.
 /// Records sizes and positions only, never text.
 public enum DrawDebugLog {
     public static var logDirectory: URL {
@@ -9,7 +9,7 @@ public enum DrawDebugLog {
     }
 
     public static var isEnabled: Bool {
-        FileManager.default.fileExists(atPath: FileManager.default.homeDirectoryForCurrentUser
+        PromptDebugLog.isEnabled && FileManager.default.fileExists(atPath: FileManager.default.homeDirectoryForCurrentUser
             .appendingPathComponent("Library/Application Support/Hunch/debug-geometry").path)
     }
 

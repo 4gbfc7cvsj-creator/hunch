@@ -2,6 +2,7 @@ import Foundation
 import HunchCore
 import HunchHistory
 import HunchPolicy
+import HunchText
 
 /// App-side glue for "learn from my writing" (design decision 7): forwards what happens in a field
 /// (suggestion shown, accepted, text changed, dismissed, focus left) to the history service in
@@ -52,6 +53,11 @@ final class LearningController {
                 await service.record(observation, at: at)
             }
         }
+        // The shorthand counter starts from the saved sentences of places where shorthand is allowed.
+        Task {
+            await Self.seedShorthand(service: service, policies: policies)
+            ChatShorthand.setUserWords(await service.yourShorthand())
+        }
         ticker = Task { [weak self] in
             while !Task.isCancelled {
                 try? await Task.sleep(for: Self.tickInterval)
@@ -70,7 +76,9 @@ final class LearningController {
 
     // MARK: Observations
 
-    func noteContext(_ context: TextContext) {
+    /// `countsShorthand`: the conversation isn't formal (`ShorthandGate.countsTyping`), so typing here may
+    /// count toward shorthand habits where the app allows shorthand.
+    func noteContext(_ context: TextContext, countsShorthand: Bool = true) {
         checkPendingReply(context)
         if let previous = field, previous != context.field { send(.focusLeft(field: previous)) }
         field = context.field
@@ -83,8 +91,11 @@ final class LearningController {
         fieldAllowed = CodeSurfaceRules.learningAllowed(policy: policy, surface: context.metadata.surface)
             && policy.enabled && !policy.secureExcluded && context.metadata.surface != .shell
         guard fieldAllowed else { return }
+        // On a chat screen, in a conversation that isn't formal, the user's typing also counts toward their
+        // shorthand habits ("Allow chat shorthand" only decides what autocorrect corrects).
         send(.textChanged(field: context.field, before: context.before,
-                           appKey: AppKey.make(bundleID: context.app.bundleID, urlHost: context.urlHost)))
+                           appKey: AppKey.make(bundleID: context.app.bundleID, urlHost: context.urlHost),
+                           countsShorthand: context.metadata.surface == .chat && countsShorthand))
     }
 
     /// A write-for-me draft went into this field: it is model-written, so nothing in the field is
@@ -205,6 +216,20 @@ final class LearningController {
     func noteTyping() { lastTyping = .now }
 
     // MARK: Using what was learned
+
+    static func seedShorthand(service: HistoryService, policies: any AppPolicyResolving) async {
+        await service.seedShorthandIfNeeded { key in
+            // An app key is a bundle ID or a site's host.
+            policies.resolve(bundleID: key, urlHost: nil).policy.leavesChatShorthand
+                || policies.resolve(bundleID: "com.apple.Safari", urlHost: key).policy.leavesChatShorthand
+        }
+    }
+
+    /// The chat shorthand the user usually types (`ShorthandProfile`); empty while learning is off.
+    func shorthandProfile() async -> ShorthandProfile {
+        guard settings().learning.enabled else { return .empty }
+        return await service.shorthandProfile()
+    }
 
     /// Learned vocabulary for a request; empty when learning or the strength is off.
     /// Learned vocabulary for a request. Blocked words (`avoid`) always apply — blocking is an
@@ -352,8 +377,19 @@ final class LearningController {
         await refreshWords()
     }
 
-    /// Keeps the typo exemption in step with edits right away.
+    // MARK: Editing (Learned data → Chat shorthand)
+
+    func shorthandRows() async -> [ShorthandHabits.Row] { await service.shorthandRows() }
+
+    func editShorthand(_ edit: @escaping @Sendable (inout ShorthandHabits, Date) -> Void) async throws {
+        try await service.editShorthand(edit)
+        await refreshWords()
+    }
+
+    /// Keeps the typo exemption (and the user's own chat shorthand, which autocorrect leaves alone) in step
+    /// with edits right away.
     private func refreshWords() async {
+        ChatShorthand.setUserWords(await service.yourShorthand())
         guard let spellChecker else { return }
         spellChecker.setLearnedWords(await service.activeWordPlaces())
         spellChecker.setTroubleWords(await service.troubleWords())
@@ -361,6 +397,7 @@ final class LearningController {
 
     func deleteAll() async throws {
         try await service.deleteAll()
+        ChatShorthand.setUserWords([])
         spellChecker?.setLearnedWords(.empty)
         spellChecker?.setTroubleWords([])
     }

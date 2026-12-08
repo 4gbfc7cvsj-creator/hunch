@@ -212,10 +212,12 @@ public struct VocabularyModel: Codable, Sendable, Equatable {
     public var slips: [String: SlipRecord] = [:]
     /// Questions that keep coming back and the user's answers to them (suggested replies).
     public var replies = LearnedReplies()
+    /// How often the user types each chat shorthand against its long form (suggestions use their own).
+    public var shorthand = ShorthandHabits()
     /// Maximum entries kept; not persisted.
     public var capacity = 5000
 
-    private enum CodingKeys: String, CodingKey { case entries, lastConsolidated, style, slips, replies }
+    private enum CodingKeys: String, CodingKey { case entries, lastConsolidated, style, slips, replies, shorthand }
 
     /// One-offs stay in memory only: entries with fewer than `VocabEntry.minPersistedPositive`
     /// positive confirmations are left out of the encoded snapshot (so they never reach disk).
@@ -228,6 +230,7 @@ public struct VocabularyModel: Codable, Sendable, Equatable {
         if !style.isEmpty { try c.encode(style, forKey: .style) }
         if !slips.isEmpty { try c.encode(slips, forKey: .slips) }
         if !replies.questions.isEmpty { try c.encode(replies, forKey: .replies) }
+        if !shorthand.isEmpty { try c.encode(shorthand, forKey: .shorthand) }
     }
 
     public init(from decoder: Decoder) throws {
@@ -237,6 +240,7 @@ public struct VocabularyModel: Codable, Sendable, Equatable {
         style = try c.decodeIfPresent(StyleLibrary.self, forKey: .style) ?? StyleLibrary()
         slips = try c.decodeIfPresent([String: SlipRecord].self, forKey: .slips) ?? [:]
         replies = try c.decodeIfPresent(LearnedReplies.self, forKey: .replies) ?? LearnedReplies()
+        shorthand = (try? c.decodeIfPresent(ShorthandHabits.self, forKey: .shorthand)) ?? ShorthandHabits()
     }
 
     public init() {}

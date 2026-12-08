@@ -24,6 +24,9 @@ final class LearningPaneModel {
     @ObservationIgnored var categoriesProvider: (() -> AppCategories)?
     @ObservationIgnored var replyQuestionsProvider: (() async -> [LearnedQuestion])?
     @ObservationIgnored var editReplies: ((@escaping @Sendable (inout LearnedReplies) throws -> Void) async throws -> Void)?
+    @ObservationIgnored var shorthandProvider: (() async -> [ShorthandHabits.Row])?
+    @ObservationIgnored var editShorthand: ((@escaping @Sendable (inout ShorthandHabits, Date) -> Void) async throws -> Void)?
+    private(set) var shorthand: [ShorthandHabits.Row] = []
     private(set) var replyQuestions: [LearnedQuestion] = []
     private(set) var snippets: [StyleSnippet] = []
     /// App categories (Settings → Apps), for the saved sentences' "App category" column.
@@ -31,10 +34,14 @@ final class LearningPaneModel {
     private(set) var words: [LearnedWordInfo] = []
     private(set) var editError: String?
 
+    /// Sample rows for the offscreen Settings snapshot (`SettingsPanesSnapshot`).
+    func showSampleShorthand(_ rows: [ShorthandHabits.Row]) { shorthand = rows }
+
     func reloadWords() async {
         words = await listProvider?() ?? []
         snippets = await snippetsProvider?() ?? []
         replyQuestions = await replyQuestionsProvider?() ?? []
+        shorthand = await shorthandProvider?() ?? []
         categories = categoriesProvider?() ?? AppCategories()
     }
 
@@ -208,9 +215,9 @@ private struct LearnedSheet: View {
     @Environment(\.dismiss) private var dismiss
     @State private var confirmDelete = false
 
-    /// Full content is about 2,050 pt tall; shorter screens scroll instead.
+    /// Full content is about 2,450 pt tall; shorter screens scroll instead.
     private var sheetHeight: CGFloat {
-        min(2050, (NSScreen.main?.visibleFrame.height ?? 900) - 80)
+        min(2450, (NSScreen.main?.visibleFrame.height ?? 900) - 80)
     }
 
     var body: some View {
@@ -224,6 +231,12 @@ private struct LearnedSheet: View {
                     VStack(alignment: .leading, spacing: 8) {
                         Text("Often mistyped").font(.headline)
                         OftenMistypedEditor(learning: learning)
+                    }
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("Chat shorthand").font(.headline)
+                        ChatShorthandEditor(learning: learning)
+                            .disabled(!model.settings.learning.enabled)
+                            .opacity(model.settings.learning.enabled ? 1 : 0.5)
                     }
                     VStack(alignment: .leading, spacing: 8) {
                         Text("Learned replies").font(.headline)
@@ -382,6 +395,151 @@ struct LearnedWordsEditor: View {
         case .learning: info.keptOverFix ? "Learning (kept over a fix)" : "Learning"
         case .blocked: info.likelyTypo ? "Blocked (potential typo)" : "Blocked"
         }
+    }
+}
+
+/// The user's chat shorthand (`ShorthandHabits`): what Hunch counted, what qualifies for suggestions, and
+/// shorthand the user added with the words it stands for.
+struct ChatShorthandEditor: View {
+    let learning: LearningPaneModel
+    enum Filter: String, CaseIterable { case inUse = "In use", learning = "Learning", yours = "Yours", all = "All" }
+    @AppStorage("chatShorthandFilter") private var filter: Filter = .inUse
+    @State private var search = ""
+    @State private var newShort = ""
+    @State private var newLong = ""
+    @State private var addError: String?
+    @State private var editing: ShorthandHabits.Row?
+    @State private var editShort = ""
+    @State private var editLong = ""
+
+    private var shown: [ShorthandHabits.Row] {
+        learning.shorthand.filter { row in
+            let statusOK: Bool = switch filter {
+            case .inUse: row.inUse
+            case .learning: !row.inUse && !row.blocked
+            case .yours: row.mine
+            case .all: true
+            }
+            return statusOK && (search.isEmpty || row.short.localizedCaseInsensitiveContains(search)
+                                || row.longs.contains { $0.localizedCaseInsensitiveContains(search) })
+        }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                TextField("Search", text: $search).textFieldStyle(.roundedBorder)
+                Picker("", selection: $filter) {
+                    ForEach(Filter.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                }
+                .pickerStyle(.segmented).labelsHidden().frame(maxWidth: 300)
+            }
+            Table(shown) {
+                TableColumn("Shorthand") { row in Text(row.written) }.width(80)
+                TableColumn("Means") { row in Text(row.longs.joined(separator: " / ")).help(row.longs.joined(separator: " / ")) }
+                TableColumn("Typed") { row in Text(Self.amount(row.typed)) }.width(44)
+                TableColumn("Spelled out") { row in Text(Self.amount(row.spelledOut)) }.width(72)
+                TableColumn("Status") { row in Text(Self.label(row)) }.width(110)
+                TableColumn("") { row in actions(row) }.width(min: 215, ideal: 215)
+            }
+            .frame(height: 250)
+            if shown.isEmpty && search.isEmpty && filter == .inUse {
+                Text("Shorthand shows here once you type it in casual chats at least as often as the full words. \u{2018}Learning\u{2019} lists the rest.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            HStack {
+                TextField("Shorthand", text: $newShort).textFieldStyle(.roundedBorder).frame(width: 110)
+                    .onSubmit(add)
+                TextField("Means (the full words, e.g. \u{201C}right now\u{201D})", text: $newLong)
+                    .textFieldStyle(.roundedBorder).onSubmit(add)
+                Button("Add", action: add)
+                    .disabled(newShort.trimmingCharacters(in: .whitespaces).isEmpty || newLong.trimmingCharacters(in: .whitespaces).isEmpty)
+            }
+            if let error = addError ?? learning.editError {
+                Text(error).font(.caption).foregroundStyle(.red)
+            }
+            Text("In a casual chat, suggestions use shorthand that\u{2019}s in use instead of the full words, if \u{201C}Use my chat shorthand\u{201D} is on in Suggestions. Common shorthand starts just under the bar, so it\u{2019}s in use once you type it yourself. Shorthand you add starts at the bar and fades like the rest unless you use it, and autocorrect leaves it alone wherever chat shorthand is allowed. \u{201C}Make it mine\u{201D} puts one at the bar now. \u{201C}Never use\u{201D} keeps one out of suggestions.")
+                .font(.caption).foregroundStyle(.secondary)
+        }
+        .sheet(item: $editing) { row in
+            VStack(alignment: .leading, spacing: 12) {
+                Text("Edit \u{201C}\(row.written)\u{201D}").font(.headline)
+                TextField("Shorthand", text: $editShort).textFieldStyle(.roundedBorder).frame(width: 280)
+                TextField("Means", text: $editLong).textFieldStyle(.roundedBorder).frame(width: 280)
+                HStack {
+                    Spacer()
+                    Button("Cancel") { editing = nil }.keyboardShortcut(.cancelAction)
+                    Button("Save") {
+                        let old = row.short, short = editShort, long = editLong
+                        guard ShorthandHabits.cleanShort(short) != nil, ShorthandHabits.cleanLong(long) != nil else {
+                            addError = Self.invalid
+                            editing = nil
+                            return
+                        }
+                        editing = nil
+                        addError = nil
+                        Task { await learning.perform { try await learning.editShorthand? { h, now in
+                            h.removeCustom(old)
+                            h.addCustom(short: short, long: long, now: now)
+                        } } }
+                    }
+                    .keyboardShortcut(.defaultAction)
+                }
+            }
+            .padding(20)
+        }
+    }
+
+    @ViewBuilder private func actions(_ row: ShorthandHabits.Row) -> some View {
+        HStack(spacing: 6) {
+            if !row.customLongs.isEmpty {
+                Button("Edit") {
+                    editing = row
+                    editShort = row.written
+                    editLong = row.customLongs.first ?? ""
+                }
+            } else if !row.mine {
+                Button("Make it mine") { run { h, now in h.makeMine(row.short, now: now) } }
+                    .help("Puts it at the bar now (3 uses, as often as the full words), so suggestions use it.")
+            }
+            Button(row.blocked ? "Use again" : "Never use") { run { h, _ in h.setBlocked(row.short, !row.blocked) } }
+            if row.mine {
+                Button(role: .destructive) { run { h, _ in h.removeCustom(row.short) } } label: { Image(systemName: "trash") }
+                    .help(row.customLongs.isEmpty ? "No longer yours (its counts stay)" : "Delete your shorthand")
+            } else {
+                Button { run { h, _ in h.resetCounts(row.short) } } label: { Image(systemName: "arrow.counterclockwise") }
+                    .help("Reset its counts")
+            }
+        }
+        .buttonStyle(.borderless)
+    }
+
+    private func run(_ edit: @escaping @Sendable (inout ShorthandHabits, Date) -> Void) {
+        Task { await learning.perform { try await learning.editShorthand?(edit) } }
+    }
+
+    static let invalid = "Shorthand is one word; the full words are 1 to 6 words."
+
+    private func add() {
+        let short = newShort, long = newLong
+        guard ShorthandHabits.cleanShort(short) != nil, ShorthandHabits.cleanLong(long) != nil else {
+            addError = Self.invalid
+            return
+        }
+        addError = nil
+        Task {
+            await learning.perform { try await learning.editShorthand? { h, now in h.addCustom(short: short, long: long, now: now) } }
+            if learning.editError == nil { newShort = ""; newLong = "" }
+        }
+    }
+
+    static func amount(_ v: Double) -> String {
+        v < 0.05 ? "0" : v >= 10 ? String(Int(v.rounded())) : String(format: "%.1f", v)
+    }
+
+    static func label(_ row: ShorthandHabits.Row) -> String {
+        let base = row.blocked ? "Never use" : row.inUse ? "In use" : "Learning"
+        return row.mine ? base + " (yours)" : base
     }
 }
 

@@ -251,7 +251,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             // blocked as potential typos instead of learned.
             await history.setLikelyTypo { word in
                 // Chat shorthand ("ur", "cuz") is the writer's style, not a slip.
-                if ChatShorthand.contains(word.lowercased()) { return false }
+                if ChatShorthand.isClear(word) { return false }
                 let languages = Locale.preferredLanguages
                 guard let misspelled = systemSpelling.lookupMisspelled(word, languages: languages) else { return nil }
                 guard misspelled else { return false }
@@ -283,6 +283,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         learningPane.deleteSnippet = { id in await learning.deleteSnippet(id: id) }
         learningPane.deleteAllSnippets = { await learning.deleteAllSnippets() }
         learningPane.blockEntry = { id, blocked in try await learning.setBlocked(id: id, blocked) }
+        learningPane.shorthandProvider = { await learning.shorthandRows() }
+        learningPane.editShorthand = { edit in try await learning.editShorthand(edit) }
         let router = self.router
         let suggester = SystemCorrectionSuggester()
         coordinator = SuggestionCoordinator(

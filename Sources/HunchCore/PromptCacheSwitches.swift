@@ -4,11 +4,12 @@ import Foundation
 public enum PromptCacheSwitches {
     /// The writer (suggested replies, dictation clean-up and write-for-me on the suggestion model)
     /// keeps its prompt in a parked slot of its own, so it no longer evicts the suggestion prompt.
-    /// On with `defaults write <bundle id> HunchWriterOwnCache -bool YES` or the environment variable
-    /// `HUNCH_WRITER_OWN_CACHE=1`. Read at model load (the context gets one more sequence).
+    /// On by default (in the user's own use since 2026-11-29); off with `defaults write <bundle id>
+    /// HunchWriterOwnCache -bool NO` or the environment variable `HUNCH_WRITER_OWN_CACHE=0`. Read at
+    /// model load (the context gets one more sequence; the cache is shared, so no more memory).
     public static let writerOwnCache: Bool = {
         if let env = ProcessInfo.processInfo.environment["HUNCH_WRITER_OWN_CACHE"] { return env == "1" }
-        return UserDefaults.standard.bool(forKey: "HunchWriterOwnCache")
+        return UserDefaults.standard.object(forKey: "HunchWriterOwnCache") as? Bool ?? true
     }()
 
     /// Recent fields keep their prompts in the cache, so switching back to one reuses its prompt

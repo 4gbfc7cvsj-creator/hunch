@@ -118,14 +118,13 @@ Run the tests with `swift test`. `scripts/make-dmg.sh` packages the built app as
 
 ## Updates
 
-What's new in **1.0.6** ([download](../../releases/latest)):
+What's new in **1.0.7** ([download](../../releases/latest)):
 
-- **Macros** (Settings → Macros): type a trigger and a macro in any text box, and Tab puts the result in. Math (/5*12, /200+10%), units (/10km to mi), dates (/tmrw, /today mmdd), your own snippets (/sig, with {date}, {clipboard} and {cursor}), model commands that rework the text before them (/fix), and Ask a model (/claude what's…). Each kind has its own switch and trigger, in general or per app, site and category, and macros work with Suggestions off.
-- Direct Prompts are now **Ask a model**: type the trigger and the model's name. Models saved without a prefix stay off until you turn them on.
-- Model commands can also **read the screen** (off by default); the Privacy pane says when that text goes online.
-- A **pick list** under the caret for emoji (:) and macro names (/): arrow keys pick, Tab puts it in, Escape closes. Apps with their own list keep theirs.
-- Settings: a regrouped sidebar, with About in a footer.
-- Long suggestions mostly end at 8–9 words, unless Hunch is very sure, and the blurred placeholder waits for the fourth word on a line when Start suggesting after is Auto.
+- **14 more providers** to choose from in Settings → Performance & Models → Providers: xAI (Grok), Mistral, Groq, Together AI, Fireworks AI, Perplexity, Cerebras, Cohere, Moonshot (Kimi), Alibaba Qwen, Z.ai (GLM), MiniMax, Hugging Face and NVIDIA NIM.
+- **Faster dictation clean-up**: Hunch reads the clean-up instructions while you speak and writes the result several words at a time.
+- In casual chats, suggestions use **your own chat shorthand**; in formal conversations, shorthand is corrected instead.
+- What you're typing now counts toward the **tone** Hunch reads for a chat or email.
+- Fixed a crash when a chat avatar was cut off at the edge of the screen capture, and Discord avatars are learned more reliably.
 
 Earlier versions are on the wiki's [Updates](../../wiki/Updates) page.
 

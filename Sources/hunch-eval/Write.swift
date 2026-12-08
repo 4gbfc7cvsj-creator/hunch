@@ -63,6 +63,11 @@ func runWriteCommand(_ args: [String]) async -> Int32 {
     // Language Model).
     var contextTokens = 8192
     var appScreen = false
+    // Dictation cases: read the prompt up to the transcript first (as the app does while the user
+    // speaks, `LocalWriter.prefill`), then time only the clean-up. Needs the writer's own cache slot.
+    var prefill = false
+    // The writer's own cache slot without the prefill (the app's default), for a fair comparison.
+    var writerSlot = false
     var i = 0
     func value() -> String? { i += 1; return i < args.count ? args[i] : nil }
     while i < args.count {
@@ -73,6 +78,8 @@ func runWriteCommand(_ args: [String]) async -> Int32 {
         case "--context-tokens": contextTokens = Int(value() ?? "") ?? contextTokens
         // Replies cases: screens go through the app's screen pipeline (layout markers → "Me:"/"Them:").
         case "--app-screen": appScreen = true
+        case "--prefill": prefill = true
+        case "--writer-slot": writerSlot = true
         default:
             printErr("unknown option \(args[i])")
             return ExitCode.usage
@@ -80,7 +87,7 @@ func runWriteCommand(_ args: [String]) async -> Int32 {
         i += 1
     }
     guard !model.isEmpty else {
-        printErr("usage: hunch-eval write --model <file.gguf> [--cases eval/write/cases.jsonl] [--out dir] [--context-tokens 8192]")
+        printErr("usage: hunch-eval write --model <file.gguf> [--cases eval/write/cases.jsonl] [--out dir] [--context-tokens 8192] [--prefill] [--writer-slot]")
         return ExitCode.usage
     }
     guard let data = FileManager.default.contents(atPath: casesPath) else {
@@ -98,7 +105,8 @@ func runWriteCommand(_ args: [String]) async -> Int32 {
     }
     var options = evalRuntimeOptions
     options.contextTokens = contextTokens
-    options.maxSequences = 1
+    // Parked prompts (the writer's own slot) need more than one sequence.
+    options.maxSequences = prefill || writerSlot ? 2 : 1
     let host = LlamaModelHost(profileDetector: DefaultModelProfileDetector())
     await host.load(entry, options: options)
     guard case .ready(_, let profile) = await host.state() else {
@@ -134,6 +142,12 @@ func runWriteCommand(_ args: [String]) async -> Int32 {
             }
             request.replies = ReplyRequest(length: c.length ?? .medium)
             request.context.screenTokenLimit = c.screenTokens ?? 1000
+        }
+        if prefill, dictation != nil {
+            var head = request
+            head.dictation?.transcript = " "
+            head.source = " "
+            await writer.prefill(head)
         }
         let start = ContinuousClock.now
         let text: String

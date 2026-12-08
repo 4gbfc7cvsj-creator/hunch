@@ -1351,15 +1351,75 @@ private final class ResultBox<T: Sendable>: @unchecked Sendable {
 
 /// Common chat shorthand: abbreviations people type on purpose in casual chat ("id ofc" is "I'd, of
 /// course"), which autocorrect would otherwise read as slips. Lowercase as typed; contractions typed
-/// without the apostrophe ("dont", "im") are not here: those are worth fixing.
+/// without the apostrophe ("dont", "im") are not here: those are worth fixing. Written by hand, checked
+/// against word frequencies (scratch/shorthand, 2026-12-05); no published list copied.
 public enum ChatShorthand {
+    /// Shorthand that is rarely a slip of a common word.
     public static let words: Set<String> = [
-        "afaik", "asap", "bc", "bf", "brb", "btw", "cuz", "dm", "dms", "fr", "fwiw", "fyi", "gf", "gg", "gn", "gtg",
-        "hbu", "id", "idc", "idk", "iirc", "ik", "ikr", "ily", "imo", "imho", "irl", "jk", "kk", "lmao", "lmk",
-        "lol", "nah", "ngl", "np", "nvm", "obv", "obvs", "ofc", "omg", "omw", "pls", "plz", "ppl", "prob",
-        "probs", "rn", "rly", "smh", "srsly", "tbf", "tbh", "thx", "tho", "tmr", "tmrw", "ttyl", "ty", "ur",
-        "wyd", "ya", "yea", "yup",
+        "2mrw", "acc", "afaict", "afaik", "aight", "asap", "atm", "b4", "bae", "bbg", "bbiab", "bbl", "bbs",
+        "bby", "bc", "bcos", "bcs", "bday", "betcha", "bf", "bff", "bouta", "boutta", "brb", "bruh", "bsf",
+        "btw", "convo", "convos", "coulda", "cuz", "cya", "cyl", "deadass", "deffo", "defo", "dm", "dms",
+        "dwbi", "ez", "fav", "fave", "favs", "fb", "finna", "fml", "fomo", "fr", "frfr", "ft", "ftw", "fwiw",
+        "fyi", "g2g", "gc", "gf", "gg", "ggs", "gl", "glhf", "gm", "gmorning", "gn", "gnight", "gotchu",
+        "gr8", "gtg", "hafta", "hahaha", "hbd", "hbu", "hehe", "highkey", "hmu", "hru", "hyd", "id", "idc",
+        "idek", "idfk", "idgaf", "idk", "idkw", "idm", "idrc", "idrk", "ight", "iirc", "ik", "ikr", "iktr",
+        "ikwym", "ikyk", "ilu", "ily", "ilysm", "ilyt", "ima", "imho", "imma", "imo", "imy", "insta", "irl",
+        "istg", "iykyk", "jc", "jk", "jkjk", "jsyk", "jw", "k", "kk", "kthx", "kthxbye", "l8r", "lmao",
+        "lmfao", "lmk", "lol", "lolol", "lolz", "lotta", "lowkey", "luv", "lyl", "lysm", "mfw", "mhm", "mkay",
+        "mornin", "musta", "nah", "naw", "nbd", "ngl", "nighty", "nm", "nmjc", "nocap", "np", "nps", "ntm",
+        "nvm", "obv", "obvi", "obvs", "ofc", "oki", "okie", "okies", "omfg", "omg", "oml", "omw", "ong",
+        "otw", "outta", "perf", "pls", "plz", "pov", "ppl", "prob", "probs", "prolly", "r", "rly", "rn",
+        "rofl", "shoulda", "sm1", "smh", "smn", "smol", "smth", "srry", "srs", "srsly", "sry", "sth", "sus",
+        "tbf", "tbh", "tbqh", "tbr", "tfw", "thanx", "thnx", "tho", "thx", "tldr", "tmi", "tmr", "tmrw",
+        "tmw", "tonite", "totes", "tryna", "ttyl", "ttyt", "txt", "ty", "tysm", "tyty", "tyvm", "u", "ur",
+        "urs", "urself", "vc", "vid", "vids", "wassup", "wb", "wbu", "wdym", "wdyt", "whatcha", "whatev",
+        "whatevs", "wknd", "woulda", "wp", "wsg", "wtv", "wya", "wyd", "wym", "xd", "xoxo", "xx", "y", "ya",
+        "yea", "yeh", "yh", "yk", "ykw", "ykwim", "yolo", "yt", "yuh", "yup", "yw",
     ]
 
-    public static func contains(_ word: String) -> Bool { words.contains(word.lowercased()) }
+    /// Shorthand one slip away from a common word ("tn" for "to", "ab" for "an", "js" for "is"). Left alone
+    /// only where chat shorthand is allowed (Chats by default); elsewhere it gets fixed like any slip.
+    public static let slipShaped: Set<String> = [
+        "ab", "abt", "af", "asf", "bb", "cus", "ded", "dw", "dya", "fs", "hf", "idts", "ig", "igs", "ime",
+        "ite", "js", "lool", "lyt", "mk", "n", "nw", "onb", "sb", "sm", "tday", "tdy", "thks", "thnks", "tn",
+        "tq", "w", "wby", "wk", "wks", "wyt", "xo", "yas", "yday", "ye", "yest", "yr", "ystd",
+    ]
+
+    /// Words a stretched spelling may come from besides the lists ("sooo", "okayy", "yesss").
+    static let stretchBases: Set<String> = [
+        "so", "ok", "okay", "yes", "yeah", "no", "nope", "hi", "hey", "yay", "please", "thanks", "omg", "ugh",
+        "hmm", "nah", "lol", "lmao", "bruh",
+    ]
+
+    /// Chat shorthand where it is allowed: either list, or a stretched spelling of one ("lmaooo", "plss",
+    /// "sooo"). For the "Allow chat shorthand" setting.
+    public static func contains(_ word: String) -> Bool {
+        let w = word.lowercased()
+        if words.contains(w) || slipShaped.contains(w) || userWords.contains(w) { return true }
+        return unstretched(w).contains { words.contains($0) || slipShaped.contains($0) || stretchBases.contains($0) }
+    }
+
+    /// Shorthand the user added or made theirs (Learned data → Chat shorthand), lowercased: left alone like
+    /// the lists wherever chat shorthand is allowed. Set by the app as the list changes.
+    public static var userWords: Set<String> { userLock.withLock { user } }
+    public static func setUserWords(_ words: Set<String>) {
+        let lowered = Set(words.map { $0.lowercased() })
+        userLock.withLock { user = lowered }
+    }
+    private nonisolated(unsafe) static var user: Set<String> = []
+    private static let userLock = NSLock()
+
+    /// Shorthand on the first list only, as typed: never mistaken for a slip, so it may steer learning and
+    /// rewrites everywhere, whatever the setting.
+    public static func isClear(_ word: String) -> Bool { words.contains(word.lowercased()) }
+
+    /// The word with its repeated last letter cut back to one and to two ("lmaooo" → lmao, lmaoo); none
+    /// when the last letter isn't repeated.
+    static func unstretched(_ w: String) -> [String] {
+        guard let last = w.last, last.isLetter else { return [] }
+        let run = w.reversed().prefix { $0 == last }.count
+        guard run >= 2, w.count > run else { return [] }
+        let stem = String(w.dropLast(run))
+        return [stem + String(last), stem + String(last) + String(last)].filter { $0 != w }
+    }
 }

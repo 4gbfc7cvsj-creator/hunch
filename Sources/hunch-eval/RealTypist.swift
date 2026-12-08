@@ -510,6 +510,7 @@ func realReplayOne(_ replayCase: ReplayCase, profile: ReplayProfile, model: Stri
         events[index].chars = typist.eventChars[index]
         if events[index].units > 0, eventWords[index] > 0 { result.earlyHelped[eventWords[index] - 1] += 1 }
     }
+    result.acceptedByKey = acceptedByKeptKey(events)
     result.keys = typist.keys
     result.acceptKeys = typist.acceptKeys
     result.acceptedChars = typist.acceptedChars
@@ -525,6 +526,7 @@ func replayCaseJSONL(_ runs: [ReplayModelRun], cases: [ReplayCase]) -> String {
         var characters: Int, keys: Int, acceptKeys: Int, acceptedChars: Int, requests: Int, shown: Int, helped: Int
         var late: Int, cancelled: Int, aiShown: Int
         var earlyTyped: [Int], earlyShown: [Int], earlyHelped: [Int]
+        var acceptedByKey: [String: Int]
     }
     let encoder = JSONEncoder()
     encoder.outputFormatting = .sortedKeys
@@ -534,7 +536,8 @@ func replayCaseJSONL(_ runs: [ReplayModelRun], cases: [ReplayCase]) -> String {
                           tags: r.tags, characters: r.characters, keys: r.keys, acceptKeys: r.acceptKeys,
                           acceptedChars: r.acceptedChars, requests: r.requests, shown: r.shown, helped: r.helped,
                           late: r.late, cancelled: r.cancelled, aiShown: r.aiShown,
-                          earlyTyped: r.earlyTyped, earlyShown: r.earlyShown, earlyHelped: r.earlyHelped)
+                          earlyTyped: r.earlyTyped, earlyShown: r.earlyShown, earlyHelped: r.earlyHelped,
+                          acceptedByKey: r.acceptedByKey)
             return String(decoding: (try? encoder.encode(row)) ?? Data(), as: UTF8.self) + "\n"
         }
     }.joined()

@@ -5,6 +5,7 @@ import Foundation
 /// A hosted model service with a known OpenAI-compatible chat API. `custom` is any other server.
 public enum EndpointProvider: String, Codable, Sendable, CaseIterable, Identifiable {
     case custom, openAI, anthropic, openRouter, gemini, deepSeek
+    case xAI, mistral, groq, together, fireworks, perplexity, cerebras, cohere, moonshot, qwen, zai, miniMax, huggingFace, nvidia
 
     public var id: String { rawValue }
 
@@ -16,6 +17,20 @@ public enum EndpointProvider: String, Codable, Sendable, CaseIterable, Identifia
         case .openRouter: "OpenRouter"
         case .gemini: "Google Gemini"
         case .deepSeek: "DeepSeek"
+        case .xAI: "xAI (Grok)"
+        case .mistral: "Mistral"
+        case .groq: "Groq"
+        case .together: "Together AI"
+        case .fireworks: "Fireworks AI"
+        case .perplexity: "Perplexity"
+        case .cerebras: "Cerebras"
+        case .cohere: "Cohere"
+        case .moonshot: "Moonshot (Kimi)"
+        case .qwen: "Alibaba Qwen"
+        case .zai: "Z.ai (GLM)"
+        case .miniMax: "MiniMax"
+        case .huggingFace: "Hugging Face"
+        case .nvidia: "NVIDIA NIM"
         }
     }
 
@@ -28,6 +43,20 @@ public enum EndpointProvider: String, Codable, Sendable, CaseIterable, Identifia
         case .openRouter: URL(string: "https://openrouter.ai/api/v1")
         case .gemini: URL(string: "https://generativelanguage.googleapis.com/v1beta/openai")
         case .deepSeek: URL(string: "https://api.deepseek.com/v1")
+        case .xAI: URL(string: "https://api.x.ai/v1")
+        case .mistral: URL(string: "https://api.mistral.ai/v1")
+        case .groq: URL(string: "https://api.groq.com/openai/v1")
+        case .together: URL(string: "https://api.together.xyz/v1")
+        case .fireworks: URL(string: "https://api.fireworks.ai/inference/v1")
+        case .perplexity: URL(string: "https://api.perplexity.ai")
+        case .cerebras: URL(string: "https://api.cerebras.ai/v1")
+        case .cohere: URL(string: "https://api.cohere.ai/compatibility/v1")
+        case .moonshot: URL(string: "https://api.moonshot.ai/v1")
+        case .qwen: URL(string: "https://dashscope-intl.aliyuncs.com/compatible-mode/v1")
+        case .zai: URL(string: "https://api.z.ai/api/paas/v4")
+        case .miniMax: URL(string: "https://api.minimax.io/v1")
+        case .huggingFace: URL(string: "https://router.huggingface.co/v1")
+        case .nvidia: URL(string: "https://integrate.api.nvidia.com/v1")
         }
     }
 
@@ -40,6 +69,20 @@ public enum EndpointProvider: String, Codable, Sendable, CaseIterable, Identifia
         case .openRouter: "e.g. anthropic/claude-sonnet-4.5"
         case .gemini: "e.g. gemini-2.5-flash"
         case .deepSeek: "e.g. deepseek-chat"
+        case .xAI: "e.g. grok-4"
+        case .mistral: "e.g. mistral-small-latest"
+        case .groq: "e.g. llama-3.3-70b-versatile"
+        case .together: "e.g. meta-llama/Llama-3.3-70B-Instruct-Turbo"
+        case .fireworks: "e.g. accounts/fireworks/models/llama-v3p3-70b-instruct"
+        case .perplexity: "e.g. sonar"
+        case .cerebras: "e.g. llama-3.3-70b"
+        case .cohere: "e.g. command-a-03-2025"
+        case .moonshot: "e.g. kimi-k2-0905-preview"
+        case .qwen: "e.g. qwen-plus"
+        case .zai: "e.g. glm-4.6"
+        case .miniMax: "e.g. MiniMax-M2"
+        case .huggingFace: "e.g. openai/gpt-oss-120b"
+        case .nvidia: "e.g. meta/llama-3.3-70b-instruct"
         }
     }
 
@@ -59,6 +102,20 @@ public enum EndpointProvider: String, Codable, Sendable, CaseIterable, Identifia
         case .openRouter: URL(string: "https://openrouter.ai/keys")
         case .gemini: URL(string: "https://aistudio.google.com/apikey")
         case .deepSeek: URL(string: "https://platform.deepseek.com/api_keys")
+        case .xAI: URL(string: "https://console.x.ai")
+        case .mistral: URL(string: "https://console.mistral.ai/api-keys")
+        case .groq: URL(string: "https://console.groq.com/keys")
+        case .together: URL(string: "https://api.together.ai/settings/api-keys")
+        case .fireworks: URL(string: "https://fireworks.ai/account/api-keys")
+        case .perplexity: URL(string: "https://www.perplexity.ai/account/api/keys")
+        case .cerebras: URL(string: "https://cloud.cerebras.ai")
+        case .cohere: URL(string: "https://dashboard.cohere.com/api-keys")
+        case .moonshot: URL(string: "https://platform.moonshot.ai/console/api-keys")
+        case .qwen: URL(string: "https://modelstudio.console.alibabacloud.com")
+        case .zai: URL(string: "https://z.ai/manage-apikey/apikey-list")
+        case .miniMax: URL(string: "https://platform.minimax.io/user-center/basic-information/interface-key")
+        case .huggingFace: URL(string: "https://huggingface.co/settings/tokens")
+        case .nvidia: URL(string: "https://build.nvidia.com")
         }
     }
 }

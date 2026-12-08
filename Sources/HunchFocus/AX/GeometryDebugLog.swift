@@ -2,7 +2,7 @@ import Foundation
 import HunchCore
 
 /// Opt-in caret-geometry trace for diagnosing hosts whose ghost lands in the wrong place.
-/// Enabled only while `~/Library/Application Support/Hunch/debug-geometry` exists; writes to
+/// Enabled only while debug logging is on and `~/Library/Application Support/Hunch/debug-geometry` exists; writes to
 /// `~/Library/Logs/Hunch/geometry.log`. Records bundle IDs, caret offsets, rects, and font
 /// metadata only, never field text.
 final class GeometryDebugLog: @unchecked Sendable {
@@ -26,7 +26,7 @@ final class GeometryDebugLog: @unchecked Sendable {
             enabledCheckedAt = now
             enabled = FileManager.default.fileExists(atPath: flagURL.path)
         }
-        return enabled
+        return enabled && PromptDebugLog.isEnabled   // debug logging (Settings) must be on too
     }
 
     func begin(bundleID: String, caret: Int, frame: CGRect?, font: FontHint?, previousIsBreak: Bool,

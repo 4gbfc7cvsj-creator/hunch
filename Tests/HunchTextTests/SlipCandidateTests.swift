@@ -111,6 +111,26 @@ struct ChatShorthandTests {
         #expect(chat.finding(before: "ok ofc ", deferAmbiguous: true) == nil)
         #expect(chat.proposal(before: "in deember ") != nil)
     }
+
+    @Test func listsAreSeparateAndStretchedSpellingsCount() {
+        #expect(ChatShorthand.words.isDisjoint(with: ChatShorthand.slipShaped))
+        // Clear shorthand counts everywhere; slip-shaped only where shorthand is allowed.
+        for w in ["yk", "ykw", "u", "rn", "wdyt", "imma"] { #expect(ChatShorthand.isClear(w) && ChatShorthand.contains(w)) }
+        for w in ["tn", "js", "ab", "dw"] { #expect(!ChatShorthand.isClear(w) && ChatShorthand.contains(w)) }
+        // Stretched: a repeated last letter cut to one or two gives a listed or base word.
+        for w in ["lmaooo", "LMAOOOO", "plss", "sooo", "okayy", "yesss", "frrr", "nooo"] { #expect(ChatShorthand.contains(w)) }
+        #expect(!ChatShorthand.isClear("lmaooo"))
+        // Not stretched: an ordinary doubled letter, or a word whose cut form isn't shorthand.
+        for w in ["too", "off", "all", "see", "tell", "will", "teh"] { #expect(!ChatShorthand.contains(w)) }
+    }
+
+    @Test func stretchedAndNewShorthandIsLeftAloneInChat() {
+        var chat = finder()
+        chat.leavesShorthand = true
+        for line in ["ok yk ", "lmaooo ", "ok sooo ", "ok smth ", "ok tn "] {
+            #expect(chat.proposal(before: line) == nil, "\(line)")
+        }
+    }
 }
 
 struct SymbolSlipTests {

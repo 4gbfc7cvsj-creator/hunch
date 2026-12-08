@@ -88,6 +88,8 @@ final class DictationController {
     /// Only the current dictation's work may clear `start`, `pipeline`, `writer` and Esc.
     private var runs = DictationRuns()
     private var pipeline: Task<Void, Never>?
+    /// Reads the start of the clean-up prompt while the user speaks (`prefillCleanup`).
+    private var prefillTask: Task<Void, Never>?
     /// Stops the recording at the recorder's limit (it keeps no audio past it).
     private var limitTask: Task<Void, Never>?
     private var writer: (any WriteGenerating)?
@@ -383,6 +385,11 @@ final class DictationController {
         }
         // The model loads while the user speaks.
         whisper.preload(model)
+        // So does the start of the clean-up prompt.
+        prefillTask?.cancel()
+        if let started = start {
+            prefillTask = Task { [weak self] in await self?.prefillCleanup(started) }
+        }
         escape?.register(KeyChord(keyCode: 53))
         limitTask?.cancel()
         limitTask = Task { [weak self] in
@@ -403,6 +410,8 @@ final class DictationController {
         runs.next()
         pipeline?.cancel()
         pipeline = nil
+        prefillTask?.cancel()
+        prefillTask = nil
         whisper.cancel()
         writer?.cancelWrites()
         writer = nil
@@ -444,15 +453,7 @@ final class DictationController {
                                preset: dictation.cleanupEnabled ? dictation.preset.rawValue : "off")
         // Dictation log: with debug logging on, and never where Hunch keeps nothing.
         let keepLog = settings.debugLogging && !start.keepNothing
-        let reference = start.context.map { coordinator.dictationReference(context: $0) }
-        // No readable field: the app's own settings still apply (local engine only, its shape).
-        let policy = reference?.policy ?? start.app.map { coordinator.dictationPolicy(bundleID: $0.bundleID) } ?? .default
-        let shape = start.context.map {
-            WriteShapeResolver.resolve(policy.writeShape, surface: $0.metadata.surface, urlHost: $0.urlHost,
-                                       bundleID: $0.app.bundleID, isAIChatInput: $0.metadata.isAIChatInput)
-        } ?? start.app.map {
-            WriteShapeResolver.resolve(policy.writeShape, surface: .unknown, urlHost: nil, bundleID: $0.bundleID)
-        } ?? .paragraph
+        let (reference, policy, shape) = cleanupPlace(start)
         let traditional = dictation.context.languages && Self.prefersTraditional()
         let spellings = dictation.context.learnedWords
             ? await learnedSpellings(for: start.context, learned: settings.learning.enabled) : []
@@ -494,11 +495,8 @@ final class DictationController {
         var text = raw
         if dictation.cleanupEnabled {
             pill.show(.working("Cleaning up…"))
-            let context = buildContext(start: start, reference: start.keepNothing ? nil : reference?.screen,
-                                       spellings: spellings, traditional: traditional,
-                                       toggles: start.keepNothing ? Self.keepNothingToggles(dictation.context)
-                                                                  : dictation.context,
-                                       settings: settings, policy: policy)
+            let context = cleanupContext(start: start, reference: reference, spellings: spellings,
+                                         traditional: traditional, settings: settings, policy: policy)
             log.contextTokens = Self.contextTokens(context)
             let cleanupStart = ContinuousClock.now
             let result = await cleanUp(raw, preset: dictation.preset, shape: shape, context: context,
@@ -553,6 +551,57 @@ final class DictationController {
     private enum CleanupResult {
         case cleaned(String, via: String)
         case fellBack(String)
+    }
+
+    /// The field's screen reference, the app's policy and the clean-up's shape, as `process` and
+    /// `prefillCleanup` both use them. No readable field: the app's own settings still apply
+    /// (local engine only, its shape).
+    private func cleanupPlace(_ start: Start) -> (reference: (policy: AppPolicy, screen: String?)?, policy: AppPolicy, shape: WriteShape) {
+        let reference = start.context.map { coordinator.dictationReference(context: $0) }
+        let policy = reference?.policy ?? start.app.map { coordinator.dictationPolicy(bundleID: $0.bundleID) } ?? .default
+        let shape = start.context.map {
+            WriteShapeResolver.resolve(policy.writeShape, surface: $0.metadata.surface, urlHost: $0.urlHost,
+                                       bundleID: $0.app.bundleID, isAIChatInput: $0.metadata.isAIChatInput)
+        } ?? start.app.map {
+            WriteShapeResolver.resolve(policy.writeShape, surface: .unknown, urlHost: nil, bundleID: $0.bundleID)
+        } ?? .paragraph
+        return (reference, policy, shape)
+    }
+
+    private func cleanupContext(start: Start, reference: (policy: AppPolicy, screen: String?)?, spellings: [String], traditional: Bool,
+                                settings: HunchSettings, policy: AppPolicy) -> DictationContext {
+        let dictation = settings.dictation
+        return buildContext(start: start, reference: start.keepNothing ? nil : reference?.screen,
+                            spellings: spellings, traditional: traditional,
+                            toggles: start.keepNothing ? Self.keepNothingToggles(dictation.context) : dictation.context,
+                            settings: settings, policy: policy)
+    }
+
+    /// While the user speaks: the clean-up prompt up to the transcript, read into the local writer's
+    /// own cache slot (`WritePrefilling`), so after the release the clean-up reads only the transcript
+    /// and what follows. Same context as `process` builds; if it changes by then (a new screen
+    /// read), the prompt reuse simply keeps less. Not for an endpoint, a base model or a voice
+    /// instruction.
+    private func prefillCleanup(_ start: Start) async {
+        let settings = settings()
+        let dictation = settings.dictation
+        guard dictation.cleanupEnabled, start.purpose == .dictate else { return }
+        let (reference, policy, shape) = cleanupPlace(start)
+        let traditional = dictation.context.languages && Self.prefersTraditional()
+        let spellings = dictation.context.learnedWords
+            ? await learnedSpellings(for: start.context, learned: settings.learning.enabled) : []
+        guard !Task.isCancelled, runs.isCurrent(start.run),
+              let (writer, _, viaEndpoint) = pickWriter(useEndpoint: LocalOnly.endpointAllowed(policy), settings: settings),
+              !viaEndpoint, let prefiller = writer as? any WritePrefilling else { return }
+        let context = cleanupContext(start: start, reference: reference, spellings: spellings,
+                                     traditional: traditional, settings: settings, policy: policy)
+        // The transcript isn't known yet; the prompt before it doesn't depend on it.
+        let cleanup = DictationCleanup(transcript: " ", preset: dictation.preset, context: context, shape: shape)
+        let request = WriteRequest(id: RequestID(1), mode: .polish, source: " ", shape: .paragraph,
+                                   context: PromptInput(before: "", after: "", surface: context.surface ?? .unknown,
+                                                        preferredLanguages: []),
+                                   dictation: cleanup)
+        await prefiller.prefill(request)
     }
 
     private func cleanUp(_ raw: String, preset: DictationPreset, shape: WriteShape, context: DictationContext,

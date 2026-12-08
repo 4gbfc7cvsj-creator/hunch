@@ -127,3 +127,9 @@ public protocol WriteGenerating: Sendable {
     func write(_ request: WriteRequest, partial: @escaping @Sendable (String) -> Void) async throws -> String
     func cancelWrites()
 }
+
+/// A writer that can read the start of a request's prompt ahead of time (a local model): the part
+/// before the source text, so the request itself only has the rest left to read. Best effort.
+public protocol WritePrefilling: Sendable {
+    func prefill(_ request: WriteRequest) async
+}

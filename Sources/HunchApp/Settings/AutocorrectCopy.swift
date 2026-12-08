@@ -22,5 +22,5 @@ enum AutocorrectCopy {
     static let shorthandTitle = "Allow chat shorthand"
     static let quotesTitle = "Fix quotes"
     static let quotesInfo = "Off: text inside quotation marks stays exactly as you typed it, so a typo you quote on purpose is kept. On: words inside quotes are corrected like any other."
-    static let shorthandInfo = "Shorthand like \u{201C}u\u{201D}, \u{201C}thx\u{201D} and \u{201C}gonna\u{201D} stays as typed. On in Chats by default. Turn it off here to correct shorthand everywhere."
+    static let shorthandInfo = "Shorthand like \u{201C}u\u{201D}, \u{201C}thx\u{201D} and \u{201C}gonna\u{201D} stays as typed. On in Chats by default. In a conversation Hunch reads as formal, or with the Formal style picked, shorthand is corrected. Turn it off here to correct shorthand everywhere."
 }

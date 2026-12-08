@@ -46,6 +46,9 @@ struct ConfidenceRecord: Codable, Sendable {
     var stop: String
     /// Every visible token of the decoded path, also past a trim.
     var tokens: [Token]
+    /// The first word's log-prob as the app logs it (`WordScoring`, the live log's `firstLogProb`).
+    /// Nil in files from before 2026-12-06.
+    var firstWord: Float?
 
     init(_ scored: ScoredCandidate) {
         let candidate = scored.candidate
@@ -56,6 +59,7 @@ struct ConfidenceRecord: Codable, Sendable {
         stop = candidate.stop.rawValue
         let bytes = Array((scored.untrimmedText ?? candidate.text).utf8)
         var offset = 0
+        firstWord = WordScoring.scores(shown: candidate.text, for: scored).first?.logProb
         tokens = scored.spans.map { span in
             let lo = min(offset, bytes.count), hi = min(offset + span.byteCount, bytes.count)
             offset += span.byteCount

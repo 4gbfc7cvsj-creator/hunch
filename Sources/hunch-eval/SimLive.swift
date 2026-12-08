@@ -158,6 +158,8 @@ struct CaseResultRow: Decodable {
     var late: Int, cancelled: Int, aiShown: Int
     /// Words 1, 2, 3 of a line (realistic typist; nil in runs from before 2026-11-30).
     var earlyTyped: [Int]?, earlyShown: [Int]?, earlyHelped: [Int]?
+    /// Accepted characters per kept-calibration cell (nil in runs from before 2026-12-06).
+    var acceptedByKey: [String: Int]?
     var typed: Int { characters - acceptedChars }
 }
 

@@ -38,6 +38,11 @@ usage: hunch-eval <command> [options]
                           takes N ms on the simulated clock (load-independent A/B). --slip-profile: the user's
                           personal slip list, JSON {"strength": ["strenght"], …} (trouble word → known slips)
   live [--in live-outcomes.jsonl] [--by build|config|model|app|surface] [--since 2026-11-18] [--out report.md]
+                          [--calibration eval/local/live-kept-calibration.json]   (writes the kept-rate table the suite uses)
+  drift <replay dir>... [--by surface|case] [--out report.md]
+  drift --live [--in live-outcomes.jsonl] [--since 2026-12-01] [--by app|surface] [--out report.md]
+                          voice drift: suggestions against the writer's own text (word length, rare words,
+                          contractions, punctuation, capitals, sentiment)
                           real-use numbers from the app's live acceptance log (Save typing samples and
                           suggestion outcomes): acceptance, chars accepted per 100 typed, regret, unseen,
                           acceptance by confidence band, automatic fixes kept / undone
@@ -77,9 +82,11 @@ func entry() async -> Int32 {
     case "styles": return await runStylesCommand(rest)
     case "tone": return await runToneCommand(rest)
     case "live": return runLiveCommand(rest)
+    case "drift": return runDriftCommand(rest)
     case "fit-typist": return runFitTypistCommand(rest)
     case "sim-live": return await runSimLiveCommand(rest)
     case "suite": return await runSuiteCommand(rest)
+    case "screen-summary": return await runScreenSummaryCommand(rest)
     case "length-sim": return runLengthSimCommand(rest)
     case "early-sweep": return await runEarlySweepCommand(rest)
     case "real-cases": return await runRealCasesCommand(rest)

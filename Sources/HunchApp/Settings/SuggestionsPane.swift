@@ -134,6 +134,11 @@ struct SuggestionsPane: View {
         .searchAnchor("suggestions.emojiPeople")
     }
 
+    static let chatShorthandInfo = "In a chat Hunch reads as casual, suggestions use the shorthand you "
+        + "usually type, like \u{201C}rn\u{201D} for \u{201C}right now\u{201D}. Only shorthand you type at least as often "
+        + "as the full words, and no more of it than your own messages hold. Needs "
+        + "\u{201C}\(SettingsLinks.md("Learn words and phrases", "personalization.learnWords"))\u{201D} on."
+
     @ViewBuilder private var advancedRows: some View {
         Toggle(isOn: model.bind(\.dynamicLength)) {
             SettingLabel("Dynamic length", info: GeneralPane.dynamicLengthInfo)
@@ -183,6 +188,10 @@ struct SuggestionsPane: View {
             SettingLabel("Stream suggestions", info: "The first words appear sooner. The finished suggestion can still change or remove them.")
         }
         .searchAnchor("suggestions.stream")
+        Toggle(isOn: model.bind(\.suggestionsUseChatShorthand)) {
+            SettingLabel("Use my chat shorthand", info: Self.chatShorthandInfo)
+        }
+        .searchAnchor("suggestions.chatShorthand")
         Picker(selection: model.bind(\.suggestionConfidence)) {
             ForEach(SuggestionConfidence.allCases, id: \.self) { level in
                 Text(GeneralPane.confidenceLabel(level)).tag(level)

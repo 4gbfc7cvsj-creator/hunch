@@ -27,7 +27,8 @@ extension ChatSides {
 
     public struct ListOutcome: Sendable {
         public var assignments: [Assignment]
-        /// Avatars of groups confirmed by a sent message, with the header name ("" unread).
+        /// Avatars of groups made only of sent messages, with the header name ("" unread) and the sent
+        /// message's key (`MyAvatar.sentKey`); the store saves a new one after two different messages.
         public var learned: [MyAvatar]
         /// Groups labeled by avatar (`Me` by a match, `Them` by a clear miss), for the logs.
         public var avatarMe = 0
@@ -97,7 +98,7 @@ extension ChatSides {
         }
 
         // Groups: a header and the lines under it (no header: split off below a gap, see below).
-        struct Group { var header: Int?; var lines: [Int] }
+        struct Group { var header: Int?; var lines: [Int]; var remnant: Int? = nil }
         var groups: [Group] = []
         var groupOf = [Int?](repeating: nil, count: lines.count)
         for i in lines.indices {
@@ -115,9 +116,14 @@ extension ChatSides {
         // Sent messages: groups holding one are the writer's, and teach their avatar. A sent message
         // below a tall gap in its group may sit under a header OCR missed (the writer's own, under
         // someone else's run): it splits off from the gap as a group of its own, the writer's, with
-        // no header or avatar, so the header above never gets learned as theirs.
+        // no header or avatar, so the header above never gets learned as theirs. So does one below a
+        // header OCR misread into a short scrap ending in a time ("V0 PM"): the scrap is hidden.
         let sentKeys = sent.map(matchKey).filter { $0.count >= minMatchCharacters }
         var confirmed = Set<Int>()
+        // Confirmed groups whose avatar may be learned: every line from the header down to the sent
+        // message is a sent message too (`sentRun`). Lines of unknown authorship above it may mean the
+        // writer's message joined someone else's run under a header OCR missed. Late beats wrong.
+        var teaching = Set<Int>()
         if !sentKeys.isEmpty {
             for k in groups.indices {
                 guard let header = groups[k].header,
@@ -126,12 +132,17 @@ extension ChatSides {
                 let gapBefore = { (j: Int) -> CGFloat in
                     lines[members[j]].rect.minY - (j == 0 ? lines[header] : lines[members[j - 1]]).rect.maxY
                 }
-                if let cut = (0...start).last(where: { gapBefore($0) > h * missedHeaderGap }) {
+                if let cut = (0...start).last(where: {
+                    gapBefore($0) > h * missedHeaderGap || isHeaderRemnant(lines[members[$0]].text)
+                }) {
                     groups[k].lines = Array(members[..<cut])
-                    groups.append(Group(header: nil, lines: Array(members[cut...])))
+                    let remnant = isHeaderRemnant(lines[members[cut]].text) ? members[cut] : nil
+                    let rest = Array(members[(remnant == nil ? cut : cut + 1)...])
+                    groups.append(Group(header: nil, lines: rest, remnant: remnant))
                     confirmed.insert(groups.count - 1)
                 } else {
                     confirmed.insert(k)
+                    if sentRun(members.map { lines[$0].text }, through: start, sent) != nil { teaching.insert(k) }
                 }
             }
             // Keep groups in reading order (split-off ones go right after the group they came from).
@@ -140,6 +151,7 @@ extension ChatSides {
             }
             groups = order.map { groups[$0] }
             confirmed = Set(order.indices.filter { confirmed.contains(order[$0]) })
+            teaching = Set(order.indices.filter { teaching.contains(order[$0]) })
         }
 
         // The usual message line height, for the avatar patch.
@@ -162,9 +174,10 @@ extension ChatSides {
 
         var known = mine
         var learned: [MyAvatar] = []
-        for k in confirmed.sorted() {
-            guard let p = prints[k] else { continue }
-            let entry = MyAvatar(print: p, names: [names[k]])
+        for k in teaching.sorted() {
+            guard let p = prints[k],
+                  let key = sentRun(groups[k].lines.map { lines[$0].text }, through: .max, sent) else { continue }
+            let entry = MyAvatar(print: p, names: [names[k]], sentKey: key)
             learned = merged(learned, entry)
             known = merged(known, entry)
         }
@@ -209,7 +222,9 @@ extension ChatSides {
         for (k, g) in groups.enumerated() {
             block += 1
             guard let side = sides[k] else { continue }
-            if let header = g.header { assignments[header] = Assignment(block: block, speaker: nil, isNameLine: true) }
+            for header in [g.header, g.remnant].compactMap({ $0 }) {
+                assignments[header] = Assignment(block: block, speaker: nil, isNameLine: true)
+            }
             var prev: Int?
             for i in g.lines {
                 if let p = prev, lines[i].rect.minY - lines[p].rect.maxY > h * listLineGap
@@ -247,6 +262,29 @@ extension ChatSides {
         return nil
     }
 
+    /// Whether a group's lines, from its first, are sent messages one after another at least through
+    /// line `through` (`.max`: as far as they go). Each message is one to four lines: one line that
+    /// matches a sent message (a short one only exactly, "nice"), or several whose first line is part
+    /// of it, so a line of someone else's doesn't ride along with the writer's message under it.
+    /// Returns the last sent message's key in that run, or nil when the first line already isn't one.
+    static func sentRun(_ texts: [String], through: Int, _ sent: [String]) -> String? {
+        let keys = sent.map(matchKey).filter { !$0.isEmpty }
+        func message(_ window: ArraySlice<String>) -> String? {
+            let k = matchKey(window.joined(separator: " "))
+            let first = matchKey(window.first ?? "")
+            return keys.first { s in
+                k == s || (matches(k, [s]) && (window.count == 1 || s.contains(first)))
+            }
+        }
+        var pos = 0, last: String?
+        while pos < texts.count {
+            guard let end = (pos..<min(texts.count, pos + 4)).first(where: { message(texts[pos...$0]) != nil }) else { break }
+            last = message(texts[pos...end])
+            pos = end + 1
+        }
+        return through == .max || pos > through ? last : nil
+    }
+
     // MARK: Header rows
 
     /// A list chat's header row: a time at the end (`ChatHeader.timePattern`), after a short run of
@@ -275,6 +313,13 @@ extension ChatSides {
         // A sentence ending in a time has several lowercase words; a header has a name and badges.
         if words.filter({ $0.count >= 2 }).count > 5 { return nil }
         return .some(before)
+    }
+
+    /// A header row OCR misread into a short scrap that still ends in AM or PM ("V0 PM", "v 2:2 PM"):
+    /// not a header, but a sign one sits there.
+    static func isHeaderRemnant(_ line: String) -> Bool {
+        let t = line.trimmingCharacters(in: .whitespaces)
+        return t.count <= 16 && t.wholeMatch(of: /(?i)(?:.*[\s\d])?[ap]\.?m\.?/) != nil
     }
 
     /// The name part of a header's text, letters and digits lowercased; "" when too little was read.

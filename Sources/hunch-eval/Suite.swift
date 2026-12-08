@@ -100,7 +100,7 @@ func runSuiteCommand(_ args: [String]) async -> Int32 {
     guard let basePath = parsed.value("--baseline"), let candPath = parsed.value("--candidate"),
           let decisionPath = parsed.value("--decision") else {
         printErr("usage: hunch-eval suite --baseline a.json --candidate b.json --decision d.json [--split dev|test] "
-            + "[--out dir] [--fit typist-fit.json] [--probes 160] [--per-band 10] [--finished 6] [--early 0] [--judges 3] [--settings settings.json] [--differ-only]\n"
+            + "[--out dir] [--fit typist-fit.json] [--probes 160] [--probes-only] [--per-band 10] [--finished 6] [--early 0] [--judges 3] [--settings settings.json] [--differ-only]\n"
             + "       hunch-eval suite --report <dir>")
         return ExitCode.usage
     }
@@ -159,10 +159,13 @@ func runSuiteCommand(_ args: [String]) async -> Int32 {
         }
         for (arm, config) in [("baseline", baseline), ("candidate", candidate)] {
             let dir = "\(out)/\(arm)"
-            if !FileManager.default.fileExists(atPath: dir + "/case-results.jsonl") {
-                printErr("suite: replay \(arm) (\(config.name))")
-                let args = try replayArgs(arm, config) + ["--typist", "real=" + fit, "--typist-seeds", config.seeds ?? "1,2",
-                                                          "--probes", probes, "--seed", "4", "--out", dir]
+            // `--probes-only`: no realistic-typist replay (no typing rows), only the probes the judged moments come from.
+            let probesOnly = parsed.flags.contains("--probes-only")
+            if !FileManager.default.fileExists(atPath: dir + (probesOnly ? "/confidence.jsonl" : "/case-results.jsonl")) {
+                printErr("suite: \(probesOnly ? "probes" : "replay") \(arm) (\(config.name))")
+                let typing = probesOnly ? ["--probes-only"]
+                    : ["--typist", "real=" + fit, "--typist-seeds", config.seeds ?? "1,2"]
+                let args = try replayArgs(arm, config) + typing + ["--probes", probes, "--seed", "4", "--out", dir]
                     + (early > 0 ? ["--early-probes", String(early * 3)] : [])
                 guard try runSelf(args, log: "\(out)/\(arm)-replay.log", binary: config.evalBinary) == 0 else { throw EvalError("replay \(arm) failed; see \(out)/\(arm)-replay.log") }
             }
@@ -231,8 +234,9 @@ func suiteReport(dir: String) throws -> String {
     let meta = (try? decodeFile([String: String].self, dir + "/meta.json")) ?? [:]
     let configs = (try? decodeFile([String: SuiteConfig].self, dir + "/configs.json")) ?? [:]
     let fit = try TypistFit.load(meta["fit"] ?? "eval/local/real-world/typist-fit.json")
-    let a = try readCaseResults(dir + "/baseline/case-results.jsonl")
-    let b = try readCaseResults(dir + "/candidate/case-results.jsonl")
+    // A `--probes-only` run has no typing replay: its table is the judges' rows alone.
+    let a = (try? readCaseResults(dir + "/baseline/case-results.jsonl")) ?? []
+    let b = (try? readCaseResults(dir + "/candidate/case-results.jsonl")) ?? []
     var rows: [SuiteRow] = []
     func add(_ metric: String, _ label: String, scale: Double = 1, digits: Int = 2, _ part: (CaseResultRow) -> RatioParts,
              filter: (CaseResultRow) -> Bool = { _ in true }) {
@@ -245,10 +249,18 @@ func suiteReport(dir: String) throws -> String {
     let net: (CaseResultRow, Double) -> RatioParts = { r, cost in
         netTimeSavedParts(characters: r.characters, keys: r.keys, shown: r.shown, keyMs: fit.keyMs, readCostMs: cost)
     }
+  if !a.isEmpty, !b.isEmpty {
     add("netTime", "net time saved, s per 100 chars (reading 150 ms)", { net($0, fit.readCostMs) })
     add("netTime0", "  … reading 0 ms", { net($0, 0) })
     add("netTime300", "  … reading 300 ms", { net($0, 300) })
     add("acceptedPer100", "characters accepted per 100 typed", scale: 100, { RatioParts(num: Double($0.acceptedChars), den: Double($0.typed)) })
+    // Estimated kept: each accept times its live kept rate (confidence band × length), so a build that
+    // wins accepts the writer then edits back doesn't look better than it is.
+    if let calibration = KeptCalibration.load(meta["keptCalibration"] ?? KeptCalibration.defaultPath),
+       a.allSatisfy({ $0.acceptedByKey != nil }), b.allSatisfy({ $0.acceptedByKey != nil }) {
+        add("estKeptPer100", "est. characters kept per 100 typed (live kept rate, \(calibration.basis) watch)", scale: 100,
+            { RatioParts(num: calibration.estimatedKept($0.acceptedByKey ?? [:]), den: Double($0.typed)) })
+    }
     add("takenPerShown", "taken per shown", { RatioParts(num: Double($0.helped), den: Double($0.shown)) })
     add("shownPer100", "shown per 100 typed", scale: 100, { RatioParts(num: Double($0.shown), den: Double($0.typed)) })
     add("lateShare", "late (dropped) per request", { RatioParts(num: Double($0.late), den: Double($0.requests)) })
@@ -279,6 +291,22 @@ func suiteReport(dir: String) throws -> String {
     for bucket in buckets {
         add("netTime[\(bucket.dropFirst(7))]", "  net time saved, \(bucket.dropFirst(7))", { net($0, fit.readCostMs) },
             filter: { $0.tags.contains(bucket) })
+    }
+  }
+    // Voice: the suggestions' style next to what the writer typed (`drift`). Rows compare the two
+    // arms' suggestions; the writer's own value is in the label.
+    if let csvA = try? String(contentsOfFile: dir + "/baseline/replay-suggestions.csv", encoding: .utf8),
+       let csvB = try? String(contentsOfFile: dir + "/candidate/replay-suggestions.csv", encoding: .utf8) {
+        let pa = Drift.sides(Drift.replayPairs(csv: csvA, surfaces: [:], by: "case"))
+        let pb = Drift.sides(Drift.replayPairs(csv: csvB, surfaces: [:], by: "case"))
+        for m in DriftMeasure.allCases {
+            let writer = Bootstrap.interval(Array(pa.writer.values.map { m.parts($0) })).estimate * m.scale
+            let a = pa.suggestion.mapValues { m.parts($0) }, b = pb.suggestion.mapValues { m.parts($0) }
+            rows.append(SuiteRow(metric: "voice[\(m.rawValue)]", label: "voice: \(m.label) (writer \(String(format: "%.2f", writer)))",
+                                 scale: m.scale, digits: 2, baseline: Bootstrap.interval(Array(a.values)),
+                                 candidate: Bootstrap.interval(Array(b.values)), diff: Bootstrap.paired(baseline: a, candidate: b),
+                                 n: Set(a.keys).intersection(b.keys).count))
+        }
     }
     // Replies tier.
     if let ra = try? repliesPerMomentScores(dir + "/replies-baseline/replies-results.jsonl"),
@@ -315,6 +343,18 @@ func suiteReport(dir: String) throws -> String {
                     && TypedWords.onCurrentLine(m.before, surface: surfaces[m.caseID] ?? .unknown) == 1
             }.map { String($0.moment) })
         }
+        // Real screens (as the app sent them: eval captures and your typed messages) against hand-written ones.
+        var sourceIDs: [(String, String, Set<String>)] = []
+        if let data = FileManager.default.contents(atPath: dir + "/judging/moments.json"),
+           let moments = try? JSONDecoder().decode([BandMoment].self, from: data) {
+            let tags = Dictionary(((try? loadReplayCases(meta["cases"] ?? "")) ?? []).map { ($0.id, Set($0.tags ?? [])) }) { x, _ in x }
+            let real = Set(moments.filter { !(tags[$0.caseID] ?? []).isDisjoint(with: ["src:capture", "src:typing"]) }.map { String($0.moment) })
+            let all = Set(moments.map { String($0.moment) })
+            if !real.isEmpty, real != all {
+                sourceIDs = [("real", "  real screens (captures, your messages)", real),
+                             ("handwritten", "  hand-written screens", all.subtracting(real))]
+            }
+        }
         for (metric, label, table) in tables {
             let pa = table["baseline"] ?? [:], pb = table["candidate"] ?? [:]
             rows.append(SuiteRow(metric: metric, label: label, scale: 1, digits: 2,
@@ -329,6 +369,12 @@ func suiteReport(dir: String) throws -> String {
                                          candidate: Bootstrap.interval(Array(fb.values)),
                                          diff: Bootstrap.paired(baseline: fa, candidate: fb), n: Set(fa.keys).intersection(fb.keys).count))
                 }
+            }
+            for (tag, label, ids) in sourceIDs {
+                let fa = pa.filter { ids.contains($0.key) }, fb = pb.filter { ids.contains($0.key) }
+                rows.append(SuiteRow(metric: "\(metric)[\(tag)]", label: label, scale: 1, digits: 2,
+                                     baseline: Bootstrap.interval(Array(fa.values)), candidate: Bootstrap.interval(Array(fb.values)),
+                                     diff: Bootstrap.paired(baseline: fa, candidate: fb), n: Set(fa.keys).intersection(fb.keys).count))
             }
             if metric == tables[0].0 {
                 for band in ConfidenceBand.allCases {

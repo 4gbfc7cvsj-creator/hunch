@@ -261,7 +261,7 @@ private func parseOwnFixes(_ json: String) -> [OwnFix] {
 }
 
 /// Minimal CSV reader (quoted fields, doubled quotes).
-private func readCSV(_ text: String) -> [[String]] {
+func readCSV(_ text: String) -> [[String]] {
     var rows: [[String]] = [], row: [String] = [], field = "", quoted = false
     var it = Array(text).makeIterator()
     var pending: Character?

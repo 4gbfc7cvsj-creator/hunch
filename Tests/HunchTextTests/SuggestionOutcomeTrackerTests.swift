@@ -33,6 +33,26 @@ import Testing
         let r = t.textChanged(field: 1, before: "Hi there fr", at: at(2))
         #expect(r.count == 1)
         #expect(r[0].result == .acceptedFull && r[0].editedAfterAccept == true)
+        #expect(r[0].editedAfterSeconds == 1 && r[0].watchedSeconds == 1)
+    }
+
+    @Test func lateEditIsCaughtByTheThirtySecondWatch() {
+        var t = Tracker()
+        _ = t.shown(field: 1, before: "Hi ", suggestion: "there friend", info: "a", at: at(0))
+        _ = t.accepted(field: 1, text: "there friend", at: at(1))
+        _ = t.textChanged(field: 1, before: "Hi there friend", at: at(1.1))
+        #expect(t.tick(at: at(15)).isEmpty)
+        let r = t.textChanged(field: 1, before: "Hi there", at: at(21))
+        #expect(r.count == 1 && r[0].editedAfterAccept == true && r[0].editedAfterSeconds == 20)
+    }
+
+    @Test func leavingTheFieldEndsTheWatchEarly() {
+        var t = Tracker()
+        _ = t.shown(field: 1, before: "Hi ", suggestion: "there", info: "a", at: at(0))
+        _ = t.accepted(field: 1, text: "there", at: at(1))
+        _ = t.textChanged(field: 1, before: "Hi there", at: at(1.1))
+        let r = t.focusEnded(at: at(6))
+        #expect(r.count == 1 && r[0].editedAfterAccept == false && r[0].watchedSeconds == 5)
     }
 
     @Test func aReadBeforeTheInsertLandsIsNotRegret() {
@@ -50,9 +70,11 @@ import Testing
         _ = t.accepted(field: 1, text: "tomorrow", at: at(1))
         _ = t.textChanged(field: 1, before: "Let's meet tomorrow", at: at(1.1))
         #expect(t.textChanged(field: 1, before: "Let's meet tomorrow!", at: at(2)).isEmpty)
-        let r = t.tick(at: at(20))
+        #expect(t.tick(at: at(20)).isEmpty)   // still inside the 30 s watch
+        let r = t.tick(at: at(40))
         #expect(r.count == 1)
         #expect(r[0].result == .acceptedPartial && r[0].acceptedChars == 8 && r[0].editedAfterAccept == false)
+        #expect(r[0].watchedSeconds == 30 && r[0].editedAfterSeconds == nil)
         #expect(r[0].visibleSeconds == 2)
     }
 

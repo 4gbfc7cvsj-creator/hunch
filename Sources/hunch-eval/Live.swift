@@ -20,6 +20,11 @@ struct LiveLine: Decodable {
     var accepts: Int?
     var typedAlongChars: Int?
     var editedAfterAccept: Bool?
+    /// From the suggestion's end to the edit into its taken text (logs from 2026-12-06 on).
+    var editedAfterMs: Double?
+    /// How long the taken text was watched: 30 s, or less when focus left first. Absent in older
+    /// lines, which were watched for 10 s.
+    var watchedMs: Double?
     var visibleMs: Double?
     var firstLogProb: Float?
     var latencyMs: Double?
@@ -27,6 +32,8 @@ struct LiveLine: Decodable {
     var fixOutcome: String?
     var sent: Bool?
     var keys: Int?
+    /// The text before the caret when the suggestion showed (last 300 characters).
+    var before: String?
 }
 
 /// Per-group totals for the report.
@@ -38,6 +45,12 @@ struct LiveStats {
     var keys = 0
     var regretKnown = 0
     var regret = 0
+    /// Accepted suggestions watched for 30 s (newer lines), and those not edited in that time.
+    var keptKnown = 0
+    var kept = 0
+    var keptChars = 0
+    /// Of the 30 s lines: edited after 10 s (missed by the old regret watch).
+    var lateEdits = 0
     /// Shown for under `glanceMs` and then typed past or replaced: likely never seen.
     var unseen = 0
     var latency: [Double] = []
@@ -70,7 +83,17 @@ struct LiveStats {
             }
             if let edited = l.editedAfterAccept {
                 regretKnown += 1
-                if edited { regret += 1 }
+                // Regret stays a 10 s measure, so old and new lines compare.
+                if edited, (l.editedAfterMs ?? 0) <= 10_000 { regret += 1 }
+                if l.watchedMs != nil {
+                    keptKnown += 1
+                    if edited {
+                        if (l.editedAfterMs ?? 0) > 10_000 { lateEdits += 1 }
+                    } else {
+                        kept += 1
+                        keptChars += l.acceptedChars ?? 0
+                    }
+                }
             }
             if let v = l.visibleMs {
                 visible.append(v)
@@ -96,14 +119,14 @@ struct LiveStats {
 }
 
 func runLiveCommand(_ args: [String]) -> Int32 {
-    let parsed = ParsedArgs(args, valueOptions: ["--in", "--by", "--since", "--out"])
+    let parsed = ParsedArgs(args, valueOptions: ["--in", "--by", "--since", "--out", "--calibration"])
     let defaultPath = FileManager.default.homeDirectoryForCurrentUser
         .appendingPathComponent("Library/Logs/Hunch/live-outcomes.jsonl").path
     let path = parsed.value("--in") ?? defaultPath
     let by = parsed.value("--by") ?? "build"
     guard parsed.positionals.isEmpty, ["build", "config", "app", "surface", "model"].contains(by) else {
         printErr("usage: hunch-eval live [--in live-outcomes.jsonl] [--by build|config|model|app|surface] "
-                 + "[--since 2026-11-18] [--out report.md]")
+                 + "[--since 2026-11-18] [--out report.md] [--calibration \(KeptCalibration.defaultPath)]")
         return ExitCode.usage
     }
     guard let data = FileManager.default.contents(atPath: path) else {
@@ -115,6 +138,7 @@ func runLiveCommand(_ args: [String]) -> Int32 {
     var groups: [String: LiveStats] = [:]
     var models: [String: Set<String>] = [:]
     var bad = 0
+    var all: [LiveLine] = []
     for raw in String(decoding: data, as: UTF8.self).split(separator: "\n") {
         guard let line = try? JSONDecoder().decode(LiveLine.self, from: Data(raw.utf8)) else { bad += 1; continue }
         if let since, let at = iso.date(from: line.at), at < since { continue }
@@ -126,9 +150,23 @@ func runLiveCommand(_ args: [String]) -> Int32 {
         default: line.build
         }
         groups[key, default: LiveStats()].add(line)
+        all.append(line)
         if let m = line.model { models[key, default: []].insert(m) }
     }
-    let report = liveReport(groups: groups, models: models, by: by, source: path, unreadable: bad)
+    var report = liveReport(groups: groups, models: models, by: by, source: path, unreadable: bad)
+    let calibration = KeptCalibration.build(lines: all, source: path)
+    report += "\n## Kept rate by confidence and length (\(calibration.basis) watch)\n\n"
+        + "What the suite's \"estimated kept\" uses: share of accepted characters not edited within the watch. "
+        + "Cells with under \(calibration.minSamples) accepted suggestions use the overall rate.\n\n" + calibration.markdown()
+    if let out = parsed.value("--calibration") {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
+        do { try encoder.encode(calibration).write(to: URL(fileURLWithPath: out)) } catch {
+            printErr("live: cannot write \(out): \(error)")
+            return ExitCode.failure
+        }
+        printErr("wrote \(out) (\(calibration.basis) watch, \(calibration.overall.suggestions) accepted suggestions)")
+    }
     if let out = parsed.value("--out") {
         do { try report.write(toFile: out, atomically: true, encoding: .utf8) } catch {
             printErr("live: cannot write \(out): \(error)")
@@ -147,6 +185,28 @@ func liveReport(groups: [String: LiveStats], models: [String: Set<String>], by: 
     if unreadable > 0 { md += " (\(unreadable) unreadable lines skipped)" }
     md += "\n\n"
     let keys = groups.keys.sorted()
+    // The headline: text that stays. Acceptance alone counts text the writer then edits back.
+    md += "## Kept\n\n| \(by) | shown | kept per shown | kept chars / 100 typed | regret (≤ 10 s) | edited 10–30 s |\n"
+    md += "|---|---|---|---|---|---|\n"
+    for k in keys {
+        let s = groups[k]!
+        guard s.shown > 0 else { continue }
+        // Older builds watched for 10 s only: their kept share is 1 − regret, marked †.
+        let short = s.keptKnown == 0
+        guard !short || s.regretKnown > 0 else {
+            md += "| \(mdEscape(k)) | \(s.shown) | – | – | n/a | – |\n"
+            continue
+        }
+        // Scale the kept count to every accepted suggestion (some were never seen in a read).
+        let keptShare = short ? 1 - Double(s.regret) / Double(s.regretKnown) : Double(s.kept) / Double(s.keptKnown)
+        let mark = short ? " †" : ""
+        let keptPerShown = Double(s.acceptedSuggestions) * keptShare / Double(s.shown)
+        let perTyped = s.keys == 0 ? "n/a" : String(format: "%.1f", 100 * Double(s.acceptedChars) * keptShare / Double(s.keys))
+        md += "| \(mdEscape(k)) | \(s.shown) | " + String(format: "%.1f%%", 100 * keptPerShown) + mark + " | \(perTyped)\(mark) "
+            + "| \(fmtPct(s.regret, s.regretKnown)) | \(short ? "–" : fmtPct(s.lateEdits, s.keptKnown)) |\n"
+    }
+    md += "\n- kept: taken with the accept keys and not edited back within 30 s (or until focus left: usually sent). "
+        + "Only builds from 2026-12-06 on watch for 30 s; † rows are older builds, kept within 10 s only.\n\n"
     md += "## Suggestions\n\n"
     md += "| \(by) | shown | accepted | full | chars accepted / 100 typed | chars per accept | regret | unseen (<300 ms) | typed over | typed along | dismissed | latency p50 / p90 | visible p50 |\n"
     md += "|---|---|---|---|---|---|---|---|---|---|---|---|---|\n"

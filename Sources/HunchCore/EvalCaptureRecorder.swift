@@ -33,6 +33,20 @@ public final class EvalCaptureRecorder {
         return nil
     }
     public static let minimumTypedCharacters = 30
+    /// Chat messages are short; at 30 most of a chat's messages never got saved (2026-12-06: 2 of
+    /// ~45 Discord messages).
+    public static let minimumChatCharacters = 15
+
+    public static func minimumCharacters(_ surface: SurfaceKind) -> Int {
+        surface == .chat ? minimumChatCharacters : minimumTypedCharacters
+    }
+
+    /// Empty for sending: whitespace and the invisible characters some boxes keep after a send
+    /// (zero-width space, word joiner, byte-order mark).
+    static func isBlank(_ text: String) -> Bool {
+        text.unicodeScalars.allSatisfy { CharacterSet.whitespacesAndNewlines.contains($0)
+            || ["\u{200B}", "\u{200C}", "\u{200D}", "\u{2060}", "\u{FEFF}"].contains($0) }
+    }
 
     private struct Message {
         var field: FieldID
@@ -43,14 +57,20 @@ public final class EvalCaptureRecorder {
         var startBefore: String
         var lastBefore: String
         var screen: String?
+        /// Requests with screen text that came from another field while this message was open.
+        var otherFieldRequests = 0
     }
 
     private let isEnabled: () -> Bool
     private let fileURL: URL
+    private let skipLogURL: URL?
     private var message: Message?
 
     /// Where captures are saved: ~/Library/Logs/Hunch/eval-captures.jsonl.
     public static var defaultFileURL: URL { DrawDebugLog.logDirectory.appendingPathComponent("eval-captures.jsonl") }
+    /// Why a typed message wasn't saved, one line each (reason, app, surface, length; never the text):
+    /// ~/Library/Logs/Hunch/eval-capture-skips.log.
+    public static var defaultSkipLogURL: URL { DrawDebugLog.logDirectory.appendingPathComponent("eval-capture-skips.log") }
 
     /// How many captures the file holds (nil when there is no file).
     public static func savedCount(at url: URL = defaultFileURL) -> Int? {
@@ -64,9 +84,11 @@ public final class EvalCaptureRecorder {
         try FileManager.default.removeItem(at: url)
     }
 
-    public init(isEnabled: @escaping () -> Bool, fileURL: URL = EvalCaptureRecorder.defaultFileURL) {
+    public init(isEnabled: @escaping () -> Bool, fileURL: URL = EvalCaptureRecorder.defaultFileURL,
+                skipLogURL: URL? = EvalCaptureRecorder.defaultSkipLogURL) {
         self.isEnabled = isEnabled
         self.fileURL = fileURL
+        self.skipLogURL = skipLogURL
     }
 
     /// A gated context for the focused field (focus or a text change).
@@ -75,7 +97,7 @@ public final class EvalCaptureRecorder {
         if var current = message, current.field == context.field {
             let before = context.before
             // The box emptied or was replaced (message sent, draft cleared): the message is done.
-            let sent = before.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            let sent = Self.isBlank(before)
                 || (!before.hasPrefix(current.startBefore) && before.count < current.lastBefore.count / 2)
             if sent {
                 finish()
@@ -92,8 +114,13 @@ public final class EvalCaptureRecorder {
 
     /// The screen text a request sent to the model; the first one in a message is kept.
     public func noteRequest(_ context: TextContext, screen: String?) {
-        guard var current = message, current.field == context.field, current.screen == nil,
-              let screen, !screen.isEmpty else { return }
+        guard var current = message, let screen, !screen.isEmpty else { return }
+        guard current.field == context.field else {
+            current.otherFieldRequests += 1
+            message = current
+            return
+        }
+        guard current.screen == nil else { return }
         current.screen = screen
         message = current
     }
@@ -111,13 +138,21 @@ public final class EvalCaptureRecorder {
 
     private func finish() {
         defer { message = nil }
-        guard isEnabled(), let m = message, let screen = m.screen, m.lastBefore.hasPrefix(m.startBefore) else { return }
+        guard isEnabled(), let m = message else { return }
+        guard m.lastBefore.hasPrefix(m.startBefore) else {
+            return skipped("startChanged", m, typed: m.lastBefore.count)
+        }
         let typed = String(m.lastBefore.dropFirst(m.startBefore.count))
-        guard typed.trimmingCharacters(in: .whitespacesAndNewlines).count >= Self.minimumTypedCharacters else { return }
+        let length = typed.trimmingCharacters(in: .whitespacesAndNewlines).count
+        guard length > 0 else { return }   // nothing typed: not a message
+        guard let screen = m.screen else {
+            return skipped(m.otherFieldRequests > 0 ? "screenOnOtherField" : "noScreen", m, typed: length)
+        }
+        guard length >= Self.minimumCharacters(m.surface) else { return skipped("tooShort", m, typed: length) }
         // A message with anything secret-looking (an API key, a password line) isn't saved at all:
         // learned history skips such sentences too, and the screen text was filtered already.
         guard ![typed, m.startBefore, m.windowTitle ?? ""].contains(where: { SecretSanitizer.containsSecret($0) })
-        else { return }
+        else { return skipped("secret", m, typed: length) }
         // Seconds alone repeat when two messages finish in the same second (sent, then focus lost).
         let id = "cap-\(Int(Date().timeIntervalSince1970))-\(UUID().uuidString.prefix(6).lowercased())"
         let record = Record(id: id, surface: m.surface, tags: ["capture"],
@@ -136,6 +171,22 @@ public final class EvalCaptureRecorder {
         defer { try? handle.close() }
         _ = try? handle.seekToEnd()
         try? handle.write(contentsOf: line)
+    }
+
+    /// One line in the skip log: no text, only why, where and how long.
+    private func skipped(_ reason: String, _ m: Message, typed: Int) {
+        guard let url = skipLogURL else { return }
+        let line = "\(ISO8601DateFormatter().string(from: Date())) skip reason=\(reason) app=\(m.app ?? "?") "
+            + "surface=\(m.surface.rawValue) typed=\(typed) otherFieldRequests=\(m.otherFieldRequests)\n"
+        let fm = FileManager.default
+        try? fm.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        if let handle = try? FileHandle(forWritingTo: url) {
+            defer { try? handle.close() }
+            _ = try? handle.seekToEnd()
+            try? handle.write(contentsOf: Data(line.utf8))
+        } else {
+            try? Data(line.utf8).write(to: url)
+        }
     }
 
     /// Same keys as a replay case (`hunch-eval`'s `ReplayCase`), plus when it was captured.

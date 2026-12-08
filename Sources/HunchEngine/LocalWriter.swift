@@ -12,7 +12,7 @@ import Synchronization
 ///
 /// Decoding is greedy with a light repetition penalty, stops at the end-of-generation token, a
 /// token cap, or (base models) where the document would start a new entry. Never logs text.
-public final class LocalWriter: WriteGenerating {
+public final class LocalWriter: WriteGenerating, WritePrefilling {
     private let host: any ModelHosting
     private let framer = WriteForMeFramer()
     private let promptTokenBudget: Int
@@ -78,7 +78,7 @@ public final class LocalWriter: WriteGenerating {
         let isReplies = request.replies != nil
         let clean: @Sendable (String) -> String = { isReplies ? $0 : DraftCleanup.clean($0, mode: mode, shape: shape) }
         let raw = try await host.withSession(id) { session -> String in
-            // Switched on (`PromptCacheSwitches.writerOwnCache`): the writer keeps its prompt in its own
+            // With `PromptCacheSwitches.writerOwnCache` (on by default): the writer keeps its prompt in its own
             // parked slot (1) and reuses it, instead of re-reading from scratch on sequence 0 and
             // evicting the suggestion prompt there.
             let parking = PromptCacheSwitches.writerOwnCache
@@ -95,7 +95,15 @@ public final class LocalWriter: WriteGenerating {
             // Replies repeat their openers on purpose ("Skip testing…" after "Done testing…"): no penalty,
             // or the next reply swerves ("Okip").
             var steps: [ReplyStep] = []
+            // A dictation clean-up, polish or spoken transform mostly copies its source: the source's
+            // tokens are a draft the model checks several at a time (same text, fewer decodes).
+            let copySource = isReplies || !Self.copyDecoding ? nil
+                : request.dictation?.transcript ?? (mode == .polish || mode == .transform ? request.source : nil)
+            let target = try copySource.map {
+                try session.tokenize([PromptSegment(text: $0, kind: .content, stability: .perKeystroke)], addBOS: false)
+            } ?? []
             let text = try Self.decode(session, maxTokens: maxTokens, stops: stops, penalty: isReplies ? 0 : Self.penalty,
+                                       copying: target,
                                        progress: { text in
                 partial(clean(text))
             }, finished: { reason, count in capture?.set(stop: reason, tokens: count) },
@@ -115,6 +123,35 @@ public final class LocalWriter: WriteGenerating {
                 model: profile.displayName, elapsed: clock.now - started))
         }
         return cleaned
+    }
+
+    /// Reads the prompt `request` will have, up to its source text (a dictation's transcript), into
+    /// the writer's own parked slot, so `write` with the same context only reads the rest: the
+    /// usual prefix reuse, exact. Loads the model if it was released. Does nothing without the
+    /// writer's own slot (it would evict the suggestion prompt and the write would not reuse it).
+    /// A newer request cancels it; whatever it read by then is kept.
+    public func prefill(_ request: WriteRequest) async {
+        guard PromptCacheSwitches.writerOwnCache, !Task.isCancelled else { return }
+        let id = nextID()
+        var state = await host.state()
+        if lastProfile.withLock({ $0 }) == nil, !Self.isReady(state) {
+            try? await host.withSession(id) { _ in }
+            state = await host.state()
+        }
+        if case .ready(_, let loaded) = state { lastProfile.withLock { $0 = loaded } }
+        guard let profile = lastProfile.withLock({ $0 }), !Task.isCancelled else { return }
+        let framed = framer.frame(request, profile: profile, budget: promptTokenBudget, counter: ApproximateTokenCounter())
+        guard let source = framed.segments.firstIndex(where: { $0.label == "transcript" || $0.label == "source" }),
+              source > 0 else { return }
+        let head = Array(framed.segments[..<source])
+        _ = try? await host.withSession(id) { session in
+            guard let parking = (session as? any PromptParkingSession).flatMap({ $0.parkSlots > 1 ? $0 : nil }) else { return }
+            try parking.swapParkedPrompt(slot: 1)
+            defer { try? parking.swapParkedPrompt(slot: 1) }
+            let tokens = try session.tokenize(head, addBOS: profile.addsBOS)
+            let plan = Self.planner.plan(cached: session.retainedPromptTokens, next: tokens, capability: session.reuseCapability)
+            _ = try session.syncPrompt(tokens, plan: plan)
+        }
     }
 
     /// Why a draft stopped.
@@ -206,10 +243,21 @@ public final class LocalWriter: WriteGenerating {
         }
     }
 
+    /// `HUNCH_WRITER_COPY=0` turns copy decoding off (A/B measurements).
+    static let copyDecoding = ProcessInfo.processInfo.environment["HUNCH_WRITER_COPY"] != "0"
+
     /// Greedy decode with a repetition penalty; `progress` gets the text so far every few tokens.
+    /// With `copying` tokens (the text the answer mostly copies) and no `trace`, the same greedy
+    /// choices are made through `copyDecode`, which verifies several draft tokens per decode.
     static func decode(_ session: any LanguageModelSession, maxTokens: Int, stops: [String],
-                       penalty: Float = LocalWriter.penalty, progress: (String) -> Void, finished: ((StopCause, Int) -> Void)? = nil,
+                       penalty: Float = LocalWriter.penalty, copying target: [TokenID] = [],
+                       progress: (String) -> Void, finished: ((StopCause, Int) -> Void)? = nil,
                        trace: ((ReplyStep) -> Void)? = nil) throws -> String {
+        if !target.isEmpty, trace == nil, session.reuseCapability != .checkpoint,
+           let speculative = session as? any SpeculativeSession {
+            return try copyDecode(speculative, copying: target, maxTokens: maxTokens, stops: stops, penalty: penalty,
+                                  progress: progress, finished: finished)
+        }
         let vocab = session.vocabulary
         // Suggested replies: each chosen token's log-prob and the chance of ending the turn there.
         let stopIDs: [Int] = trace == nil ? [] : endOfGenerationIDs(vocab)
@@ -274,6 +322,107 @@ public final class LocalWriter: WriteGenerating {
             }
         }
         finished?(cause, generated)
+        return text()
+    }
+
+    /// The greedy pick `decode` makes: `recent` tokens penalized (in place), never an unused or
+    /// control token (end of generation aside). -1 when nothing qualifies.
+    static func penalizedPick(_ logProbs: inout [Float], recent: [TokenID], penalty: Float,
+                              vocab: any VocabularyTable) -> TokenID {
+        if penalty > 0 {
+            for t in Set(recent.suffix(penaltyWindow)) where Int(t) < logProbs.count { logProbs[Int(t)] -= penalty }
+        }
+        var best: TokenID = -1
+        var bestScore = -Float.infinity
+        for i in logProbs.indices where logProbs[i] > bestScore {
+            let traits = vocab.traits(TokenID(i))
+            if traits.contains(.unused) || (traits.contains(.control) && !traits.contains(.endOfGeneration)) {
+                continue
+            }
+            best = TokenID(i)
+            bestScore = logProbs[i]
+        }
+        return best
+    }
+
+    /// `decode` without a trace, as copy decoding (see `LocalRewriter.copyDecode`): each decode
+    /// appends the chosen token plus up to `LocalRewriter.draftLength` tokens of `target` that
+    /// follow where the answer has reached, with logits for each; the draft is kept for as long as
+    /// the greedy pick (penalty included) agrees with it. Every token is still the pick from the row
+    /// after exactly the tokens before it, with the same stops, progress and token cap, so the text
+    /// is the same (up to the numerics of a batched versus a single-token decode).
+    static func copyDecode(_ session: any SpeculativeSession, copying target: [TokenID], maxTokens: Int,
+                           stops: [String], penalty: Float, progress: (String) -> Void,
+                           finished: ((StopCause, Int) -> Void)?) throws -> String {
+        let vocab = session.vocabulary
+        var logProbs: [Float] = []
+        var bytes: [UInt8] = []
+        var recent: [TokenID] = []
+        var sinceReport = 0
+        var cause = StopCause.tokenCap
+        var cursor = 0
+        // Rows decoded past the current position (`row` = the next one to read); `live` = a
+        // speculation is in place, otherwise sequence 0's own row is read.
+        var draft: [TokenID] = []
+        var row = 0
+        var live = false
+        defer { if live { session.settleSpeculation(keeping: row) } }
+        func text() -> String { String(decoding: validPrefix(bytes), as: UTF8.self) }
+        while recent.count < maxTokens {
+            if session.isCancellationRequested { throw CancellationError() }
+            if live { try session.logProbs(speculated: row, into: &logProbs) } else { try session.logProbs(.primary, into: &logProbs) }
+            let best = penalizedPick(&logProbs, recent: recent, penalty: penalty, vocab: vocab)
+            guard best >= 0, !vocab.traits(best).contains(.endOfGeneration) else {
+                cause = .endOfGeneration
+                break
+            }
+            bytes.append(contentsOf: vocab.bytes(best))
+            recent.append(best)
+            if !stops.isEmpty {
+                let current = text()
+                if let stop = stops.compactMap({ current.range(of: $0) }).min(by: { $0.lowerBound < $1.lowerBound }) {
+                    finished?(.stopSequence, recent.count)
+                    return String(current[..<stop.lowerBound])
+                }
+            }
+            sinceReport += 1
+            if sinceReport >= 3 {
+                sinceReport = 0
+                progress(text())
+            }
+            if live, row < draft.count, draft[row] == best {
+                row += 1  // already decoded
+                continue
+            }
+            if live {
+                session.settleSpeculation(keeping: row)
+                live = false
+            }
+            var next = LocalRewriter.copyDraft(answer: recent, target: target, cursor: &cursor)
+            next = Array(next.prefix(max(0, min(LocalRewriter.draftLength, maxTokens - recent.count - 1))))
+            if !next.isEmpty {
+                // The shared cache may have no room for the whole draft where one token still fits
+                // (parked prompts use it too): a full cache falls back to the single step below,
+                // which stops the draft exactly where the plain loop would. `speculate` has rolled
+                // sequence 0 back already.
+                do {
+                    try session.speculate([best] + next)
+                } catch LlamaError.contextFull {}
+                if session.speculatedTokens.count == next.count + 1 {
+                    draft = [best] + next
+                    row = 1
+                    live = true
+                    continue
+                }
+            }
+            do {
+                try session.step([(.primary, best)])
+            } catch LlamaError.contextFull {
+                cause = .contextFull
+                break
+            }
+        }
+        finished?(cause, recent.count)
         return text()
     }
 

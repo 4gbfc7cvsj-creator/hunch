@@ -39,10 +39,15 @@ public struct MyAvatar: Codable, Sendable, Equatable {
     public var print: AvatarPrint
     public var names: [String]
     public var learnedAt: Date
+    /// On a freshly read entry: the sent message (match key) that confirmed it. Never saved.
+    public var sentKey: String?
 
-    public init(print: AvatarPrint, names: [String], learnedAt: Date = Date()) {
+    public init(print: AvatarPrint, names: [String], learnedAt: Date = Date(), sentKey: String? = nil) {
         self.print = print
         self.names = names
         self.learnedAt = learnedAt
+        self.sentKey = sentKey
     }
+
+    private enum CodingKeys: String, CodingKey { case print, names, learnedAt }
 }
