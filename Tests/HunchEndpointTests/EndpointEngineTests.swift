@@ -166,6 +166,37 @@ private final class Collector: Sendable {
         #expect((o["messages"] as? [[String: String]])?.last?["role"] == "assistant")
     }
 
+    private func makeAnthropicEngine(id: String) -> EndpointCompletionEngine {
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.protocolClasses = [StubProtocol.self]
+        let config = EndpointConfig(baseURL: URL(string: "http://127.0.0.1:11434/\(id)/v1")!, model: "claude-test",
+                                    api: .chatCompletions, keychainAccount: "provider.anthropic", provider: .anthropic)
+        return EndpointCompletionEngine(config: config, session: URLSession(configuration: cfg),
+                                        keys: FixedKey(key: "sk-test"))
+    }
+
+    @Test func anthropicReplyEchoIsStrippedAndNoPrefillIsSent() async throws {
+        let id = "t-" + UUID().uuidString
+        stubState.behaviors.withLock { $0[id] = StubBehavior(chunks: sse(["the", " lazy", " dog"], chat: true)) }
+        let result = try await makeAnthropicEngine(id: id)
+            .complete(request(before: "The quick brown fox jumps over the")) { _ in }
+        #expect(result.outcome == .show(" lazy dog"))
+        let o = try JSONSerialization.jsonObject(with: stubState.bodies.withLock { $0[id] }!) as! [String: Any]
+        let messages = o["messages"] as! [[String: String]]
+        #expect(messages.map { $0["role"] } == ["user"])
+        #expect(messages.last?["content"]?.hasSuffix("The quick brown fox jumps over the") == true)
+        #expect(o["temperature"] == nil)
+        #expect(o["stop"] == nil)
+    }
+
+    @Test func anthropicReplyWithoutTheEchoIsSuppressed() async throws {
+        let id = "t-" + UUID().uuidString
+        stubState.behaviors.withLock { $0[id] = StubBehavior(chunks: sse(["Sure", ", here", " it is"], chat: true)) }
+        let result = try await makeAnthropicEngine(id: id)
+            .complete(request(before: "The quick brown fox jumps over the")) { _ in }
+        #expect(result.outcome == .suppress(.empty))
+    }
+
     @Test func httpErrorStatus() async {
         let id = "t-" + UUID().uuidString
         stubState.behaviors.withLock { $0[id] = StubBehavior(status: 500) }
