@@ -141,9 +141,18 @@ public enum EndpointRequestBuilder {
         return try JSONSerialization.data(withJSONObject: object, options: [.sortedKeys])
     }
 
-    /// Tokens added to the limit of a model that always thinks before it answers (Claude 5, Kimi
-    /// K3): the thinking counts against the limit. A suggestion still stops at its word budget.
+    /// Tokens added to the limit of a request whose model thinks before it answers (Claude 5, Kimi
+    /// unless thinking is turned off): the thinking counts against the limit. A suggestion still
+    /// stops at its word budget.
     static let thinkingTokens = 1024
+
+    /// Claude 5 models think by default through the compatibility endpoint; earlier ones only when
+    /// asked, which Hunch never does. An ID with no version (e.g. Mythos Preview) counts as thinking.
+    static func claudeThinksByDefault(_ model: String) -> Bool {
+        let parts = model.lowercased().split { !$0.isLetter && !$0.isNumber }
+        guard let major = parts.lazy.compactMap({ $0.count <= 2 ? Int($0) : nil }).first else { return true }
+        return major >= 5
+    }
 
     /// Kimi K3 models (`kimi-k3`, `kimi-k3.1-pro`, …) always think.
     static func isKimiK3(_ model: String) -> Bool { model.lowercased().hasPrefix("kimi-k3") }
@@ -160,8 +169,9 @@ public enum EndpointRequestBuilder {
 
     /// Fits a suggestion or draft body's token limit, temperature and stops to what the provider
     /// takes. Anthropic rejects stops that are only whitespace, and its newer models any temperature
-    /// below 1: both go, so the provider's defaults apply, and the limit gets room for thinking.
-    /// Each Kimi model has one fixed temperature and refuses any other, so none is sent.
+    /// below 1: both go, so the provider's defaults apply, and a Claude 5 limit gets room for
+    /// thinking. Each Kimi model has one fixed temperature and refuses any other, so none is sent;
+    /// the limit gets room unless the body turns thinking off.
     static func fitSampling(_ object: inout [String: Any], config: EndpointConfig) {
         let field = (config.provider ?? .custom).tokenLimitField
         func addThinkingRoom() {
@@ -169,14 +179,15 @@ public enum EndpointRequestBuilder {
         }
         switch config.provider {
         case .anthropic:
-            addThinkingRoom()
+            if claudeThinksByDefault(config.model) { addThinkingRoom() }
             object["temperature"] = nil
             if let stops = object["stop"] as? [String] {
                 let kept = stops.filter { $0.contains { !$0.isWhitespace } }
                 object["stop"] = kept.isEmpty ? nil : kept
             }
         case .moonshot:
-            if isKimiK3(config.model) { addThinkingRoom() }
+            let thinkingOff = (object["thinking"] as? [String: String])?["type"] == "disabled"
+            if !thinkingOff { addThinkingRoom() }
             object["temperature"] = nil
         default:
             return

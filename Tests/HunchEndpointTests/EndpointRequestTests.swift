@@ -65,8 +65,12 @@ import HunchPrompt
         #expect(chat["thinking"] == nil)
     }
 
-    private let anthropic = EndpointConfig(baseURL: URL(string: "https://api.anthropic.com/v1")!, model: "claude-test",
-                                           api: .chatCompletions, allowNonLoopback: true, provider: .anthropic)
+    private func claude(_ model: String) -> EndpointConfig {
+        EndpointConfig(baseURL: URL(string: "https://api.anthropic.com/v1")!, model: model, api: .chatCompletions,
+                       allowNonLoopback: true, provider: .anthropic)
+    }
+
+    private var anthropic: EndpointConfig { claude("claude-opus-5-5") }
 
     @Test func anthropicSuggestionBodyHasNoTemperatureOrStopAndRoomToThink() throws {
         let o = json(try EndpointRequestBuilder.body(config: anthropic, prompt: .chat(user: "U", assistantPrefill: ""),
@@ -94,6 +98,27 @@ import HunchPrompt
                                                                 decode: DecodeConfig(), stops: ["\n"], temperature: 0))
         #expect(cleanup["stop"] == nil)
         #expect(cleanup["temperature"] == nil)
+    }
+
+    @Test func claudeThinkingRoomFollowsModelVersion() {
+        for id in ["claude-opus-5-5", "claude-haiku-5-5", "claude-sonnet-5", "claude-mythos-preview", "claude-test"] {
+            #expect(EndpointRequestBuilder.claudeThinksByDefault(id), "\(id)")
+        }
+        for id in ["claude-opus-4-6", "claude-sonnet-4-5-20250929", "claude-haiku-4-5", "claude-3-7-sonnet-20250219"] {
+            #expect(!EndpointRequestBuilder.claudeThinksByDefault(id), "\(id)")
+        }
+    }
+
+    @Test func olderClaudeGetsNoThinkingRoom() throws {
+        let older = claude("claude-sonnet-4-5-20250929")
+        let o = json(try EndpointRequestBuilder.body(config: older, prompt: .chat(user: "U", assistantPrefill: ""),
+                                                     decode: DecodeConfig(maxTokens: 24), allowNewlines: false))
+        #expect(o["max_tokens"] as? Int == 24)
+        #expect(o["temperature"] == nil)
+        #expect(o["stop"] == nil)
+        let write = json(try EndpointRequestBuilder.writeBody(config: older, prompt: .chat(user: "U", assistantPrefill: ""),
+                                                              decode: DecodeConfig(maxTokens: 1200), stops: []))
+        #expect(write["max_tokens"] as? Int == 1200)
     }
 
     private func kimi(_ model: String) -> EndpointConfig {
@@ -125,13 +150,16 @@ import HunchPrompt
         #expect(o["reasoning_effort"] == nil)
         #expect(o["max_tokens"] as? Int == 24)
         #expect((o["messages"] as! [[String: Any]]).last?["partial"] as? Bool == true)
-        // The code models always think and refuse "disabled".
-        let code = json(try EndpointRequestBuilder.body(config: kimi("kimi-k2.7-code"),
-                                                        prompt: .chat(user: "U", assistantPrefill: "Dear"),
-                                                        decode: DecodeConfig(maxTokens: 24), allowNewlines: false))
-        #expect(code["thinking"] == nil)
-        #expect(code["reasoning_effort"] == nil)
-        #expect(code["temperature"] == nil)
+        // The code models always think and refuse "disabled": they get room to think instead.
+        for model in ["kimi-k2.7-code", "kimi-k2.7-code-highspeed"] {
+            let code = json(try EndpointRequestBuilder.body(config: kimi(model),
+                                                            prompt: .chat(user: "U", assistantPrefill: "Dear"),
+                                                            decode: DecodeConfig(maxTokens: 24), allowNewlines: false))
+            #expect(code["thinking"] == nil)
+            #expect(code["reasoning_effort"] == nil)
+            #expect(code["temperature"] == nil)
+            #expect(code["max_tokens"] as? Int == 24 + 1024)
+        }
     }
 
     @Test func kimiDraftKeepsThinkingWithoutTemperature() throws {
@@ -143,6 +171,12 @@ import HunchPrompt
         #expect(o["thinking"] == nil)
         #expect(o["max_tokens"] as? Int == 1200 + 1024)
         #expect((o["messages"] as! [[String: Any]]).last?["partial"] as? Bool == true)
+        // K2.6 thinks by default and a draft leaves it on, so it gets the same room.
+        let k2 = json(try EndpointRequestBuilder.writeBody(config: kimi("kimi-k2.6"),
+                                                           prompt: .chat(user: "U", assistantPrefill: "Hi"),
+                                                           decode: DecodeConfig(maxTokens: 1200), stops: []))
+        #expect(k2["thinking"] == nil)
+        #expect(k2["max_tokens"] as? Int == 1200 + 1024)
         // A direct prompt is the user's own conversation: nothing is added.
         let chat = json(try EndpointRequestBuilder.chatBody(config: kimi("kimi-k3.1-pro"), turns: [ChatTurn(.user, "Q")],
                                                             maxTokens: 100))
