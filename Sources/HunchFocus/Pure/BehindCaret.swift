@@ -20,12 +20,44 @@ public enum BehindCaret {
     /// Why a word's bounds behind the caret weren't available (logged to find hosts without them).
     public enum BoundsMiss: String, Error, Sendable, Equatable {
         case focusMoved, noCaret, notCollapsed, noBounds, unusable, timedOut
+        /// The text before the caret no longer ends with the expected text (changed since the read).
+        case moved
     }
 
     /// A box that could be one word of `characters` characters on one line: not much wider than the
     /// word could be at its height (a host answering with the whole line or field is rejected).
     public static func fitsWord(_ rect: CGRect, characters: Int) -> Bool {
         rect.width <= max(24, CGFloat(max(1, characters)) * rect.height * 1.2) && rect.height <= 80
+    }
+
+    /// Most of `textToCaret` checked against the host (its end), and most typed after the read it
+    /// came from that is still found: a bounds lookup reads `checkedTail + typedSlack` units.
+    public static let checkedTail = 64
+    public static let typedSlack = 24
+
+    /// How many UTF-16 units were typed after `textToCaret` since the read it came from, given
+    /// `window`, the host's text right before the caret now (`checkedTail + typedSlack` units or
+    /// fewer at the field's start). 0 when nothing more was typed; nil when the window no longer
+    /// holds the text (changed, or more typed than the slack). The occurrence nearest the caret wins.
+    /// The lookups run a little after the read (typing bursts settle first): measuring from the
+    /// caret without this put the line a key or two too far right while the user typed on, and
+    /// the hosts that check the text (Chromium) dropped it, so the lines jumped or blinked.
+    public static func typedSince(window: String, textToCaret: String) -> Int? {
+        let needle = checkedText(textToCaret)
+        guard !needle.isEmpty else { return 0 }
+        if window.hasSuffix(needle) { return 0 }
+        guard let r = window.range(of: needle, options: [.backwards, .literal]) else { return nil }
+        let extra = window.utf16.distance(from: r.upperBound.samePosition(in: window.utf16) ?? window.utf16.endIndex,
+                                          to: window.utf16.endIndex)
+        return extra <= typedSlack ? extra : nil
+    }
+
+    /// The end of `textToCaret` that is checked (at most `checkedTail` characters).
+    static func checkedText(_ textToCaret: String) -> String { String(textToCaret.suffix(checkedTail)) }
+
+    /// UTF-16 units to read before the caret for `typedSince` (before clipping at the field's start).
+    public static func windowLength(textToCaret: String) -> Int {
+        checkedText(textToCaret).utf16.count + typedSlack
     }
 
     public static func usableWordRect(_ rect: CGRect?, maxHeight: CGFloat = 120) -> CGRect? {

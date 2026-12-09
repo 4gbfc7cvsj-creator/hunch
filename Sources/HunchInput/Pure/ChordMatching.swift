@@ -38,4 +38,10 @@ public enum ChordMatcher {
     public static func isPlainBackspace(_ chord: KeyChord) -> Bool {
         chord.keyCode == backspaceKeyCode && mask(chord.modifiers) == 0
     }
+
+    /// Command alone, and the key types "z" in the current layout: the Mac's Undo. Hunch takes it
+    /// only while a fix it just made can be put back.
+    public static func isCommandZ(modifiers: UInt64, character: String?) -> Bool {
+        mask(modifiers) == command && character?.lowercased() == "z"
+    }
 }

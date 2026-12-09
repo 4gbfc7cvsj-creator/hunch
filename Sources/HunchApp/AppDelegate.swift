@@ -1188,6 +1188,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             coordinator.revertNewestFix()
         case .undoAutoFix:
             coordinator.undoAutoFix()
+        case .undoFixStep:
+            coordinator.undoFixStep()
         case .cycleAlternative(let forward):
             coordinator.cycleAlternative(forward: forward)
         case .switchStyle(let forward):
@@ -1211,6 +1213,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         var hooks = AutocorrectFollowUp.Hooks()
         hooks.setCatchUpWaiting = { keyboard.setCatchUpWaiting($0) }
         hooks.armBackspaceUndo = { keyboard.armBackspaceUndo($0, doubleTapMilliseconds: $1, followUps: $2) }
+        hooks.armCommandZUndo = { keyboard.armCommandZUndo($0) }
         hooks.holdKeys = { keyboard.holdKeys() }
         hooks.releaseHeldKeys = { keyboard.releaseHeldKeys() }
         hooks.isHoldingKeys = { keyboard.isHoldingKeys }

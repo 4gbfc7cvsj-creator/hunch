@@ -311,3 +311,29 @@ private func fixed(_ h: inout FixHistory<Int>, field: Int = 1, before: String, w
     h.record(field: 1, beforeFix: "load the gruff fiel ", original: "fiel", replacement: "file", tail: " ", automatic: true)
     #expect(h.newest(field: 1, before: "load the gruff file ")?.confidence == nil)
 }
+
+// A new fix at the caret leaves the lines under earlier fixed words in place.
+@Test func idsEndingBeforeAnEditAtTheCaret() {
+    var h = FixHistory<Int>()
+    fixed(&h, before: "I like teh ", word: "teh", fix: "the")
+    h.update(field: 1, before: "I like the cat adn ")
+    let id = try! #require(h.newest(field: 1, before: "I like the cat adn ")).id
+    // Changing "adn " (4 units) leaves "the" (tail " cat adn ", 9 units) in place.
+    #expect(h.ids(endingAtLeast: 4) == [id])
+    // A change reaching into "the" does not.
+    #expect(h.ids(endingAtLeast: 10).isEmpty)
+}
+
+// MARK: Backspace reach
+
+@Test func backspaceUndoesOnlyAFixInTheWordJustTyped() {
+    #expect(FixHistory<Int>.fixAtCaret(textAfterFix: ""))
+    #expect(FixHistory<Int>.fixAtCaret(textAfterFix: " "))
+    #expect(FixHistory<Int>.fixAtCaret(textAfterFix: ", "))
+    #expect(FixHistory<Int>.fixAtCaret(textAfterFix: ".\u{201D} "))
+    // "qiukc" fixed while the caret is after "lazy cat": Backspace must delete, not undo.
+    #expect(!FixHistory<Int>.fixAtCaret(textAfterFix: " brown fox jumps over the lazy cat"))
+    #expect(!FixHistory<Int>.fixAtCaret(textAfterFix: " qu"))
+    #expect(!FixHistory<Int>.fixAtCaret(textAfterFix: " 3"))
+    #expect(!FixHistory<Int>.fixAtCaret(textAfterFix: " 的"))
+}

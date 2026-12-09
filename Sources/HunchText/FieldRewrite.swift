@@ -138,6 +138,8 @@ public struct RejectedRewrite: Sendable, Equatable {
         /// The change only added a bracket or quote mark the writer didn't type (a closing `)` or `"`
         /// for one left open): never added (the user, 2026-12-03, crunch job 123).
         case addedMark
+        /// A change to the marks at the very end of what the writer typed so far.
+        case endMark
     }
     public var original: String
     public var replacement: String
@@ -338,6 +340,34 @@ public enum FieldRewrite {
             var fixed = e
             fixed.replacement = kept
             return fixed
+        }
+        // The end of what is typed so far is the writer's: they may be mid-sentence. The last word's
+        // marks (and any mark after it) are never added, dropped or changed; a spelling fix to the
+        // last word goes in with the marks as typed ("teh," → "the,"). Mid-text marks follow the switches.
+        if let lastToken = a.last {
+            let lastEnd = lastToken.range.upperBound + target.start
+            let typedMarks = trailingPunctuation(lastToken.text)
+            limited = limited.compactMap { e in
+                guard e.range.upperBound == lastEnd, !e.replacement.isEmpty || e.kind != .dropped else { return e }
+                let lettersOnly: (String) -> Bool = { $0.allSatisfy { !$0.isLetter && !$0.isNumber } }
+                // A mark put after the last word as a token of its own.
+                if e.original.isEmpty {
+                    guard lettersOnly(e.replacement) else { return e }
+                    rejected.append(RejectedRewrite(original: e.original, replacement: e.replacement, reason: .endMark))
+                    return nil
+                }
+                guard e.kind != .added, e.kind != .dropped else { return e }
+                var fixed = e
+                let newMarks = trailingPunctuation(e.replacement)
+                let base = lettersOnly(e.replacement) ? "" : String(e.replacement.dropLast(newMarks.count))
+                fixed.replacement = base + typedMarks
+                guard fixed.replacement != e.original else {
+                    rejected.append(RejectedRewrite(original: e.original, replacement: e.replacement, reason: .endMark))
+                    return nil
+                }
+                if fixed.replacement != e.replacement, fixed.kind == .punctuation { fixed.kind = .word }
+                return fixed
+            }
         }
         if Double(rejectedWords) > options.maxRejectedShare * Double(max(a.count, 1)) {
             return Result(edits: [], rejected: rejected + limited.map {
@@ -655,6 +685,15 @@ public enum FieldRewrite {
             return .success((.added, styled([n], typed: [o], options: options)))
         }
         if options.leavesShorthand, ChatShorthand.contains(lo) { return .failure(.init(.shorthand)) }
+        // A "not" never goes in or out ("doesnt" → "does", "can" → "can't"): it flips what the writer meant.
+        // Only a garbled negative may become one ("dnot" → "don't"): the same letters, or no real word.
+        if isNegative(lo) {
+            if !isNegative(ln) { return .failure(.init(.reworded)) }
+        } else if isNegative(ln) {
+            let sameLetters = lo.filter(\.isLetter).sorted() == ln.filter(\.isLetter).sorted()
+            let notAWord = options.isKnownWord.map { !isWordAsTyped(co, $0) } ?? false
+            if !sameLetters, !notAWord { return .failure(.init(.reworded)) }
+        }
         // What the word is, judged on letters alone.
         let ln3 = ln.replacingOccurrences(of: "'", with: "").replacingOccurrences(of: "’", with: "")
         let lo3 = lo.replacingOccurrences(of: "'", with: "").replacingOccurrences(of: "’", with: "")
@@ -919,8 +958,20 @@ public enum FieldRewrite {
     static let shortWords: Set<String> = [
         "a", "an", "the", "to", "of", "in", "on", "at", "for", "from", "with", "by", "as", "and", "or", "but", "so",
         "if", "is", "are", "was", "were", "be", "been", "am", "i", "i'm", "it", "it's", "its", "that", "this",
-        "do", "does", "did", "have", "has", "had", "will", "would", "can", "could", "should", "not", "too",
+        "do", "does", "did", "have", "has", "had", "will", "would", "can", "could", "should", "too",
         "you", "we", "they", "he", "she", "me", "my", "up", "out", "just", "than", "then", "there", "their",
+    ]
+
+    /// A negative word, with or without its apostrophe ("not", "never", "doesnt", "can't"). Never added,
+    /// dropped or swapped for a positive word: "not" is left out of `shortWords` for the same reason.
+    static func isNegative(_ s: String) -> Bool {
+        let w = core(s).lowercased().filter { $0 != "'" && $0 != "’" }
+        return negativeWords.contains(w)
+    }
+
+    static let negativeWords: Set<String> = [
+        "not", "never", "cannot", "dont", "doesnt", "didnt", "isnt", "arent", "wasnt", "werent", "cant", "couldnt",
+        "wouldnt", "shouldnt", "wont", "hasnt", "havent", "hadnt", "mustnt", "neednt", "aint", "mightnt",
     ]
 
     static func isShortWord(_ s: String) -> Bool { shortWords.contains(core(s).lowercased().replacingOccurrences(of: "’", with: "'")) }

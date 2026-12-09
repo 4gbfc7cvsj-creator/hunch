@@ -34,6 +34,17 @@ import HunchCore
         #expect(stubState.headers.withLock { $0[id] }?["Authorization"] == "Bearer sk-test")
     }
 
+    @Test func a400IsTriedAgainWithTheSmallerLimit() async {
+        let id = "c-" + UUID().uuidString
+        stubState.behaviors.withLock { $0[id] = StubBehavior(status: 400) }
+        await #expect(throws: EndpointError.http(status: 400)) {
+            _ = try await chat(id: id).chat([ChatTurn(.user, "hi")]) { _ in }
+        }
+        // The last request sent is the retry, with the smaller limit.
+        let body = try? JSONSerialization.jsonObject(with: stubState.bodies.withLock { $0[id] }!) as? [String: Any]
+        #expect(body?["max_tokens"] as? Int == EndpointChat.fallbackMaxTokens)
+    }
+
     @Test func hostedServiceWithoutAKeySendsNothing() async {
         let id = "c-" + UUID().uuidString
         stubState.behaviors.withLock { $0[id] = StubBehavior(chunks: sse(["x"], chat: true)) }

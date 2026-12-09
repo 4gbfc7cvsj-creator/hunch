@@ -360,6 +360,9 @@ public struct SpanFix: Sendable, Equatable {
     /// What followed the word then (its trailing text, maybe more words).
     public var tail: String
 
+    /// How far back from the caret (when decided) the fix reaches, in UTF-16 units: the word and its tail.
+    public var changedUTF16: Int { word.utf16.count + tail.utf16.count }
+
     public init(before: String, word: String, replacement: String, tail: String) {
         self.before = before
         self.word = word

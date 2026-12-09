@@ -769,10 +769,20 @@ public struct HunchSettings: Codable, Sendable, Equatable {
     /// starts one at once).
     public var autocorrectRewritePause: Double = 1.0
     public static let rewritePauseRange: ClosedRange<Double> = 0.5...3
-    /// Test setting: after an automatic fix, the first Backspace deletes as usual and a second one
-    /// within this many ms undoes the fix (keeping the first deletion). 0: the first Backspace undoes.
+    /// "Undo a fix with": the Backspace gesture that puts back a fix at the caret (the word just
+    /// typed). Command+Z works too, in either mode, and also reaches fixes further back.
+    public var autocorrectUndoGesture: AutocorrectUndoGesture = .backspace
+    /// Double Backspace: the second press must come within this many ms of the first.
     public var autocorrectUndoDoubleTapMs: Int = 300
-    public static let undoDoubleTapRange: ClosedRange<Int> = 0...800
+    public static let undoDoubleTapRange: ClosedRange<Int> = 100...800
+    /// The double-tap window the Backspace undo is armed with (0: the first Backspace undoes).
+    public var autocorrectUndoWindowMs: Int {
+        switch autocorrectUndoGesture {
+        case .backspace: 0
+        case .doubleBackspace:
+            min(max(autocorrectUndoDoubleTapMs, Self.undoDoubleTapRange.lowerBound), Self.undoDoubleTapRange.upperBound)
+        }
+    }
     /// "Allow chat shorthand" (u, thx, gonna stay as typed): the global gate for the per-app switch,
     /// which is on in Chats. Off: shorthand is corrected everywhere. On by default.
     public var autocorrectLeaveChatShorthand: Bool = true

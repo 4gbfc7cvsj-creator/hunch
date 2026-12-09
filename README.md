@@ -118,13 +118,13 @@ Run the tests with `swift test`. `scripts/make-dmg.sh` packages the built app as
 
 ## Updates
 
-What's new in **1.0.7** ([download](../../releases/latest)):
+What's new in **1.0.8** ([download](../../releases/latest)):
 
-- **14 more providers** to choose from in Settings → Performance & Models → Providers: xAI (Grok), Mistral, Groq, Together AI, Fireworks AI, Perplexity, Cerebras, Cohere, Moonshot (Kimi), Alibaba Qwen, Z.ai (GLM), MiniMax, Hugging Face and NVIDIA NIM.
-- **Faster dictation clean-up**: Hunch reads the clean-up instructions while you speak and writes the result several words at a time.
-- In casual chats, suggestions use **your own chat shorthand**; in formal conversations, shorthand is corrected instead.
-- What you're typing now counts toward the **tone** Hunch reads for a chat or email.
-- Fixed a crash when a chat avatar was cut off at the edge of the screen capture, and Discord avatars are learned more reliably.
+- **Undo a fix your way**: choose Backspace (the first press brings your word back) or Double Backspace in Settings → Autocorrect → Advanced. Backspace only undoes the fix in the word you just typed; Command-Z steps back through earlier fixes.
+- The lines under fixed words **no longer flicker** while you keep typing.
+- Strong autocorrect **leaves the end of what you're typing alone**: no full stop added and no comma turned into one while you're mid-sentence.
+- Strong autocorrect never adds or removes a **"not"** ("doesnt" stays a "doesnt", never a "does").
+- **Anthropic and Moonshot (Kimi)** models work for suggestions, and Ask a model allows longer answers.
 
 Earlier versions are on the wiki's [Updates](../../wiki/Updates) page.
 

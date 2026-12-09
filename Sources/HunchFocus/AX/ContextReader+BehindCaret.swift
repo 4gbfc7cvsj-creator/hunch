@@ -108,7 +108,20 @@ extension ContextReader {
     func wordBoundsBehindCaret(_ element: AXUIElement, field: FieldID, pass: SecureGatePass,
                                textToCaret: String, word: String) -> Result<CGRect, BehindCaret.BoundsMiss> {
         let screenHeight = CGDisplayBounds(CGMainDisplayID()).height
-        switch boundsBehindCaret(element, field: field, pass: pass, back: textToCaret.utf16.count,
+        // The keys typed since the read `textToCaret` came from (0 where the host gives no text by
+        // index: as before).
+        var typed = 0
+        if pass.isValid(for: field), let current = client.range(element, AXName.selectedTextRange),
+           current.length == 0, current.location > 0 {
+            let length = min(current.location, BehindCaret.windowLength(textToCaret: textToCaret))
+            if let window = client.string(element, location: current.location - length, length: length) {
+                guard let since = BehindCaret.typedSince(window: window, textToCaret: textToCaret) else {
+                    return .failure(.moved)
+                }
+                typed = since
+            }
+        }
+        switch boundsBehindCaret(element, field: field, pass: pass, back: textToCaret.utf16.count + typed,
                                  length: word.utf16.count) {
         case .success(let rect) where BehindCaret.fitsWord(rect, characters: word.count):
             return .success(rect)
@@ -117,7 +130,8 @@ extension ContextReader {
         case .failure(.notCollapsed):
             return .failure(.notCollapsed)
         default:
-            guard let raw = client.markerBoundsBehindCaret(element, textToCaret: textToCaret, word: word) else {
+            guard let raw = client.markerBoundsBehindCaret(element, textToCaret: textToCaret, word: word,
+                                                           typedSince: typed) else {
                 return .failure(.noBounds)
             }
             guard let usable = BehindCaret.usableWordRect(raw), BehindCaret.fitsWord(usable, characters: word.count)

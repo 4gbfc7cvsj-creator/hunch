@@ -123,7 +123,8 @@ public final class EndpointCompletionEngine: CompletionEngine {
         let framingStart = clock.now
         let profile = EndpointRequestBuilder.profile(for: config.api)
         let framer = registry.framer(for: profile, override: nil)
-        let framed = framer.frame(input, profile: profile, budget: promptTokenBudget, counter: CharacterTokenCounter())
+        var framed = framer.frame(input, profile: profile, budget: promptTokenBudget, counter: CharacterTokenCounter())
+        if config.provider == .anthropic { framed = EndpointRequestBuilder.withoutPrefill(framed) }
         let prompt = EndpointRequestBuilder.prompt(from: framed, api: config.api)
         let body = try EndpointRequestBuilder.body(config: config, prompt: prompt, decode: request.decode,
                                                    allowNewlines: allowNewlines)

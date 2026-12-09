@@ -143,3 +143,14 @@ private func decode(_ chunks: [[UInt16]]) -> String { String(decoding: chunks.jo
 @Test func loneSurrogateIsNotPrintable() {
     #expect(!PrintableDetector.isPrintable(utf16: [0xD83D], modifiers: 0))
 }
+
+@Test func commandZIsCommandAloneOnTheZKey() {
+    let cmd = ChordMatcher.command
+    #expect(ChordMatcher.isCommandZ(modifiers: cmd, character: "z"))
+    #expect(ChordMatcher.isCommandZ(modifiers: cmd | 0x10000, character: "Z"))  // Caps Lock
+    #expect(!ChordMatcher.isCommandZ(modifiers: cmd | ChordMatcher.shift, character: "z"))  // Redo
+    #expect(!ChordMatcher.isCommandZ(modifiers: cmd | ChordMatcher.option, character: "z"))
+    #expect(!ChordMatcher.isCommandZ(modifiers: 0, character: "z"))
+    #expect(!ChordMatcher.isCommandZ(modifiers: cmd, character: "y"))
+    #expect(!ChordMatcher.isCommandZ(modifiers: cmd, character: nil))
+}

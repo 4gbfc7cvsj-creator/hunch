@@ -829,6 +829,13 @@ final class SuggestionCoordinator {
         }
     }
 
+    /// Command+Z while Hunch's newest fix can be put back was consumed: put it back.
+    func undoFixStep() {
+        let context = latestContext?.context
+        autocorrect?.undoFixStep(field: context?.field, app: context?.app,
+                                 policy: context.map { policy(bundleID: $0.app.bundleID, urlHost: $0.urlHost) })
+    }
+
     /// Backspace straight after an automatic fix was consumed: restore the original word.
     func undoAutoFix() {
         let context = latestContext?.context

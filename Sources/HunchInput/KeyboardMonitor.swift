@@ -62,6 +62,9 @@ public final class KeyboardMonitor: KeyboardMonitoring, @unchecked Sendable {
     private var replyArrows: ReplyArrows = []
     /// "Fix automatically": which Backspace undoes the fix (the next one, or a quick second one).
     private var undoGate = BackspaceUndoGate()
+    /// Command+Z puts back the newest fix Hunch made (the coordinator arms it while one is fresh).
+    /// Any other key reaching the app ends it.
+    private var commandZUndoArmed = false
     /// The user's recent key presses with their timing, for autocorrect's keyboard prior
     /// (`KeyTimingLog`): memory only, a few dozen keys, cleared on clicks and Secure Input.
     private var keyTiming = KeyTimingLog()
@@ -235,6 +238,15 @@ public final class KeyboardMonitor: KeyboardMonitoring, @unchecked Sendable {
         }
     }
 
+    /// Command+Z is Hunch's while `on`: it is consumed (keys held, `InputCommand.undoFixStep`) instead
+    /// of reaching the app. Any other key the app gets ends it; so does false.
+    public func armCommandZUndo(_ on: Bool) {
+        lock.withLock {
+            commandZUndoArmed = on
+            applyTapStateLocked()
+        }
+    }
+
     /// Starts holding the user's key presses (at most `KeyHoldQueue.maxHoldNanoseconds`). The
     /// catch-up shortcut starts a hold by itself when consumed. Always end it with `releaseHeldKeys`.
     public func holdKeys() {
@@ -308,7 +320,7 @@ public final class KeyboardMonitor: KeyboardMonitoring, @unchecked Sendable {
         shortcutKeyCodes = Set(chords.map(\.keyCode))
         let shouldRun = TapRules.tapShouldRun(ghostVisible: ghostVisible, editableFocus: editableFocus,
                                               bindings: boundChords(chords))
-            || holdQueue.isActive || undoGate.armed || repliesShown
+            || holdQueue.isActive || undoGate.armed || commandZUndoArmed || repliesShown
         if shouldRun != acceptTapRunning || CGEvent.tapIsEnabled(tap: tap) != shouldRun {
             acceptTapRunning = shouldRun
             CGEvent.tapEnable(tap: tap, enable: shouldRun)
@@ -360,9 +372,9 @@ public final class KeyboardMonitor: KeyboardMonitoring, @unchecked Sendable {
             noteSecureInput(IsSecureEventInputEnabled())
             let chord = Self.chord(of: event)
             let replay = EventMarker.replayOrder(event) != nil
-            let (arbiter, running, ghost, focus, holding, undoGate, catchUp, revert) = lock.withLock {
+            let (arbiter, running, ghost, focus, holding, undoGate, catchUp, revert, commandZ) = lock.withLock {
                 (self.arbiter, acceptTapRunning, ghostVisible, editableFocus, holdQueue.isActive, self.undoGate,
-                 catchUpWaiting, revertWaiting)
+                 catchUpWaiting, revertWaiting, commandZUndoArmed)
             }
             // A held press is reported when it is replayed.
             if holding, !replay { return }
@@ -372,6 +384,8 @@ public final class KeyboardMonitor: KeyboardMonitoring, @unchecked Sendable {
                !IsSecureEventInputEnabled() { return }
             // Backspace that undoes an automatic fix is the consuming tap's (it emits the undo).
             if Self.undoDecision(undoGate, event, chord) == .undo { return }
+            // So is Command+Z while a fix can be put back.
+            if commandZ, Self.isCommandZ(event, chord), !IsSecureEventInputEnabled() { return }
             // So is a Return while words wait to be settled (it is reported when replayed).
             if running {
                 // The consuming tap owns keys it will swallow; don't report them as typing
@@ -465,6 +479,24 @@ public final class KeyboardMonitor: KeyboardMonitoring, @unchecked Sendable {
         }
         if undo == .undo, !IsSecureEventInputEnabled() {
             emit(.undoAutoFix)
+            return nil
+        }
+        // Command+Z while a fix Hunch just made can be put back: Hunch's. Any other key ends that.
+        let commandZ = Self.isCommandZ(event, Self.chord(of: event))
+        let takeCommandZ: Bool = lock.withLock {
+            guard commandZUndoArmed else { return false }
+            guard commandZ, !IsSecureEventInputEnabled() else {
+                commandZUndoArmed = false
+                applyTapStateLocked()
+                return false
+            }
+            // Keys typed from here on wait until the fix is put back (the coordinator releases them).
+            holdQueue.begin(now: Self.uptimeNanoseconds())
+            applyTapStateLocked()
+            return true
+        }
+        if takeCommandZ {
+            emit(.undoFixStep)
             return nil
         }
         let (repliesOn, highlighted, arrows) = lock.withLock { (repliesShown, replyHighlighted, replyArrows) }
@@ -676,6 +708,16 @@ public final class KeyboardMonitor: KeyboardMonitoring, @unchecked Sendable {
         gate.decide(plainBackspace: ChordMatcher.isPlainBackspace(chord),
                     autorepeat: event.getIntegerValueField(.keyboardEventAutorepeat) != 0,
                     now: event.timestamp)
+    }
+
+    /// Command+Z in the current layout (the key that types "z").
+    private static func isCommandZ(_ event: CGEvent, _ chord: KeyChord) -> Bool {
+        guard ChordMatcher.mask(chord.modifiers) == ChordMatcher.command else { return false }
+        var unit: UniChar = 0
+        var length = 0
+        event.keyboardGetUnicodeString(maxStringLength: 1, actualStringLength: &length, unicodeString: &unit)
+        let character = length == 1 ? String(utf16CodeUnits: [unit], count: 1) : nil
+        return ChordMatcher.isCommandZ(modifiers: chord.modifiers, character: character)
     }
 
     private static func uptimeNanoseconds() -> UInt64 { DispatchTime.now().uptimeNanoseconds }

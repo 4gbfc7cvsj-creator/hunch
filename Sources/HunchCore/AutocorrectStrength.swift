@@ -63,3 +63,13 @@ public struct CorrectionMode: Sendable, Equatable {
         return CorrectionMode(strength: chosen)
     }
 }
+
+/// How Backspace undoes an automatic fix at the caret ("Undo a fix with" in Autocorrect > Advanced).
+public enum AutocorrectUndoGesture: String, Codable, Sendable, CaseIterable, Equatable {
+    /// The first Backspace right after the fix brings the word back, with what followed it; the next
+    /// one deletes.
+    case backspace
+    /// The first Backspace deletes as usual; a second within `autocorrectUndoDoubleTapMs` brings the
+    /// word back.
+    case doubleBackspace
+}

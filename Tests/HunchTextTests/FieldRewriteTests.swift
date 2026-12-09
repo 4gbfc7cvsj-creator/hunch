@@ -31,6 +31,45 @@ struct FieldRewriteTests {
         #expect(run("I going to the store", "I'm going to the store", options: chat).0 == "I'm going to the store")
     }
 
+    @Test func neverChangesTheEndOfWhatIsTyped() {
+        let on = RewriteOptions()  // Fix punctuation and capitals on
+        var off = RewriteOptions()
+        off.fixesPunctuation = false
+        off.fixesCapitals = false
+        for o in [on, off] {
+            // A mark added after the last word, with or without the model's own space.
+            #expect(run("we should go to the park", "we should go to the park.", options: o).0 == "we should go to the park")
+            #expect(run("we should go to the park", "we should go to the park .", options: o).0 == "we should go to the park")
+            // A comma the writer typed is not swapped for a full stop, nor dropped, nor doubled.
+            #expect(run("we should go to the park,", "we should go to the park.", options: o).0 == "we should go to the park,")
+            #expect(run("we should go to the park,", "we should go to the park", options: o).0 == "we should go to the park,")
+            #expect(run("we should go to the park.", "we should go to the park!", options: o).0 == "we should go to the park.")
+            #expect(run("we should go to the park!", "we should go to the park.", options: o).0 == "we should go to the park!")
+            // Spelling fixes to the last word still go in, with the writer's marks.
+            #expect(run("we should go to the prak", "we should go to the park.", options: o).0 == "we should go to the park")
+            #expect(run("we should go to the prak,", "we should go to the park.", options: o).0 == "we should go to the park,")
+            #expect(run("we should go to the prak.", "we should go to the park", options: o).0 == "we should go to the park.")
+        }
+        // Mid-text marks are still fixed (Fix punctuation on), and the end stays as typed.
+        #expect(run("its late. we should go,", "It's late. we should go.", options: on).0 == "It's late. we should go,")
+        // An apostrophe inside the last word follows Fix punctuation as before.
+        #expect(run("i think we dont", "i think we don't", options: on).0 == "i think we don't")
+    }
+
+    @Test func neverAddsOrDropsANot() {
+        var chat = RewriteOptions()
+        chat.fixesPunctuation = false
+        chat.fixesCapitals = false
+        #expect(run("doesnt he also run surprise", "does he also run surprise", options: chat).0 == "doesnt he also run surprise")
+        #expect(run("i cant come", "i can come").0 == "i cant come")
+        #expect(run("i can come", "i can't come").0 == "i can come")
+        #expect(run("it does not work", "it does work").0 == "it does not work")
+        #expect(run("it does work", "it does not work").0 == "it does work")
+        // Spelling fixes that keep the "not" still go in.
+        #expect(run("it doesnt wrok", "it doesn't work", options: chat).0 == "it doesnt work")
+        #expect(run("i dnot know", "i don't know", options: chat).0 == "i dont know")
+    }
+
     @Test func irregularVerbsAndNoAddedFullStop() {
         #expect(run("did you saw the email", "did you see the email").0 == "did you see the email")
         #expect(run("See you then, Alex", "See you then, Alex.").0 == "See you then, Alex")

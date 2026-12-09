@@ -46,10 +46,11 @@ final class AutocorrectFollowUp {
     /// Host access, from the app delegate (focus tracker, keyboard monitor, inserter, overlay).
     struct Hooks {
         var setCatchUpWaiting: (Bool) -> Void = { _ in }
-        /// On/off, and the double-tap window in ms (0: the first Backspace undoes).
         /// On/off, the double-tap window in ms (0: the first Backspace undoes), and how many more
-        /// quick presses may follow the undo (a reread put back in stages).
+        /// quick presses may follow the undo (always 0 now: Backspace takes back one change).
         var armBackspaceUndo: (Bool, Int, Int) -> Void = { _, _, _ in }
+        /// Whether Command+Z is Hunch's: it puts back the newest fix (the monitor ends it on any other key).
+        var armCommandZUndo: (Bool) -> Void = { _ in }
         var holdKeys: () -> Void = {}
         var releaseHeldKeys: () -> Void = {}
         var isHoldingKeys: () -> Bool = { false }
@@ -168,9 +169,14 @@ final class AutocorrectFollowUp {
             fixRejected(word, field: context.field)
         }
         if let kept = rejections.takeKept() { learning?.noteFixKept(word: kept.word, fix: kept.fix) }
+        if let home = commandZ, context.field != home.field || context.selectionLength != 0
+            || !CatchUpPlan.unchanged(before: context.before, originalBefore: home.before) {
+            // Typed, moved the caret or selected: Command+Z is the app's again.
+            endCommandZ("text or caret moved")
+        }
         if undo.update(field: context.field, before: context.before) {
             // Double-tap: the typed-on text is gone again, so Backspace may undo once more.
-            hooks.armBackspaceUndo(true, undoDoubleTapMs, undoNextStage == nil ? 0 : 1)
+            hooks.armBackspaceUndo(true, undoDoubleTapMs, 0)
             undoPublished = true
             Self.log("undo: re-armed")
         } else if !undo.isAlive {
@@ -200,6 +206,7 @@ final class AutocorrectFollowUp {
     func noteKeyDown(plainBackspace: Bool) {
         if undo.isArmed { Self.log("undo: key reported (backspace \(plainBackspace))") }
         hooks.dismissFixOffer()
+        endCommandZ("a key")
         if undoDoubleTapMs > 0, undo.isAlive {
             // Double-tap: the first Backspace keeps the undo armed for a second one.
             if plainBackspace, undo.isArmed {
@@ -227,24 +234,65 @@ final class AutocorrectFollowUp {
     /// The reread the armed Backspace undo takes back (nil: it is an automatic word fix).
     private var undoPass: PassRecord?
 
-    /// A reread undone in stages: after the nearest change goes back, a quick further Backspace
-    /// takes back the rest (`id`: the nearest change's underline entry).
-    private struct UndoStage {
-        var id: Int?
-        var beforeFix: String
-        var original: String
-        var fix: String
-        var trailing: String
-    }
-    private var undoNextStage: UndoStage?
+    /// A reread with more than one change: Backspace takes back only the change at the caret (its
+    /// underline entry); the others stay, for Command+Z or the menu under each.
+    private var undoNearestOnly = false
+    private var undoNearestID: Int?
 
-    private func armBackspaceUndo(after what: String, stage: UndoStage? = nil) {
+    private func armBackspaceUndo(after what: String) {
         undoPass = nil
-        undoNextStage = stage
-        undoDoubleTapMs = max(0, settings().autocorrectUndoDoubleTapMs)
-        hooks.armBackspaceUndo(true, undoDoubleTapMs, stage == nil ? 0 : 1)
+        undoNearestOnly = false
+        undoNearestID = nil
+        undoDoubleTapMs = max(0, settings().autocorrectUndoWindowMs)
+        hooks.armBackspaceUndo(true, undoDoubleTapMs, 0)
         undoPublished = true
         Self.log("undo: armed after \(what) (double-tap \(undoDoubleTapMs) ms)")
+    }
+
+    // MARK: Command+Z
+
+    /// Command+Z puts back Hunch's newest fix while the text is as Hunch's last change left it
+    /// (`before`: the text before the caret then). Typing, moving the caret, selecting or leaving the
+    /// field ends it; each undo starts it again while fixes remain.
+    private var commandZ: (field: FieldID, before: String)?
+    private var commandZPublished = false
+
+    private func startCommandZ(field: FieldID, before: String) {
+        commandZ = (field, before)
+    }
+
+    private func endCommandZ(_ why: String) {
+        guard commandZ != nil else { return }
+        commandZ = nil
+        if commandZPublished { Self.log("command-z: ended (\(why))") }
+        publishCommandZ()
+    }
+
+    private func publishCommandZ() {
+        var on = false
+        if let home = commandZ, fixesAutomaticallyOn {
+            on = !history.matching(field: home.field, before: home.before).isEmpty
+        }
+        // On is always sent: the monitor ends it by itself on keys it never reports (an accept key).
+        guard on || commandZPublished else { return }
+        commandZPublished = on
+        hooks.armCommandZUndo(on)
+    }
+
+    private var fixesAutomaticallyOn: Bool { settings().autocorrectEnabled && settings().autocorrectFixAutomatically }
+
+    /// Command+Z was consumed (the keyboard monitor is holding keys since): put back the newest fix.
+    func undoFixStep(field: FieldID?, app: AppIdentity?, policy: AppPolicy?) {
+        commandZPublished = false  // the monitor arms it again only when told
+        Self.log("command-z: undo (busy \(busy))")
+        guard commandZ != nil, commandZ?.field == field, !busy else {
+            if !busy { hooks.releaseHeldKeys() }
+            return
+        }
+        // Ends here; the undo starts it again once in (so one that fails hands Command+Z back).
+        commandZ = nil
+        lastPass = nil  // taken back a change at a time now, not as a whole pass
+        revert(id: nil, field: field, app: app, policy: policy)
     }
 
     private func disarmUndo(_ why: String = "") {
@@ -264,6 +312,8 @@ final class AutocorrectFollowUp {
         countSkips(missed.reset())
         undo.reset()
         history.reset()
+        commandZ = nil
+        publishCommandZ()
         rewriteChecked = nil
         lastPass = nil
         clearMarks()
@@ -509,6 +559,8 @@ final class AutocorrectFollowUp {
                             to: plan.replacement + plan.tail, historyDone: true)
                 changed(fix, to: target)
             }
+            // A pick in the menu under a word is the user's own edit: Command+Z is the app's again.
+            if id != nil { endCommandZ("menu pick") }
             Self.log("revert: applied (\(isRevert ? "reverted" : "changed") \(fix.automatic ? "automatic" : "taken") fix, "
                      + "\(plan.tailCharacters) after it)")
         }
@@ -613,24 +665,28 @@ final class AutocorrectFollowUp {
                 // Typing bursts settle first: the bounds lookups share the Accessibility thread with reads.
                 try? await Task.sleep(for: Self.marksDelay)
                 guard current() else { return }
-                let marks = await currentMarks(field: field)
+                let lookups = await currentMarks(field: field)
                 guard current(), !busy, history.trackedField == field else { break }
-                hooks.showFixMarks(marks)
-                marksShown = !marks.isEmpty
+                // Nil: this read can't place them (a lagging read): the lines stay as they are.
+                guard let lookups else { continue }
+                let marks = marksSteadier.place(lookups)
+                showMarks(marks)
             } while marksDirty && current()
             if marksGeneration == generation { marksTask = nil }
         }
     }
 
-    private func currentMarks(field: FieldID) async -> [FixMark] {
+    /// The lookups for the lines to draw; nil when the read in hand can't place them (it isn't the
+    /// text the fixes are tracked against: a read lagging behind the last edit).
+    private func currentMarks(field: FieldID) async -> [FixMarkSteadier.Lookup]? {
         guard let home = history.home, history.trackedField == field, !history.isEmpty else { return [] }
         var read = marksRead
         if read == nil || read?.field != field, let now = await hooks.readNow(field) {
             read = (now.field, now.before, now.after, now.selectionLength)
         }
-        guard let read, read.field == field, read.selection == 0,
-              let back = history.caretBack(before: read.before, after: read.after) else { return [] }
-        var marks: [FixMark] = []
+        guard let read, read.field == field, read.selection == 0 else { return [] }
+        guard let back = history.caretBack(before: read.before, after: read.after) else { return nil }
+        var marks: [FixMarkSteadier.Lookup] = []
         var misses: [String] = []
         // The text the caret moved back over (a click into the text): not between the word and the caret.
         let moved = home.dropFirst(read.before.count)
@@ -644,24 +700,43 @@ final class AutocorrectFollowUp {
                 result = await hooks.boundsBehindCaret(field, fix.span.utf16.count - back, fix.replacement.utf16.count)
             }
             switch result {
-            case .success(let rect): marks.append(FixMark(id: fix.id, rect: rect, typed: fix.original))
-            case .failure(let miss): misses.append(miss.rawValue)
+            case .success(let rect): marks.append(.init(id: fix.id, typed: fix.original, rect: rect))
+            case .failure(let miss):
+                misses.append(miss.rawValue)
+                marks.append(.init(id: fix.id, typed: fix.original, rect: nil))
             }
         }
-        if marks.isEmpty, !misses.isEmpty, marksMissLogged != field {
+        if !marks.contains(where: { $0.rect != nil }), !misses.isEmpty, marksMissLogged != field {
             marksMissLogged = field
             Self.log("marks: none (\(Set(misses).sorted().joined(separator: ","))) in \(field.pid)")
         }
         return marks
     }
 
-    private func clearMarks() {
+    /// Stops any refresh and takes the lines down, except those under fixed words ending at least
+    /// `keepBack` UTF-16 units before the caret: an edit Hunch makes to the text after them leaves
+    /// them in place (the refresh after it moves them if it did move them after all).
+    private func clearMarks(keepBack: Int? = nil) {
         marksTask?.cancel()
         marksTask = nil
         marksGeneration &+= 1
-        guard marksShown else { return }
-        marksShown = false
-        hooks.showFixMarks([])
+        guard let keepBack, keepBack > 0 else {
+            marksSteadier.clear()
+            showMarks([])
+            return
+        }
+        showMarks(marksSteadier.keep(history.ids(endingAtLeast: keepBack)))
+    }
+
+    private var marksSteadier = FixMarkSteadier()
+    private var marksDrawn: [FixMark] = []
+
+    /// Draws `marks` when they differ from what is drawn.
+    private func showMarks(_ marks: [FixMark]) {
+        marksShown = !marks.isEmpty
+        guard marks != marksDrawn else { return }
+        marksDrawn = marks
+        hooks.showFixMarks(marks)
     }
 
     // MARK: Fix automatically
@@ -674,7 +749,7 @@ final class AutocorrectFollowUp {
               !wasRestored(field: context.field, word: proposal.misspelled) else { return false }
         let fix = SpanFix(before: context.before, word: proposal.misspelled, replacement: proposal.replacement,
                           tail: proposal.trailing)
-        run(field: context.field) { [self] in
+        run(field: context.field, keepBack: fix.changedUTF16) { [self] in
             await applyFix(fix, field: context.field, app: context.app, policy: policy, typedOn: false)
         }
         return true
@@ -720,25 +795,25 @@ final class AutocorrectFollowUp {
                                        mode: policy.insertion, chunkSize: policy.injectionChunkSize ?? 16,
                                        workarounds: policy.insertionWorkarounds)
             let restored = String(fresh.before.dropLast(plan.deleteCount)) + plan.text
-            let stage = undoPass == nil ? nil : undoNextStage
-            undoNextStage = nil
-            if let id = stage?.id {
+            let nearestOnly = undoPass != nil && undoNearestOnly
+            if nearestOnly, let id = undoNearestID {
                 // The nearest change goes back on its own: its underline goes, the others follow the text.
                 forgetFix(id: id, field: field)
                 undoPass?.ids.remove(id)
             }
+            undoNearestOnly = false
+            undoNearestID = nil
             if let shown = await awaitRead(field, until: {
                 CatchUpPlan.unchanged(before: $0.before, originalBefore: restored)
             }) {
                 editApplied(field: field, after: restored, from: fixed, to: plan.text,
-                            historyDone: undoPass != nil && stage == nil)
+                            historyDone: undoPass != nil && !nearestOnly)
                 await highlight(field: field, back: plan.text.utf16.count, length: plan.word.utf16.count, when: shown)
             }
-            if let stage {
-                // A quick further Backspace takes back the rest of the reread (the monitor stays armed).
-                undo.appliedTapped(field: field, beforeFix: stage.beforeFix, original: stage.original,
-                                   fix: stage.fix, trailing: stage.trailing)
-                undoPublished = true
+            if nearestOnly {
+                // The rest of the reread stays (Command+Z or the menu under each takes it back).
+                undo.reset()
+                undoPass = nil
                 rewriteChecked = (field, restored)
                 Self.log("undo: nearest reread change put back")
             } else if let pass = undoPass {
@@ -811,7 +886,7 @@ final class AutocorrectFollowUp {
         case nil:
             return false
         case .fix(let fix)?:
-            run(field: field) { [self] in
+            run(field: field, keepBack: fix.changedUTF16) { [self] in
                 await applyFix(fix, field: field, app: context.app, policy: policy, typedOn: true)
             }
         case .choose(let trigger)?:
@@ -828,7 +903,9 @@ final class AutocorrectFollowUp {
 
     private func startChoice(_ trigger: StretchTrigger, field: FieldID, app: AppIdentity, policy: AppPolicy,
                              score: @escaping @MainActor (_ head: String, _ continuations: [String]) async -> [Float]?) {
-        clearMarks()
+        // The keys go on to the app meanwhile: the lines before the waiting words stay.
+        clearMarks(keepBack: trigger.before.hasPrefix(trigger.head)
+                   ? trigger.before.utf16.count - trigger.head.utf16.count : nil)
         let task = Task { @MainActor [self] in
             await choose(trigger, field: field, score: score)
         }
@@ -839,7 +916,7 @@ final class AutocorrectFollowUp {
             guard let c = choice, c.task == task else { return }
             choice = nil
             if let fix, !busy {
-                run(field: field) { [self] in
+                run(field: field, keepBack: fix.changedUTF16) { [self] in
                     await applyFix(fix, field: field, app: app, policy: policy, typedOn: true)
                 }
             } else {
@@ -851,9 +928,11 @@ final class AutocorrectFollowUp {
 
     /// Runs one change to the field: keys held meanwhile, reads ignored; afterwards the coordinator
     /// handles the newest read it skipped (`body` returns the text expected before the caret then).
-    private func run(field: FieldID, _ body: @escaping @MainActor () async -> String?) {
+    /// `keepBack`: the edit changes only the last that many UTF-16 units before the caret (when the
+    /// change was decided): the lines under earlier fixed words stay up meanwhile.
+    private func run(field: FieldID, keepBack: Int? = nil, _ body: @escaping @MainActor () async -> String?) {
         busy = true
-        clearMarks()
+        clearMarks(keepBack: keepBack)
         hooks.holdKeys()
         onEditStarted?()
         Task { @MainActor in
@@ -921,10 +1000,17 @@ final class AutocorrectFollowUp {
                        tail: edit.tail, automatic: true, confidence: fixConfidence?(fix.word, fix.replacement))
         editApplied(field: field, after: edit.after, from: edit.original, to: edit.fixed, historyDone: true)
         onFixMoment?(1, field)
-        undo.applied(field: field, beforeFix: fresh.before, original: fix.word, fix: fix.replacement, trailing: edit.tail)
         rejections.fixApplied(field: field, beforeFix: fresh.before, word: fix.word, fix: fix.replacement,
                               trailing: edit.tail)
-        armBackspaceUndo(after: "fix")
+        if FixHistory<FieldID>.fixAtCaret(textAfterFix: edit.tail) {
+            undo.applied(field: field, beforeFix: fresh.before, original: fix.word, fix: fix.replacement,
+                         trailing: edit.tail)
+            armBackspaceUndo(after: "fix")
+        } else {
+            // Typed on past it: Backspace is for the new word (Command+Z still reaches the fix).
+            undo.reset()
+            disarmUndo("fix behind the caret")
+        }
         await highlight(field: field, back: edit.fixed.utf16.count, length: fix.replacement.utf16.count, when: shown)
         return edit.after
     }
@@ -937,6 +1023,7 @@ final class AutocorrectFollowUp {
         span.rewriteEnd(from: from, to: to)
         if !historyDone { history.rewriteEnd(from: from, to: to) }
         samples.ownEdit(field: field, after: after, from: from, to: to)
+        startCommandZ(field: field, before: after)
     }
 
     /// Logs when a delayed fix seen in the field is gone again within 3 s without the user editing
@@ -1209,25 +1296,29 @@ final class AutocorrectFollowUp {
         undo.reset()
         disarmUndo()
         Self.log("rewrite: applied \(edits.count) changes (retyped \(old.count) → \(new.count))")
-        // Double-tap: the change nearest the caret goes back first, a quick third press takes back the
-        // rest. Otherwise Backspace undoes the whole reread like an automatic fix.
-        if edits.count > 1, settings().autocorrectUndoDoubleTapMs > 0,
-           let nearest = edits.max(by: { $0.range.lowerBound < $1.range.lowerBound }),
-           let s = SingleWordChange.staged(
-               old: old, partial: String(FieldRewrite.apply(edits.filter { $0 != nearest }, to: fresh.before)
-                   .dropFirst(head.count)),
-               new: new) {
-            undo.applied(field: field, beforeFix: head + s.partial + s.trailing, original: s.partial, fix: s.new,
-                         trailing: s.trailing)
-            armBackspaceUndo(after: "reread, in stages",
-                             stage: UndoStage(id: nearestID, beforeFix: head + s.old + s.trailing, original: s.old,
-                                              fix: s.partial, trailing: s.trailing))
-            undoPass = lastPass
-        } else if let stretch = SingleWordChange.split(old: old, new: new, wholeStretch: true) {
-            undo.applied(field: field, beforeFix: fresh.before, original: stretch.original, fix: stretch.fix,
-                         trailing: stretch.trailing)
-            armBackspaceUndo(after: "reread")
-            undoPass = lastPass
+        // Backspace takes back only a change in the word at the caret: with more than one change, that
+        // one alone (the others stay for Command+Z); a change further back, none.
+        if let nearest = edits.max(by: { $0.range.lowerBound < $1.range.lowerBound }),
+           FixHistory<FieldID>.fixAtCaret(textAfterFix: String(decoding: units[nearest.range.upperBound...], as: UTF16.self)) {
+            if edits.count > 1,
+               let s = SingleWordChange.staged(
+                   old: old, partial: String(FieldRewrite.apply(edits.filter { $0 != nearest }, to: fresh.before)
+                       .dropFirst(head.count)),
+                   new: new) {
+                undo.applied(field: field, beforeFix: head + s.partial + s.trailing, original: s.partial, fix: s.new,
+                             trailing: s.trailing)
+                armBackspaceUndo(after: "reread, nearest change")
+                undoPass = lastPass
+                undoNearestOnly = true
+                undoNearestID = nearestID
+            } else if edits.count == 1, let stretch = SingleWordChange.split(old: old, new: new, wholeStretch: true) {
+                undo.applied(field: field, beforeFix: fresh.before, original: stretch.original, fix: stretch.fix,
+                             trailing: stretch.trailing)
+                armBackspaceUndo(after: "reread")
+                undoPass = lastPass
+            }
+        } else {
+            Self.log("undo: reread change not at the caret, Backspace stays a delete")
         }
         await highlight(field: field, back: new.utf16.count, length: new.utf16.count, when: shown)
         return after
@@ -1486,6 +1577,8 @@ final class AutocorrectFollowUp {
     private func finish(field: FieldID) {
         busy = false
         marksRead = nil
+        // Before the held keys go out: a quick second Command+Z among them is Hunch's too.
+        publishCommandZ()
         hooks.releaseHeldKeys()
         publishRevertWaiting()
         refreshMarks(field: field)

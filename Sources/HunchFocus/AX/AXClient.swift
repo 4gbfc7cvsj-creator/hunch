@@ -231,7 +231,9 @@ final class AXClient {
     /// (Chromium, Electron: their index ranges answer with the whole field). The marker range is
     /// checked to read as `textToCaret`, then as `word`, before its bounds are used. Tries the
     /// marker index first, then walks markers one character at a time (short spans only).
-    func markerBoundsBehindCaret(_ element: AXUIElement, textToCaret: String, word: String) -> CGRect? {
+    /// `typedSince`: UTF-16 units typed after `textToCaret` since it was read (they follow it).
+    func markerBoundsBehindCaret(_ element: AXUIElement, textToCaret: String, word: String,
+                                 typedSince: Int = 0) -> CGRect? {
         guard !word.isEmpty, textToCaret.hasPrefix(word),
               let selection = attribute(element, AXName.selectedTextMarkerRange),
               CFGetTypeID(selection) == AXTextMarkerRangeGetTypeID() else { return nil }
@@ -250,7 +252,8 @@ final class AXClient {
         }
         func wordBounds(start: AXTextMarker, end: AXTextMarker) -> CGRect? {
             guard let toCaret = range(start, caret), let read = text(toCaret),
-                  Self.sameText(read, textToCaret),
+                  typedSince == 0 ? Self.sameText(read, textToCaret)
+                                  : Self.sameText(String(read.utf16.dropLast(typedSince)) ?? "", textToCaret),
                   let wordRange = range(start, end), let readWord = text(wordRange), Self.sameText(readWord, word)
             else { return nil }
             return parameterized(element, AXName.boundsForTextMarkerRange, wordRange).flatMap(Self.rect(from:))
@@ -259,7 +262,7 @@ final class AXClient {
         if let indexValue = parameterized(element, AXName.indexForTextMarker, caret),
            CFGetTypeID(indexValue) == CFNumberGetTypeID() {
             let index = (indexValue as! NSNumber).intValue
-            let startIndex = index - textToCaret.utf16.count
+            let startIndex = index - textToCaret.utf16.count - typedSince
             if startIndex >= 0,
                let start = marker(parameterized(element, AXName.textMarkerForIndex, NSNumber(value: startIndex))),
                let end = marker(parameterized(element, AXName.textMarkerForIndex,
@@ -269,7 +272,7 @@ final class AXClient {
             }
         }
         // 2. Walk back one character at a time.
-        guard textToCaret.count <= Self.maxMarkerWalk else { return nil }
+        guard typedSince == 0, textToCaret.count <= Self.maxMarkerWalk else { return nil }
         var start = caret
         for _ in 0..<textToCaret.count {
             guard let previous = marker(parameterized(element, AXName.previousTextMarkerForTextMarker, start)) else { return nil }

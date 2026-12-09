@@ -312,8 +312,10 @@ public enum SettingsSearch {
               keywords: ["lol", "slang", "abbreviations", "informal"], requires: .autocorrectOn),
         Entry("autocorrect.quotes", "Fix quotes", section: "Customizations",
               keywords: ["quotation marks", "quoted", "literal", "as typed"], requires: .autocorrectOn),
-        Entry("autocorrect.undoDoubleTap", "Undo with double Backspace (test)", section: "Advanced",
-              keywords: ["undo", "backspace", "double tap", "revert fix"], requires: .autocorrectAutomatic),
+        Entry("autocorrect.undoGesture", "Undo a fix with", section: "Advanced",
+              keywords: ["undo", "backspace", "double tap", "double backspace", "revert fix", "command z",
+                         "cmd z", "speed"],
+              requires: .autocorrectAutomatic),
         Entry("autocorrect.rewritePause", "Reread after a pause of", section: "Advanced",
               keywords: ["strong", "rewrite", "delay"], requires: .strongAutocorrect),
     ]

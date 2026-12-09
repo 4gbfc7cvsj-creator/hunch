@@ -25,8 +25,8 @@ struct AutocorrectPane: View {
                 }
             } header: { Text("Corrections") } footer: {
                 if on && automatic {
-                    FooterText("Tips: " + (model.settings.autocorrectUndoDoubleTapMs > 0
-                                           ? AutocorrectCopy.undoTipDoubleTap : AutocorrectCopy.undoTipSingle))
+                    FooterText("Tips: " + (model.settings.autocorrectUndoGesture == .doubleBackspace
+                                           ? AutocorrectCopy.undoTipDoubleTap : AutocorrectCopy.undoTipBackspace))
                 }
             }
 
@@ -73,8 +73,11 @@ struct AutocorrectPane: View {
                 if automatic || strong {
                     Section("Advanced") {
                         if automatic {
-                            undoDoubleTapSlider
-                            .searchAnchor("autocorrect.undoDoubleTap")
+                            undoGesturePicker
+                            .searchAnchor("autocorrect.undoGesture")
+                            if model.settings.autocorrectUndoGesture == .doubleBackspace {
+                                undoDoubleTapSlider
+                            }
                         }
                         if strong {
                             rewritePauseSlider
@@ -108,16 +111,26 @@ struct AutocorrectPane: View {
         .searchAnchor("autocorrect.rewritePause")
     }
 
-    /// Test slider: how quickly a second Backspace must follow the first to undo a fix.
+    private var undoGesturePicker: some View {
+        Picker(selection: model.bind(\.autocorrectUndoGesture)) {
+            Text("Backspace").tag(AutocorrectUndoGesture.backspace)
+            Text("Double Backspace").tag(AutocorrectUndoGesture.doubleBackspace)
+        } label: {
+            SettingLabel(AutocorrectCopy.undoGestureTitle, info: AutocorrectCopy.undoGestureInfo)
+        }
+        .pickerStyle(.segmented)
+    }
+
+    /// Double Backspace: how quickly the second press must follow the first to undo a fix.
     private var undoDoubleTapSlider: some View {
-        let ms = model.settings.autocorrectUndoDoubleTapMs
         let range = HunchSettings.undoDoubleTapRange
+        let ms = min(max(model.settings.autocorrectUndoDoubleTapMs, range.lowerBound), range.upperBound)
         return LabeledContent {
             HStack {
                 Slider(value: Binding(get: { Double(ms) },
                                       set: { model.set(\.autocorrectUndoDoubleTapMs, to: Int(($0 / 25).rounded()) * 25) }),
                        in: Double(range.lowerBound)...Double(range.upperBound), step: 25)
-                Text(ms == 0 ? "Single" : "\(ms) ms")
+                Text("\(ms) ms")
                     .monospacedDigit()
                     .foregroundStyle(.secondary)
                     .frame(width: 56, alignment: .trailing)

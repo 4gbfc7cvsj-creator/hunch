@@ -1,6 +1,8 @@
 // Pure request building and stream-delta parsing for OpenAI-compatible servers.
 import Foundation
 import HunchCore
+import HunchPrompt
+import HunchText
 
 public enum EndpointPrompt: Sendable, Equatable {
     case raw(String)
@@ -56,6 +58,57 @@ public enum EndpointRequestBuilder {
         }
     }
 
+    /// The label `withoutPrefill` puts before the text: with a word to echo between start and end, or
+    /// `continueLabel` when there is none.
+    static let echoLabelStart = "\n\nMy text so far. Start your reply with its last word, \""
+    static let echoLabelEnd = "\", exactly as written, and go on from there:\n"
+    static let continueLabel = "\n\nMy text so far. Write only what comes right after it:\n"
+
+    /// For providers that refuse a conversation ending with the model's own turn (Anthropic): the text
+    /// before the caret moves from the start of the reply to the end of the user turn, after a label
+    /// asking the model to begin its reply with the text's last word. That word becomes the required
+    /// prefix, so the stream takes it off, and a reply that answers instead of continuing still ends
+    /// as a mismatch. The assistant marker stays with nothing after it, so no assistant message is
+    /// sent. A prompt without chat turns, or with no text, comes back unchanged.
+    public static func withoutPrefill(_ framed: FramedPrompt) -> FramedPrompt {
+        func isMarker(_ segment: PromptSegment, _ marker: String) -> Bool {
+            segment.kind == .control && segment.text == marker
+        }
+        guard let open = framed.segments.lastIndex(where: { isMarker($0, assistantOpen) }),
+              let close = framed.segments[..<open].lastIndex(where: { isMarker($0, turnClose) }) else { return framed }
+        let reply = framed.segments[(open + 1)...]
+        let text = reply.filter { $0.kind != .control }.map(\.text).joined() + framed.requiredPrefix
+        guard !text.isEmpty else { return framed }
+        let echo = echoWord(of: text)
+        let label = echo.isEmpty ? continueLabel : echoLabelStart + echo + echoLabelEnd
+        var segments = Array(framed.segments[..<close])
+        segments.append(PromptSegment(text: label + text, kind: .content, stability: .perKeystroke, label: "text"))
+        segments.append(contentsOf: framed.segments[close...open])
+        segments.append(contentsOf: reply.filter { $0.kind == .control })
+        var out = framed
+        out.segments = segments
+        out.requiredPrefix = echo
+        return out
+    }
+
+    /// The word the model is asked to echo: the run at the end of `text` with no space or CJK
+    /// character in it. Empty when the text ends with a space, a line break or a CJK character (CJK
+    /// needs no space after it), or when the run is longer than `Healing.maxPartialWordLength` (a
+    /// link or a pasted token).
+    static func echoWord(of text: String) -> String {
+        var start = text.endIndex
+        var length = 0
+        while start > text.startIndex {
+            let previous = text.index(before: start)
+            let character = text[previous]
+            if character.isWhitespace || TextMeasure.isCJK(character) { break }
+            length += 1
+            if length > Healing.maxPartialWordLength { return "" }
+            start = previous
+        }
+        return String(text[start...])
+    }
+
     public static func path(for api: EndpointAPI) -> [String] {
         api == .completions ? ["completions"] : ["chat", "completions"]
     }
@@ -82,8 +135,63 @@ public enum EndpointRequestBuilder {
         // the answer comes back empty, and it would be far too slow anyway. Suggestions only: drafts
         // (`writeBody`) and direct prompts (`chatBody`) keep the provider's thinking.
         if config.provider == .deepSeek { object["thinking"] = ["type": "disabled"] }
+        if config.provider == .moonshot { object.merge(kimiSuggestionThinking(model: config.model)) { $1 } }
+        fitSampling(&object, config: config)
         addPrompt(prompt, config: config, to: &object)
         return try JSONSerialization.data(withJSONObject: object, options: [.sortedKeys])
+    }
+
+    /// Tokens added to the limit of a request whose model thinks before it answers (Claude 5, Kimi
+    /// unless thinking is turned off): the thinking counts against the limit. A suggestion still
+    /// stops at its word budget.
+    static let thinkingTokens = 1024
+
+    /// Claude 5 models think by default through the compatibility endpoint; earlier ones only when
+    /// asked, which Hunch never does. An ID with no version (e.g. Mythos Preview) counts as thinking.
+    static func claudeThinksByDefault(_ model: String) -> Bool {
+        let parts = model.lowercased().split { !$0.isLetter && !$0.isNumber }
+        guard let major = parts.lazy.compactMap({ $0.count <= 2 ? Int($0) : nil }).first else { return true }
+        return major >= 5
+    }
+
+    /// Kimi K3 models (`kimi-k3`, `kimi-k3.1-pro`, …) always think.
+    static func isKimiK3(_ model: String) -> Bool { model.lowercased().hasPrefix("kimi-k3") }
+
+    /// How a Kimi suggestion keeps its few tokens from going to thinking, per Moonshot's model
+    /// parameter reference: K3 models always think and take the least `reasoning_effort`; K2 models
+    /// turn thinking off, except the code ones, which always think and refuse "disabled".
+    static func kimiSuggestionThinking(model: String) -> [String: Any] {
+        let id = model.lowercased()
+        if isKimiK3(id) { return ["reasoning_effort": "low"] }
+        if id.hasPrefix("kimi-k2"), !id.contains("code") { return ["thinking": ["type": "disabled"]] }
+        return [:]
+    }
+
+    /// Fits a suggestion or draft body's token limit, temperature and stops to what the provider
+    /// takes. Anthropic rejects stops that are only whitespace, and its newer models any temperature
+    /// below 1: both go, so the provider's defaults apply, and a Claude 5 limit gets room for
+    /// thinking. Each Kimi model has one fixed temperature and refuses any other, so none is sent;
+    /// the limit gets room unless the body turns thinking off.
+    static func fitSampling(_ object: inout [String: Any], config: EndpointConfig) {
+        let field = (config.provider ?? .custom).tokenLimitField
+        func addThinkingRoom() {
+            if let limit = object[field] as? Int { object[field] = limit + thinkingTokens }
+        }
+        switch config.provider {
+        case .anthropic:
+            if claudeThinksByDefault(config.model) { addThinkingRoom() }
+            object["temperature"] = nil
+            if let stops = object["stop"] as? [String] {
+                let kept = stops.filter { $0.contains { !$0.isWhitespace } }
+                object["stop"] = kept.isEmpty ? nil : kept
+            }
+        case .moonshot:
+            let thinkingOff = (object["thinking"] as? [String: String])?["type"] == "disabled"
+            if !thinkingOff { addThinkingRoom() }
+            object["temperature"] = nil
+        default:
+            return
+        }
     }
 
     /// A write-for-me body: a long answer with newlines, a little temperature for natural prose.
@@ -96,6 +204,7 @@ public enum EndpointRequestBuilder {
             "stream": true,
         ]
         if !stops.isEmpty { object["stop"] = Array(stops.prefix(4)) }
+        fitSampling(&object, config: config)
         addPrompt(prompt, config: config, to: &object)
         return try JSONSerialization.data(withJSONObject: object, options: [.sortedKeys])
     }
@@ -112,6 +221,8 @@ public enum EndpointRequestBuilder {
                 // DeepSeek treats a last assistant turn as finished and answers anew unless it is
                 // marked as a prefix (beta API, see `endpointURL(config:prompt:)`).
                 if config.provider == .deepSeek { turn["prefix"] = true }
+                // Kimi does the same unless the turn is marked partial (Partial Mode).
+                if config.provider == .moonshot { turn["partial"] = true }
                 messages.append(turn)
             }
             object["messages"] = messages

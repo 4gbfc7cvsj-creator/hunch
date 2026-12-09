@@ -5,8 +5,11 @@ import HunchCore
 import Synchronization
 
 public final class EndpointChat: DirectPromptGenerating {
-    /// Longest answer, in tokens.
-    public static let maxTokens = 4096
+    /// Longest answer, in tokens. A reasoning model's thinking counts against it, and the answer
+    /// lives only in the panel (no local memory), so it is generous.
+    public static let maxTokens = 16384
+    /// The limit tried again after a 400: some models refuse a limit above their own output cap.
+    static let fallbackMaxTokens = 4096
     /// Longest wait with nothing arriving (a reasoning model's thinking events count as arriving).
     static let minTimeoutSeconds: Double = 60
     /// Longest answer in all: a long answer streams for a while.
@@ -46,11 +49,11 @@ public final class EndpointChat: DirectPromptGenerating {
         return try await withTaskCancellationHandler { try await task.value } onCancel: { task.cancel() }
     }
 
-    func urlRequest(_ turns: [ChatTurn]) throws -> URLRequest {
+    func urlRequest(_ turns: [ChatTurn], maxTokens: Int = maxTokens) throws -> URLRequest {
         let timeout = max(config.timeoutSeconds, Self.minTimeoutSeconds)
         var request = URLRequest(url: EndpointRequestBuilder.endpointURL(base: config.baseURL, api: .chatCompletions))
         request.httpMethod = "POST"
-        request.httpBody = try EndpointRequestBuilder.chatBody(config: config, turns: turns, maxTokens: Self.maxTokens)
+        request.httpBody = try EndpointRequestBuilder.chatBody(config: config, turns: turns, maxTokens: maxTokens)
         request.timeoutInterval = timeout
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.setValue("text/event-stream", forHTTPHeaderField: "Accept")
@@ -61,7 +64,18 @@ public final class EndpointChat: DirectPromptGenerating {
     }
 
     private func run(_ turns: [ChatTurn], partial: @escaping @Sendable (String) -> Void) async throws -> String {
-        let request = try urlRequest(turns)
+        do {
+            return try await run(turns, maxTokens: Self.maxTokens, partial: partial)
+        } catch EndpointError.http(status: 400) {
+            // A 400 comes before any text: most likely the model's output cap is below ours.
+            try Task.checkCancellation()
+            return try await run(turns, maxTokens: Self.fallbackMaxTokens, partial: partial)
+        }
+    }
+
+    private func run(_ turns: [ChatTurn], maxTokens: Int,
+                     partial: @escaping @Sendable (String) -> Void) async throws -> String {
+        let request = try urlRequest(turns, maxTokens: maxTokens)
         let session = self.session
         let text = try await IdleDeadline.run(idle: request.timeoutInterval, total: Self.maxTotalSeconds) { touch in
             try await EndpointStream.read(session: session, request: request, cap: Self.maxTokens * 8,

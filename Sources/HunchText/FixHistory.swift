@@ -176,6 +176,19 @@ public struct FixHistory<Field: Hashable & Sendable>: Sendable {
 
     public func entry(id: Int) -> RecordedFix? { entries.first { $0.id == id } }
 
+    /// The entries whose fixed word ends at least `back` UTF-16 units before the caret (at `home`):
+    /// an edit Hunch makes to the last `back` units leaves them where they are.
+    public func ids(endingAtLeast back: Int) -> Set<Int> {
+        Set(entries.filter { $0.tail.utf16.count >= back }.map(\.id))
+    }
+
+    /// Backspace undoes a fix only in the word just typed: nothing but spaces and punctuation lies
+    /// between the fix and the caret. A fix further back (a reread's, or one that landed after the
+    /// user typed on) is left to Command+Z, so a Backspace aimed at the caret never reaches it.
+    public static func fixAtCaret(textAfterFix: some StringProtocol) -> Bool {
+        !textAfterFix.contains { $0.isLetter || $0.isNumber }
+    }
+
     /// The entry was put back (or can't be): it leaves the list. The text change itself comes
     /// through `rewriteEnd`.
     public mutating func remove(id: Int) { entries.removeAll { $0.id == id } }

@@ -27,6 +27,8 @@ public enum InputCommand: Sendable, Equatable {
     case switchStyle(forward: Bool)
     /// Backspace straight after an automatic spelling fix was consumed: restore the original word.
     case undoAutoFix
+    /// Command+Z while a fix Hunch just made can be put back was consumed: put back the newest one.
+    case undoFixStep
     /// A key the suggested-replies bubble took (Tab, Return, Escape).
     case reply(ReplyKey)
 }
