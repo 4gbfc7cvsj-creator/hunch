@@ -34,8 +34,10 @@ public enum NeverTouch {
     public static func insideCode(_ text: String) -> Bool {
         guard text.contains("`") else { return false }
         if text.components(separatedBy: "```").count % 2 == 0 { return true }
-        let line = text.split(separator: "\n", omittingEmptySubsequences: false).last ?? ""
-        return line.filter { $0 == "`" }.count % 2 == 1
+        // The caret's line (any line break: "\n", "\r\n", "\r", U+2028). Fence runs on it close or open a
+        // block, already counted above: only single backticks count here ("``` then teh" is prose).
+        let line = text.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline).last ?? ""
+        return line.replacingOccurrences(of: "```", with: "").filter { $0 == "`" }.count % 2 == 1
     }
 
     // MARK: One chunk

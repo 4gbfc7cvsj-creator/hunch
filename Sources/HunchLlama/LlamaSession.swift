@@ -520,12 +520,13 @@ public final class LlamaSession: LanguageModelSession {
             }
             let rc = decodeBatch(advancing: [0])
             guard rc == 0 else {
-                // Back to the plain prompt state (the prompt's row is still the memo's).
+                // Back to the plain prompt state (the prompt's row is still the memo's). On a checkpoint
+                // cache the nearest checkpoint may be earlier than the prompt end: keep it (the next sync
+                // re-reads from there) rather than a cold prefill; `restoreCheckpoint` drops only when
+                // nothing usable is left.
                 if reuseCapability == .checkpoint {
                     if restoreCheckpoint(atMost: tokens.count) == tokens.count {
                         logits[0] = .saved(rows[0])
-                    } else {
-                        dropSequence(0)
                     }
                 } else if llama_memory_seq_rm(memory, 0, Int32(tokens.count), -1) {
                     seqTokens[0] = tokens
@@ -661,8 +662,8 @@ public final class LlamaSession: LanguageModelSession {
         if kept < spec.draft.count {
             let before = epoch
             guard rewindPrimary(to: length) else {
-                // A cancelled re-read leaves sequence 0 at a checkpoint, which the next sync uses.
-                if !executor.isCancellationRequested { dropSequence(0) }
+                // Not reached: sequence 0 is already consistent, either dropped or back at a checkpoint
+                // (`rewindPrimary` restores one after a failed re-read), which the next sync uses.
                 return
             }
             // Re-read after a checkpoint: the current logits are already the row after `length`.
@@ -1173,6 +1174,9 @@ public final class LlamaSession: LanguageModelSession {
 
     /// Runs `llama_decode` on the prepared batch. Before it overwrites llama's logits buffer, the
     /// latest logits of every sequence NOT being advanced are copied out so they stay readable.
+    /// Tests only: the next `llama_decode` is skipped and returns this code (2 = aborted, as a cancel).
+    var failNextDecode: Int32?
+
     private func decodeBatch(advancing: Set<Int32>) -> Int32 {
         for (seq, source) in logits {
             guard case .row(let e, let index) = source, e == epoch else { continue }
@@ -1185,6 +1189,10 @@ public final class LlamaSession: LanguageModelSession {
             }
         }
         epoch += 1
+        if let injected = failNextDecode {
+            failNextDecode = nil
+            return injected
+        }
         let t0 = DispatchTime.now().uptimeNanoseconds
         let rc = llama_decode(ctx, batch)
         profile.decodeCalls += 1

@@ -43,6 +43,12 @@ private final class FakePasteboard: PasteboardAccess {
         changeCount += 1
         return changeCount
     }
+    func writeTransient(entries: [PasteboardSnapshot.Entry]) -> Int? {
+        guard writeWorks else { return nil }
+        contents = PasteboardSnapshot(items: [entries])
+        changeCount += 1
+        return changeCount
+    }
     func restore(_ snapshot: PasteboardSnapshot) {
         contents = snapshot
         changeCount += 1
@@ -358,4 +364,27 @@ private func units(_ s: String) -> [UInt16] { Array(s.utf16) }
     inserter.restorePendingClipboard()
     #expect(board.contents == draft)
     #expect(board.contents != original)
+}
+
+@MainActor @Test func imagePasteDeletesStagesAndRestores() async {
+    let poster = FakePoster(), board = FakePasteboard()
+    let original = board.contents
+    let inserter = makeInserter(poster: poster, board: board)
+    let outcome = await inserter.replaceHoldingClipboard(deletingBackward: 9,
+                                                         withPasteboard: [("com.compuserve.gif", Data([7]))], into: app)
+    #expect(outcome == .inserted)
+    #expect(poster.deletes == 9)
+    #expect(poster.pastes == [false])
+    #expect(board.contents.items.first?.first?.type == "com.compuserve.gif")
+    inserter.releaseClipboard(restore: true)
+    #expect(board.contents == original)
+}
+
+@MainActor @Test func imagePasteBlockedUnderSecureInput() async {
+    let poster = FakePoster(), board = FakePasteboard()
+    let inserter = makeInserter(poster: poster, board: board, secure: true)
+    let outcome = await inserter.replaceHoldingClipboard(deletingBackward: 2, withPasteboard: [("x", Data())], into: app)
+    #expect(outcome != .inserted)
+    #expect(poster.deletes == 0)
+    #expect(poster.pastes.isEmpty)
 }

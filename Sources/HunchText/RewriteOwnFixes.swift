@@ -297,15 +297,20 @@ public enum RewriteOwnFixes {
         // Each change grown over the own fixes it touches; changes that share a fix go together.
         struct Group { var lo: Int; var hi: Int; var edits: [RewriteEdit]; var fixes: [Int] }
         var groups: [Group] = []
-        for e in result.edits.sorted(by: { $0.range.lowerBound < $1.range.lowerBound }) {
+        // At one point, an insertion before the change there.
+        for e in result.edits.sorted(by: { ($0.range.lowerBound, $0.range.count) < ($1.range.lowerBound, $1.range.count) }) {
             let hit = placed.indices.filter { touches(e, placed[$0]) }
             var g = Group(lo: e.range.lowerBound, hi: e.range.upperBound, edits: [e], fixes: hit)
             for i in hit {
                 g.lo = min(g.lo, placed[i].typedRange.lowerBound)
                 g.hi = max(g.hi, placed[i].typedRange.upperBound)
             }
+            // A change that meets a fix's group edge to edge goes with it: a word the model put in right
+            // before or after a fix it also changed ("api" fixed to "an api", the model's "an API" comes
+            // as "an " put in and "api" → "API") would otherwise stand apart from the fix's change and
+            // add the word a second time.
             if var last = groups.last, !hit.isEmpty || !last.fixes.isEmpty,
-               g.lo < last.hi || !Set(g.fixes).isDisjoint(with: last.fixes) {
+               g.lo <= last.hi || !Set(g.fixes).isDisjoint(with: last.fixes) {
                 last.hi = max(last.hi, g.hi)
                 last.edits += g.edits
                 last.fixes += g.fixes.filter { !last.fixes.contains($0) }
@@ -395,7 +400,8 @@ public enum RewriteOwnFixes {
                 // "foundva" → "found a"; not "siet" → "i set").
                 func keys(_ s: String) -> String { s.lowercased().filter { $0.isLetter || $0.isNumber } }
                 let k = keys(typedText), m = keys(newText)
-                if words(newText).count != words(typedText).count,
+                // A word the fix itself added or dropped is no new one ("api" → "an api", then "an API").
+                if words(newText).count != words(typedText).count, words(newText).count != words(now).count,
                    k.first != m.first || SlipCost.cost(typed: k, candidate: m) > Self.maxSplitSlipCost {
                     blocked = .sameWordCount
                     break blockers

@@ -8,7 +8,7 @@ enum AutocorrectCopy {
     static let undoTipBackspace = "Press Backspace right after a fix to undo it, or Command-Z, which also steps back through earlier fixes, newest first."
     static let undoTipDoubleTap = "Double-tap Backspace right after a fix to undo it, or press Command-Z, which also steps back through earlier fixes, newest first."
     static let undoGestureTitle = "Undo a fix with"
-    static let undoGestureInfo = "How Backspace takes back a fix in the word you just typed. Backspace: the first press brings your word back, with the space or punctuation after it, and the next one deletes. Double Backspace: the first press deletes as usual, and a second one soon after brings the word back. Backspace never undoes a fix further back; Command-Z does, until you type, move the caret or leave the field."
+    static let undoGestureInfo = "How Backspace takes back a fix in the word you just typed. Backspace: the first press brings your word back, with the space or punctuation after it, and the next one deletes. Double Backspace: the first press deletes as usual, and a second one soon after brings the word back. Backspace never undoes a fix further back; Command-Z does, until you press Return or Delete, type more than a short word past the newest fix, move the caret or leave the field."
     static let undoDoubleTapTitle = "Second press within"
     static let undoDoubleTapInfo = "With Double Backspace, how soon the second press must follow the first to bring your word back. A slower press deletes as usual."
     static let rewritePauseTitle = "Reread after a pause of"

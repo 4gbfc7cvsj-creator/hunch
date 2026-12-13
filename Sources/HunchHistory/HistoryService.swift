@@ -11,7 +11,11 @@ public enum HistoryObservation: Sendable {
     case accepted(field: FieldID, text: String)
     /// `appKey` (see `AppKey`) labels saved style snippets and credits learned words to an app.
     /// `countsShorthand`: chat shorthand is allowed here, so the user's typing feeds `ShorthandHabits`.
-    case textChanged(field: FieldID, before: String, appKey: String? = nil, countsShorthand: Bool = false)
+    /// `after`: the text after the caret, when known; it tells typing (it stays) from a caret move.
+    /// `conversation`: the hashed `ConversationKey` of the window, nil when there is none or window titles
+    /// aren't allowed as context; credits learned words and saved sentences to the conversation.
+    case textChanged(field: FieldID, before: String, appKey: String? = nil, countsShorthand: Bool = false,
+                     after: String? = nil, conversation: String? = nil)
     case dismissed(field: FieldID)
     /// The user kept a flagged word instead of taking the spelling fix.
     case correctionSkipped(field: FieldID, word: String)
@@ -55,8 +59,14 @@ public actor HistoryService {
     /// The user's own typing per field where chat shorthand is allowed (`ShorthandHabits`).
     private var shorthandFields: [FieldID: ShorthandFieldState] = [:]
     private var shorthandAccepts: [FieldID: String] = [:]
+    /// Last text seen per field and the latest accepted suggestion there, for counting emoji the
+    /// user puts in (`EmojiUsage`).
+    private var emojiFields: [FieldID: (before: String, after: String?)] = [:]
+    private var emojiAccepts: [FieldID: (text: String, at: Date)] = [:]
     /// The app key last seen for each field, used to credit learned words to where they were typed.
     private var fieldApps: [FieldID: String] = [:]
+    /// The conversation (hashed) last seen for each field; nil when the window has none right now.
+    private var fieldConversations: [FieldID: String] = [:]
     /// Last text seen per field, to notice a sent message (the field empties after typing).
     /// Messages the user sent recently, per app key; memory only.
     /// "Is this word a typo of a real word?" (true/false, nil = unknown). When set, ordinary typing
@@ -117,16 +127,22 @@ public actor HistoryService {
         case let .accepted(field, text):
             if styleCaptureEnabled { styleAccepts[field] = (text, now) }
             if shorthandFields[field] != nil { shorthandAccepts[field] = text }
+            emojiAccepts[field] = (text, now)
             events = tracker.accepted(field: field, text: text, at: now)
-        case let .textChanged(field, before, appKey, countsShorthand):
+        case let .textChanged(field, before, appKey, countsShorthand, after, conversation):
             if let appKey { fieldApps[field] = appKey }
-            observeStyle(field: field, text: before, appKey: appKey, at: now)
+            // Unlike the app, the conversation can change under one field (a chat app's one compose box).
+            fieldConversations[field] = conversation
+            observeStyle(field: field, text: before, appKey: appKey, conversation: conversation, at: now)
             observeShorthand(field: field, text: before, counts: countsShorthand, at: now)
+            observeEmoji(field: field, text: before, after: after, at: now)
             events = tracker.textChanged(field: field, before: before, at: now)
         case let .dismissed(field): events = tracker.dismissed(field: field, at: now)
         case let .focusLeft(field):
             leaveStyleField(field, at: now)
             finishShorthand(field, at: now)
+            emojiFields[field] = nil
+            emojiAccepts[field] = nil
             events = tracker.focusLeft(field: field, at: now)
         case .tick: events = tracker.tick(at: now)
         case let .correctionSkipped(field, word): events = [LearningEvent(field: field, kind: .correctionSkipped(word: word))]
@@ -135,20 +151,21 @@ public actor HistoryService {
         case let .slipFixRejected(field, fix): events = [LearningEvent(field: field, kind: .slipFixRejected(fix: fix))]
         case let .correctionAccepted(field, word): events = [LearningEvent(field: field, kind: .correctionAccepted(word: word))]
         }
-        defer { if case let .focusLeft(field) = observation { fieldApps[field] = nil } }
+        defer { if case let .focusLeft(field) = observation { fieldApps[field] = nil; fieldConversations[field] = nil } }
         guard !events.isEmpty else { return }
         for e in events { model.apply(e, now: now, scorer: scorer, appKey: fieldApps[e.field],
+                                    conversation: fieldConversations[e.field],
                                     spelling: spelling, likelyTypo: likelyTypo) }
         markChanged()
     }
 
     /// Bias for the next suggestion. Rebuilds the lookup index only after the model changed
     /// (or hourly, so decay is reflected).
-    public func bias(for before: String, strength: Float, appKey: String? = nil, now: Date = Date(),
-                     midWordOnly: Bool = false) -> LearnedBias {
+    public func bias(for before: String, strength: Float, appKey: String? = nil, conversation: String? = nil,
+                     now: Date = Date(), midWordOnly: Bool = false) -> LearnedBias {
         // Blocked words are returned even when strength is 0: blocking is an explicit choice.
-        currentBuilder(now: now)?.bias(for: before, strength: strength, appKey: appKey, categories: categories(),
-                                       midWordOnly: midWordOnly)
+        currentBuilder(now: now)?.bias(for: before, strength: strength, appKey: appKey, conversation: conversation,
+                                       categories: categories(), midWordOnly: midWordOnly)
             ?? LearnedBias(entries: [], strength: strength)
     }
 
@@ -162,18 +179,38 @@ public actor HistoryService {
     /// app or category whose learned lead-in matches the words before the caret, or whose sentences in
     /// this app or category share at least `minOverlap` content words with the screen or the sentence
     /// being typed. Nil `appKey` gives none.
-    public func gatedVocabulary(before: String, screen: String?, appKey: String?, limit: Int = 4,
-                                minOverlap: Int = 2, now: Date = Date()) -> [VocabularyGate.Pick] {
+    /// With a `conversation` (hashed `ConversationKey`), the words typed in that conversation go first,
+    /// gated on the sentences written there; the app's words fill the places left, as without one.
+    public func gatedVocabulary(before: String, screen: String?, appKey: String?, conversation: String? = nil,
+                                limit: Int = 4, minOverlap: Int = 2, now: Date = Date()) -> [VocabularyGate.Pick] {
         load()
         guard let appKey else { return [] }
         let cats = categories()
-        let candidates = model.entries.values.filter { $0.active && !$0.blocked }.compactMap { e -> VocabularyGate.Candidate? in
+        let usable = model.entries.values.filter { $0.active && !$0.blocked }
+        var picks: [VocabularyGate.Pick] = []
+        if let conversation, !conversation.isEmpty {
+            let mine = usable.compactMap { e -> VocabularyGate.Candidate? in
+                guard (e.conversations[conversation] ?? 0) > 0 else { return nil }
+                let w = e.weight(at: now)
+                return w > 0 ? VocabularyGate.Candidate(text: e.text, weight: w, contexts: e.contexts) : nil
+            }
+            if !mine.isEmpty {
+                let sentences = model.style.snippets.filter { $0.conversation == conversation }.map(\.text)
+                picks = VocabularyGate.select(mine, sentences: sentences, before: before, screen: screen,
+                                              limit: limit, minOverlap: minOverlap)
+                for i in picks.indices { picks[i].inConversation = true }
+            }
+        }
+        guard picks.count < limit else { return picks }
+        let taken = Set(picks.map { VocabularyModel.key($0.text) })
+        let candidates = usable.compactMap { e -> VocabularyGate.Candidate? in
+            guard !taken.contains(VocabularyModel.key(e.text)) else { return nil }
             let w = e.weight(at: now) * BiasBuilder.appFactor(apps: e.apps, appKey: appKey, categories: cats)
             return w > 0 ? VocabularyGate.Candidate(text: e.text, weight: w, contexts: e.contexts) : nil
         }
         let sentences = model.style.snippets.filter { $0.appKey.map { cats.sameCategory($0, appKey) } ?? false }.map(\.text)
-        return VocabularyGate.select(candidates, sentences: sentences, before: before, screen: screen,
-                                     limit: limit, minOverlap: minOverlap)
+        return picks + VocabularyGate.select(candidates, sentences: sentences, before: before, screen: screen,
+                                             limit: limit - picks.count, minOverlap: minOverlap)
     }
 
     /// Every active learned word usable in `appKey`'s app or category (diagnostic console only).
@@ -221,11 +258,14 @@ public actor HistoryService {
     public func reset() {
         tracker.reset()
         fieldApps = [:]
+        fieldConversations = [:]
         styleFields = [:]
         styleAccepts = [:]
         stylePins = [:]
         shorthandFields = [:]
         shorthandAccepts = [:]
+        emojiFields = [:]
+        emojiAccepts = [:]
     }
 
     /// Wipes the learned data, the file (and stray temp files), and the key. In-memory state is
@@ -246,12 +286,17 @@ public actor HistoryService {
     }
 
     /// `activeWordPlaces` from a model (also for the eval, which reads the history file itself).
+    /// A word added by hand or from a dictation fix counts as used everywhere, also once it has been
+    /// typed somewhere, and so does a word pooled with such an entry: its app data is left empty.
     public static func places(of model: VocabularyModel) -> LearnedWordPlaces {
         var apps: [String: [String: Float]] = [:]
+        var everywhere: Set<String> = []
         for e in model.entries.values where e.active && !e.blocked && !e.text.contains(" ") {
             let key = e.text.trimmingCharacters(in: .whitespaces).lowercased()
             apps[key, default: [:]].merge(e.apps, uniquingKeysWith: +)
+            if e.isPinned || e.apps.values.reduce(0, +) <= 0 { everywhere.insert(key) }
         }
+        for key in everywhere { apps[key] = [:] }
         return LearnedWordPlaces(apps: apps)
     }
 
@@ -426,10 +471,11 @@ public actor HistoryService {
 
     private static let acceptWindow: TimeInterval = 5
 
-    private func observeStyle(field: FieldID, text: String, appKey: String?, at now: Date) {
+    private func observeStyle(field: FieldID, text: String, appKey: String?, conversation: String? = nil,
+                              at now: Date) {
         guard styleCaptureEnabled else { return }
         guard var st = styleFields[field] else {
-            styleFields[field] = StyleFieldState(baseline: text, latest: text, appKey: appKey)
+            styleFields[field] = StyleFieldState(baseline: text, latest: text, appKey: appKey, conversation: conversation)
             return
         }
         let prev = st.latest
@@ -437,13 +483,14 @@ public actor HistoryService {
         if replaced {
             harvestStyle(st, cleared: true, at: now)
             stylePins[field] = nil
-            st = StyleFieldState(baseline: text, latest: text, appKey: appKey ?? st.appKey)
+            st = StyleFieldState(baseline: text, latest: text, appKey: appKey ?? st.appKey, conversation: conversation)
         } else {
             var acc: String? = nil
             if let a = styleAccepts[field], now.timeIntervalSince(a.at) <= Self.acceptWindow { acc = a.text }
             let rest = st.observe(text, accepted: acc)
             styleAccepts[field] = rest.flatMap { $0.isEmpty ? nil : ($0, styleAccepts[field]?.at ?? now) }
             if let b = appKey { st.appKey = b }
+            st.conversation = conversation
         }
         styleFields[field] = st
     }
@@ -462,7 +509,7 @@ public actor HistoryService {
         let cats = categories()
         // A sentence holding anything secret-looking is never saved.
         for s in st.harvest(cleared: cleared) where !SecretSanitizer.containsSecret(s) {
-            if model.style.add(text: s, at: now, appKey: st.appKey, categoryOf: { cats.category(of: $0) }) {
+            if model.style.add(text: s, at: now, appKey: st.appKey, conversation: st.conversation, categoryOf: { cats.category(of: $0) }) {
                 added = true
             }
         }
@@ -470,6 +517,55 @@ public actor HistoryService {
             markStyleChanged()
             if let k = st.appKey { warmPhrases(for: k) }
         }
+    }
+
+    // MARK: Emoji usage
+
+    /// Longest added piece counted as typed (a key, a ":" pick, a short paste): anything longer is a paste
+    /// or an insert, not typing.
+    static let emojiTypedLimit = 4
+    /// How long an accepted suggestion's emoji are told apart from the user's own.
+    static let emojiAcceptWindow: TimeInterval = 3
+
+    /// Counts emoji that just appeared by typing or a ":" pick: a short new piece after the part the text
+    /// before the caret shares with the last read, with the text after the caret unchanged (a caret move
+    /// changes it). Shrinking counts only for a ":" pick (":fire" → "🔥"); a skin tone added to the last
+    /// emoji is the same emoji. Emoji that came in with an accepted suggestion are the model's.
+    private func observeEmoji(field: FieldID, text: String, after: String?, at now: Date) {
+        let previous = emojiFields[field]
+        emojiFields[field] = (text, after)
+        var accepted: String?
+        if let a = emojiAccepts[field] {
+            if now.timeIntervalSince(a.at) <= Self.emojiAcceptWindow { accepted = a.text } else { emojiAccepts[field] = nil }
+        }
+        guard let previous, text != previous.before else { return }
+        if let after, let previousAfter = previous.after, after != previousAfter { return }
+        let shared = text.commonPrefix(with: previous.before)
+        let added = text.dropFirst(shared.count)
+        let removed = previous.before.dropFirst(shared.count)
+        guard !added.isEmpty, added.count <= Self.emojiTypedLimit else { return }
+        if removed.count > added.count, removed.first != ":", removed.first != "\u{FF1A}" { return }
+        var keys = EmojiKey.keys(in: String(added))
+        if removed.count == 1, let r = removed.first, EmojiKey.isEmoji(r), keys.first == EmojiKey.key(String(r)) {
+            keys.removeFirst()
+        }
+        guard !keys.isEmpty else { return }
+        if let accepted {
+            let fromModel = Set(EmojiKey.keys(in: accepted))
+            let before = keys.count
+            keys.removeAll { fromModel.contains($0) }
+            if keys.count < before { emojiAccepts[field] = nil }
+        }
+        guard !keys.isEmpty, !loadState.isReadOnly else { return }
+        model.emoji.add(keys, at: now)
+        dirty = true
+        scheduleSave()
+    }
+
+    /// The user's emoji with their decayed use counts (keys are `EmojiKey.key`).
+    public func emojiUsage(now: Date = Date()) -> [String: Double] {
+        load()
+        return model.emoji.snapshot(now: now)
     }
 
     // MARK: Chat shorthand habits
@@ -497,11 +593,14 @@ public actor HistoryService {
         countShorthand(st.take(), at: now)
     }
 
-    private func countShorthand(_ typed: String, at now: Date) {
+    private func countShorthand(_ taken: (text: String, fromStart: Bool, endsTyped: Bool), at now: Date) {
+        let typed = taken.text
         guard !typed.isEmpty, !SecretSanitizer.containsSecret(typed) else { return }
         let counts = ShorthandSwap.count(typed, extra: model.shorthand.custom)
-        guard !counts.isEmpty else { return }
+        let habits = ChatHabits.count(typed, fromStart: taken.fromStart, endsMessage: taken.endsTyped)
+        guard !counts.isEmpty || !habits.isEmpty else { return }
         model.shorthand.add(counts, at: now)
+        model.chatHabits.add(habits, at: now)
         markStyleChanged()
     }
 
@@ -516,6 +615,25 @@ public actor HistoryService {
         }
         model.shorthand.seeded = true
         markStyleChanged()
+    }
+
+    /// Counts the saved sentences from places where shorthand is allowed into the chat habits, once:
+    /// sentence-start capitals and "!" (a saved sentence doesn't say whether it ended its message).
+    public func seedChatHabitsIfNeeded(isShorthandPlace: @Sendable (String) -> Bool) {
+        load()
+        guard !model.chatHabits.seeded, !loadState.isReadOnly else { return }
+        for s in model.style.snippets.sorted(by: { $0.createdAt < $1.createdAt }) {
+            guard let key = s.appKey, isShorthandPlace(key) else { continue }
+            model.chatHabits.add(ChatHabits.count(s.text, fromStart: true, endsMessage: false), at: s.createdAt)
+        }
+        model.chatHabits.seeded = true
+        markStyleChanged()
+    }
+
+    /// How the user writes chat messages, for dictation in a chat.
+    public func chatStyle(now: Date = Date()) -> ChatStyle {
+        load()
+        return model.chatHabits.style(now: now)
     }
 
     /// The shorthand the user usually types, for swapping into suggestions.
@@ -593,8 +711,11 @@ public actor HistoryService {
         stylePins = [:]
         shorthandFields = [:]
         shorthandAccepts = [:]
+        emojiFields = [:]
+        emojiAccepts = [:]
         dropPhraseIndexes()
         fieldApps = [:]
+        fieldConversations = [:]
         tracker = OutcomeTracker(settleInterval: tracker.settleInterval)
         loaded = true
         dirty = false

@@ -5,8 +5,10 @@ import Foundation
 import HunchCore
 import HunchInput
 import HunchMacros
+import HunchGIF
 import HunchEmoji
 import HunchEngine
+import HunchFocus
 import HunchPrompt
 import HunchHistory
 import HunchOverlay
@@ -77,7 +79,7 @@ final class SuggestionCoordinator {
         let deleteCount: Int
         let replacement: String
         /// What the ghost shows (the emoji, or the corrected word).
-        let display: String
+        var display: String
         /// Host text to strike through (autocorrect), nil for emoji.
         let struckText: String?
         var geometry: CaretGeometry
@@ -87,6 +89,15 @@ final class SuggestionCoordinator {
         var caretBack = 0
         /// A macro's ghost (not an emoji): its text may span lines, so it goes in by pasting.
         var isMacro = false
+        /// GIF search's ghost: the grid under the caret holds the choice; `deleteCount` is the typed
+        /// `/gif query`.
+        var isGIF = false
+        /// Synonyms or antonyms (`/syn happy`): the word list under the caret holds the choice.
+        var isWords = false
+        /// An online lookup's first-use question (currency): Tab allows it, Esc turns it off.
+        var lookupConsent: OnlineLookup? = nil
+        /// A currency query while the first rates are fetched: Tab does nothing yet.
+        var waitsForRates = false
     }
     private var emojiGhost: ReplacementGhost?
     /// The pick list under the caret (`:` emoji search, `/` macro names; job 130): one ghost per row,
@@ -98,6 +109,37 @@ final class SuggestionCoordinator {
         let caretAtLineEnd: Bool
     }
     private var pickList: PickList?
+    /// GIF search (`/gif cats`): the grid under the caret and what went out to KLIPY.
+    private lazy var gifSearch: GIFSearchController = {
+        let controller = GIFSearchController(consent: { [settings] in settings().macros.gifsAllowed })
+        controller.onChange = { [weak self] in self?.redrawGIF() }
+        controller.panel.onPick = { [weak self] index in self?.pickGIF(at: index) }
+        return controller
+    }()
+    /// The user answered GIF search's first-use question (Tab: allow; Esc: not now). Saves the setting.
+    var onGIFConsent: ((Bool) -> Void)?
+    /// Synonyms and antonyms (`/syn happy`): the word list under the caret and what went to Datamuse.
+    private lazy var wordLookup: WordLookupController = {
+        let controller = WordLookupController(consent: { [settings] in settings().macros.synonymsAllowed })
+        controller.onChange = { [weak self] in self?.redrawGIF() }
+        controller.panel.onPick = { [weak self] index in self?.pickGIF(at: index) }
+        return controller
+    }()
+    /// Exchange rates for currency in unit conversion (cached on disk, fetched once a day when allowed).
+    private lazy var currencyRates: CurrencyRatesStore = {
+        let store = CurrencyRatesStore()
+        // New rates: a result on screen from older ones is worked out again too (a GIF or word list keeps its picker).
+        store.onChange = { [weak self] in
+            guard let self else { return }
+            let shownResult = self.emojiGhost.map { $0.isMacro && !$0.isGIF && !$0.isWords } ?? false
+            self.rerunWaitingMacro(force: shownResult)
+        }
+        return store
+    }()
+    /// Currency's first-use question was answered with Tab this run (covers the moment before the saved setting).
+    private var currencyAllowedNow = false
+    /// The user answered an online lookup's first-use question (currency, synonyms). Saves the setting.
+    var onLookupConsent: ((OnlineLookup, Bool) -> Void)?
     private let pickListPanel = PickListPanel()
     /// Autocorrect: a finder built with the current learned words (they change over time).
     private let corrections: (() -> CorrectionFinder)?
@@ -179,6 +221,8 @@ final class SuggestionCoordinator {
     private var noAlternativesFor: (field: FieldID, before: String)?
     /// When the last Tab/Option+Tab accept happened: a word just accepted is not "corrected".
     private var lastAcceptAt: ContinuousClock.Instant?
+    /// The field and its before-caret text right after the last suggestion went in (`AcceptedText`).
+    private var lastAccepted: (field: FieldID, before: String)?
     /// Correction finder cached per learned-word set.
     private var finderCache: (words: Set<String>, finder: CorrectionFinder)?
     /// Selection and marked text in the latest context per field: a mirror needs neither.
@@ -242,6 +286,23 @@ final class SuggestionCoordinator {
     /// The last look per field, successful or not: re-checked at most this often while typing.
     private var lastLocate: (field: FieldID, at: ContinuousClock.Instant)?
     static let relocateInterval: Duration = .milliseconds(1500)
+    /// The last look's caret per field (`TypedCaret`), which places it until typing moves it past
+    /// what the look can say (the field rewraps, the caret runs past the line's end). In memory only.
+    private var liveCaret: (field: FieldID, caret: TypedCaret)?
+    /// Looks in a row that found nothing, and for which field: `liveCaret` is dropped at three, and
+    /// after a miss the next look waits `relocateInterval` (a field whose text never shows on
+    /// screen isn't captured on every keystroke).
+    private var lookMisses: (field: FieldID, count: Int)?
+    /// When the field's text last changed: a look waits for it to sit still `lookSettle` (hosts
+    /// report text before they paint it, and a capture of older text finds nothing).
+    private var typedAt: (field: FieldID, text: String, at: ContinuousClock.Instant)?
+    static let lookSettle: Duration = .milliseconds(120)
+    /// Fewest time between two looks of a field whose caret nothing places.
+    static let minimumLookGap: Duration = .milliseconds(150)
+    /// The text a missed look was last retried for (once per text), and after how long.
+    private var lookRetry: (field: FieldID, text: String)?
+    static let lookRetryDelay: Duration = .milliseconds(300)
+    private var lookPending = false
     /// Google Docs (`DocsCanvas`): where the caret's line was found on screen, per field.
     private let docsLocator = DocsCaretLocator()
     private var docsAnchor: (field: FieldID, anchor: DocsLineAnchor)?
@@ -430,6 +491,9 @@ final class SuggestionCoordinator {
                 outcomes.noteContext(context)
             } else {
                 outcomes.focusEnded()
+                // Suggestions are off here, so learning doesn't hear this field: let it forget the last one,
+                // or autocorrect's skips and rejections here would count under that field's allowance.
+                learning?.noteFocusEnded()
             }
             latestBefore = (context.field, context.before)
             latestSurface = context.metadata.surface
@@ -556,7 +620,7 @@ final class SuggestionCoordinator {
             screen?.noteTyping()
             learning?.noteTyping()
             outcomes.keyDown(isCharacter: isCharacter)
-            autocorrect?.noteKeyDown(plainBackspace: ChordMatcher.isPlainBackspace(chord))
+            autocorrect?.noteKeyDown(plainBackspace: ChordMatcher.isPlainBackspace(chord), isCharacter: isCharacter)
             if ChordMatcher.isPlainTab(chord) { logTabPassed() }
             if isCharacter, session.isHoldingForEdit(now: .now) {
                 // Typed on while autocorrect edits: Tab no longer belongs to the hidden suggestion.
@@ -775,6 +839,10 @@ final class SuggestionCoordinator {
         tearDownMirror()
         dismissStyleTag()
         if let emoji = emojiGhost {
+            // Esc on GIF search's first-use question: not now (the kind turns off; Settings turns it back on).
+            if emoji.isGIF, gifSearch.phase == .consent { onGIFConsent?(false) }
+            if emoji.isWords, wordLookup.phase == .consent { onLookupConsent?(.synonyms, false) }
+            if let lookup = emoji.lookupConsent { onLookupConsent?(lookup, false) }
             dismissedEmojiBefore = (emoji.field, emoji.before)
             if emoji.struckText != nil {
                 if let word = correctionSkips.escaped() { learning?.noteCorrectionSkipped(word) }
@@ -927,7 +995,8 @@ final class SuggestionCoordinator {
             if let learning {
                     let appKey = AppKey.make(bundleID: context.app.bundleID, urlHost: context.urlHost)
                     let learningAllowed = CodeSurfaceRules.learningAllowed(policy: policy, surface: context.metadata.surface)
-                    async let bias = learning.bias(for: context.before, appKey: appKey,
+                    let conversation = learning.conversation(for: context)
+                    async let bias = learning.bias(for: context.before, appKey: appKey, conversation: conversation,
                                                   learningAllowed: learningAllowed)
                     async let style = learning.styleExamples(for: context.before, field: context.field,
                                                              appKey: appKey, learningAllowed: learningAllowed)
@@ -935,7 +1004,8 @@ final class SuggestionCoordinator {
                     // framers name them; the document framer for base models ignores them).
                     let screen = request.input.screenContext
                     async let vocabulary = learning.vocabulary(for: context.before, screen: screen,
-                                                               appKey: appKey, learningAllowed: learningAllowed)
+                                                               appKey: appKey, conversation: conversation,
+                                                               learningAllowed: learningAllowed)
                     request.bias = await bias
                     request.input.styleExamples = await style
                     let notes = await vocabulary
@@ -988,6 +1058,14 @@ final class SuggestionCoordinator {
         Task { await engine.prewarm(request) }
     }
 
+    /// The cached exchange rates for a voice macro, when currency lookups are allowed (nil otherwise or
+    /// before the first fetch; a stale cache is refreshed for next time).
+    func voiceMacroRates(_ macros: MacroSettings) -> CurrencyRates? {
+        guard macros.currencyAllowed == true else { return nil }
+        currencyRates.refreshIfStale()
+        return currencyRates.rates
+    }
+
     // MARK: Emoji
 
     private func emojiPreferences(_ s: EmojiSettings) -> EmojiPreferences {
@@ -1004,7 +1082,8 @@ final class SuggestionCoordinator {
               context.selectionLength == 0, geometry.quality >= .derived,
               !(dismissedEmojiBefore?.field == context.field && dismissedEmojiBefore?.before == context.before),
               let trigger = EmojiTrigger.detect(before: context.before, limit: MacroDetector.listLimit,
-                                                preferences: emojiPreferences(emojiSettings)),
+                                                preferences: emojiPreferences(emojiSettings),
+                                                usage: learning?.emojiUsage ?? [:]),
               trigger.kind.isAllowed(emoticons: policy.emoticonEmojiEnabled, search: policy.emojiSearchEnabled),
               let first = trigger.candidates.first
         else {
@@ -1066,25 +1145,228 @@ final class SuggestionCoordinator {
             for kind in MacroKind.allCases where kind != .ask { macroSettings.setTrigger("", for: kind) }
             commands = []
         }
+        // Allowed with Tab just now: the saved setting may not have come back yet. Once it has, the saved
+        // answer rules: switching the lookup off and on again in Settings (back to "ask") asks again.
+        if settings().macros.currencyAllowed != nil { currencyAllowedNow = false }
+        if currencyAllowedNow, macroSettings.currencyAllowed == nil { macroSettings.currencyAllowed = true }
+        // Online lookups never where the app is local only (map links are built here and stay on);
+        // each is off once the user said not now (the detector skips those).
+        if localOnly {
+            macroSettings.gifsAllowed = false
+            macroSettings.synonymsAllowed = false
+            macroSettings.currencyAllowed = false
+        }
         let environment = MacroEnvironment(clipboard: { NSPasteboard.general.string(forType: .string) },
-                                           hasScreen: screen?.excerptText(for: context.field, policy: policy)?.isEmpty == false)
+                                           hasScreen: screen?.excerptText(for: context.field, policy: policy)?.isEmpty == false,
+                                           currencyRates: macroSettings.currencyAllowed == true ? currencyRates.rates : nil)
         guard macroSettings.enabled, !context.hasMarkedText, context.selectionLength == 0,
               geometry.quality >= .derived,
               !(dismissedEmojiBefore?.field == context.field && dismissedEmojiBefore?.before == context.before),
               case let matches = MacroDetector.candidates(before: context.before, settings: macroSettings,
                                                           models: models, commands: commands, environment: environment),
               let match = matches.first
-        else { return false }
+        else {
+            if gifSearch.isActive { gifSearch.reset() }
+            if wordLookup.isActive { wordLookup.reset() }
+            return false
+        }
+        // Currency: fetch rates when none are cached or they're a day old (only once allowed).
+        if match.usesRates, macroSettings.currencyAllowed == true { currencyRates.refreshIfStale() }
         // Every kind, Ask included, works with suggestions off here (Apps & Sites → Macros decides).
         send(.escape(pauseBriefly: false))
         holdReleaser?.cancel()
         holdReleaser = nil
+        if case .gifSearch(let query) = match.action {
+            if wordLookup.isActive { wordLookup.reset() }
+            showGIFSearch(query: query, typed: match.typed, context: context, geometry: geometry, policy: policy)
+            return true
+        }
+        if gifSearch.isActive { gifSearch.reset() }
+        if case .wordSearch(let relation, let word) = match.action {
+            showWordLookup(word: word, relation: relation, typed: match.typed, context: context, geometry: geometry,
+                           policy: policy)
+            return true
+        }
+        if wordLookup.isActive { wordLookup.reset() }
         let ghosts = matches.map { macroGhost($0, context: context, geometry: geometry, policy: policy) }
         let pick = makePickList(rows: matches.map { PickRow(title: $0.title, detail: $0.detail) }, ghosts: ghosts,
                                 context: context)
         Self.perf("macro kind=\(match.kind.rawValue)\(pick.map { " list=\($0.rows.count)" } ?? "")")
         showReplacement(pick?.ghosts[pick?.selected ?? 0] ?? ghosts[0], context: context, policy: policy, pick: pick)
         return true
+    }
+
+    // MARK: GIF search
+
+    private func showGIFSearch(query: String, typed: String, context: TextContext, geometry: CaretGeometry,
+                               policy: AppPolicy) {
+        gifSearch.update(query: query, field: context.field)
+        var ghost = ReplacementGhost(field: context.field, app: context.app, urlHost: context.urlHost,
+                                     before: context.before, deleteCount: typed.count, replacement: "",
+                                     display: gifSearch.ghostText, struckText: nil, geometry: geometry)
+        ghost.isGIF = true
+        Self.perf("macro kind=online")
+        drawGIF(ghost, caretAtLineEnd: context.caretAtLineEnd, policy: policy)
+    }
+
+    /// `/syn happy`: the word list under the caret (the GIF picker's panel); Tab puts the word in.
+    private func showWordLookup(word: String, relation: MacroMatch.WordRelation, typed: String, context: TextContext,
+                                geometry: CaretGeometry, policy: AppPolicy) {
+        wordLookup.update(word: word, relation: relation, field: context.field)
+        var ghost = ReplacementGhost(field: context.field, app: context.app, urlHost: context.urlHost,
+                                     before: context.before, deleteCount: typed.count, replacement: "",
+                                     display: wordLookup.ghostText, struckText: nil, geometry: geometry)
+        ghost.isWords = true
+        Self.perf("macro kind=online words")
+        drawGIF(ghost, caretAtLineEnd: context.caretAtLineEnd, policy: policy)
+    }
+
+    /// The grid or word list under the caret, with the ghost (GIF search and word lookups alike).
+    private func drawGIF(_ ghost: ReplacementGhost, caretAtLineEnd: Bool, policy: AppPolicy) {
+        drawReplacement(ghost, caretAtLineEnd: caretAtLineEnd, policy: policy, pick: nil)
+        let caret = ghost.geometry.caretRect
+        let panel = ghost.isWords ? wordLookup.panel : gifSearch.panel
+        panel.show(ghost.isWords ? wordLookup.gridState : gifSearch.gridState,
+                   topLeft: CGPoint(x: caret.minX, y: caret.minY - 6), caretTop: caret.maxY)
+    }
+
+    /// Results or previews arrived: redraw the grid and the ghost's words, if the search still shows.
+    private func redrawGIF() {
+        if var ghost = emojiGhost, ghost.isWords, wordLookup.field == ghost.field {
+            ghost.display = wordLookup.ghostText
+            emojiGhost = ghost
+            let caretAtLineEnd = latestContext?.context.field == ghost.field
+                ? latestContext?.context.caretAtLineEnd ?? true : true
+            drawGIF(ghost, caretAtLineEnd: caretAtLineEnd, policy: policy(bundleID: ghost.app.bundleID,
+                                                                          urlHost: ghost.urlHost))
+            return
+        }
+        guard var ghost = emojiGhost, ghost.isGIF, gifSearch.field == ghost.field else { return }
+        ghost.display = gifSearch.ghostText
+        let caretAtLineEnd = latestContext?.context.field == ghost.field ? latestContext?.context.caretAtLineEnd ?? true : true
+        drawGIF(ghost, caretAtLineEnd: caretAtLineEnd, policy: policy(bundleID: ghost.app.bundleID, urlHost: ghost.urlHost))
+    }
+
+    /// An arrow on the GIF grid.
+    func movePick(_ step: PickStep) {
+        if emojiGhost?.isWords == true, wordLookup.isActive {
+            wordLookup.move(step)
+            redrawGIF()
+            return
+        }
+        guard emojiGhost?.isGIF == true, gifSearch.isActive else { return }
+        gifSearch.move(step)
+        redrawGIF()
+    }
+
+    /// A click on a GIF (or word) in the grid: highlight it and insert it, as Tab would.
+    private func pickGIF(at index: Int) {
+        if let ghost = emojiGhost, ghost.isWords, wordLookup.selectOnPage(index) {
+            acceptWords(ghost)
+            return
+        }
+        guard let ghost = emojiGhost, ghost.isGIF, gifSearch.selectOnPage(index) else { return }
+        acceptGIF(ghost)
+    }
+
+    /// Tab on a word list: allow (first use), or put the picked word in place of `/syn word`.
+    private func acceptWords(_ ghost: ReplacementGhost) {
+        if wordLookup.phase == .consent {
+            onLookupConsent?(.synonyms, true)
+            wordLookup.allow()
+            redrawGIF()
+            return
+        }
+        guard let word = wordLookup.selectedWord else { return }
+        clearEmoji()
+        guard latestBefore?.field == ghost.field, latestBefore?.before == ghost.before else { return }
+        let policy = policy(bundleID: ghost.app.bundleID, urlHost: ghost.urlHost)
+        let inserter = self.inserter
+        Task {
+            if case .failed(let reason) = await inserter.replace(deletingBackward: ghost.deleteCount, with: word,
+                                                                  into: ghost.app, mode: policy.insertion,
+                                                                  chunkSize: policy.injectionChunkSize ?? 16,
+                                                                  workarounds: policy.insertionWorkarounds) {
+                Self.perf("word insert failed: \(reason)")
+            }
+        }
+    }
+
+    /// Tab on an online lookup's first-use question (currency): allowed from now on; the rates are
+    /// fetched and the macro shows again with its result.
+    private func acceptLookupConsent(_ lookup: OnlineLookup, ghost: ReplacementGhost) {
+        onLookupConsent?(lookup, true)
+        if lookup == .currency {
+            currencyAllowedNow = true
+            currencyRates.refreshIfStale()
+        }
+        rerunWaitingMacro(force: true)
+    }
+
+    /// Rates arrived (or the question was answered): the macro before the caret shows again, if a
+    /// currency ghost still waits in the field the latest read is from.
+    private func rerunWaitingMacro(force: Bool = false) {
+        guard let ghost = emojiGhost, force || ghost.waitsForRates || ghost.lookupConsent != nil,
+              let (context, _) = latestContext, context.field == ghost.field,
+              let placed = latestPlacedGeometry, placed.field == context.field else { return }
+        let policy = policy(bundleID: context.app.bundleID, urlHost: context.urlHost)
+        if !showMacroIfTriggered(context, geometry: placed.geometry, policy: policy) { clearEmoji() }
+    }
+
+    /// Tab on GIF search: allow (first use), or put the picked GIF in place of `/gif query`. Tab
+    /// while results load does nothing.
+    private func acceptGIF(_ ghost: ReplacementGhost) {
+        if gifSearch.phase == .consent {
+            onGIFConsent?(true)
+            gifSearch.allow()
+            redrawGIF()
+            return
+        }
+        guard let result = gifSearch.selectedResult else { return }
+        let query = gifSearch.query
+        clearEmoji()
+        guard latestBefore?.field == ghost.field, latestBefore?.before == ghost.before else { return }
+        let policy = policy(bundleID: ghost.app.bundleID, urlHost: ghost.urlHost)
+        Task { await insertGIF(result, query: query, ghost: ghost, policy: policy) }
+    }
+
+    /// Image apps get the GIF file pasted (the user's clipboard comes back after); everywhere else,
+    /// and when the download fails, its link is typed.
+    private func insertGIF(_ result: GIFResult, query: String, ghost: ReplacementGhost, policy: AppPolicy) async {
+        let inserter = self.inserter
+        if GIFInsertRules.pastesImage(bundleID: ghost.app.bundleID) {
+            if let file = await GIFSearchController.file(for: result, query: query) {
+                // The download took a moment: the field must still end in what was typed.
+                guard latestBefore?.field == ghost.field, latestBefore?.before == ghost.before else {
+                    Self.perf("gif insert: field changed during download")
+                    return
+                }
+                let outcome = await inserter.replaceHoldingClipboard(
+                    deletingBackward: ghost.deleteCount,
+                    withPasteboard: GIFInsertRules.pasteboardEntries(fileURL: file.url, data: file.data),
+                    into: ghost.app)
+                if case .failed(let reason) = outcome {
+                    Self.perf("gif insert: paste failed: \(reason)")
+                    inserter.releaseClipboard(restore: true)
+                    NSSound.beep()
+                    return
+                }
+                // An image can't be seen in a text read: give the app time to take it, then put the clipboard back.
+                try? await Task.sleep(for: .milliseconds(1500))
+                inserter.releaseClipboard(restore: true)
+                return
+            }
+            Self.perf("gif insert: download failed, typing the link")
+            guard latestBefore?.field == ghost.field, latestBefore?.before == ghost.before else { return }
+        }
+        let link = result.gifURL.absoluteString
+        let mode: InsertionMode = policy.insertion
+        if case .failed(let reason) = await inserter.replace(deletingBackward: ghost.deleteCount, with: link,
+                                                              into: ghost.app, mode: mode,
+                                                              chunkSize: policy.injectionChunkSize ?? 16,
+                                                              workarounds: policy.insertionWorkarounds) {
+            Self.perf("gif insert: link failed: \(reason)")
+        }
     }
 
     /// The ghost for one macro result.
@@ -1112,6 +1394,13 @@ final class SuggestionCoordinator {
                                                  span: span,
                                                  context: context, geometry: geometry, policy: policy,
                                                  cancelSpan: match.typed, direct: !command.review)
+        case .gifSearch, .wordSearch:
+            break   // showGIFSearch and showWordLookup draw their own ghosts
+        case .allowLookup(let lookup):
+            ghost.lookupConsent = lookup
+        case .waitForRates:
+            ghost.waitsForRates = true
+            if currencyRates.isUnavailable { ghost.display = "  exchange rates unavailable (offline?)" }
         }
         return ghost
     }
@@ -1132,11 +1421,17 @@ final class SuggestionCoordinator {
         }
         // A fast-Tab hold is active (the session knows; the releaser task outlives it).
         let holdingAccept = session.isHoldingAccept(now: .now)
-        // Right after a suggestion was taken its words are the model's, not typed: no fixes.
+        // Right after a suggestion was taken its words are the model's, not typed: no fixes. Words the
+        // user types after it are theirs again (`AcceptedText`); a read that can't be matched to the
+        // taken text keeps the old rule (nothing looked at for 2 s).
+        let accepted = lastAccepted?.field == context.field ? lastAccepted?.before : nil
+        let acceptedCount = accepted.flatMap { AcceptedText.prefixCount(before: context.before, accepted: $0) }
+        let typedAfterAccept = accepted.map { AcceptedText.typedAfter(before: context.before, accepted: $0) } ?? false
+        let justAccepted = (lastAcceptAt.map { ContinuousClock.now - $0 < .seconds(2) } ?? false) && !typedAfterAccept
         let wordsTyped = geometry.quality >= .derived
             && context.caretAtLineEnd
             && !(dismissedEmojiBefore?.field == context.field && dismissedEmojiBefore?.before == context.before)
-            && !(lastAcceptAt.map { ContinuousClock.now - $0 < .seconds(2) } ?? false)
+            && !justAccepted
             && !holdingAccept
         // Fix automatically on fields read like a document: every word typed is looked at once, also
         // when no read came right after it (fast typing), and fixed behind the caret if need be. An
@@ -1145,7 +1440,7 @@ final class SuggestionCoordinator {
         if let autocorrect, autocorrect.fixesAutomatically(policy),
            AutocorrectFollowUp.catchUpSurface(context.metadata.surface) {
             guard !holdingAccept else { return false }
-            let took = autocorrect.step(context, policy: policy, checkWords: wordsTyped,
+            let took = autocorrect.step(context, policy: policy, checkWords: wordsTyped, settledThrough: acceptedCount,
                                         finding: autoFixFinding(finder, field: context.field),
                                         score: { [weak self] head, continuations in
                 await self?.scoreContinuations(context, head: head, continuations: continuations, policy: policy)
@@ -1157,7 +1452,7 @@ final class SuggestionCoordinator {
         guard let proposal = finder.proposal(before: context.before) else { return false }
         guard proposal.deleteCount <= context.before.count,
               !dismissed(proposal.misspelled),
-              autocorrect?.wasRestored(field: context.field, word: proposal.misspelled) != true
+              autocorrect?.wasRestored(field: context.field, proposal: proposal) != true
         else { return false }
         if let autocorrect, autocorrect.autoFix(context, proposal: proposal, policy: policy) {
             send(.editBehindCaret)
@@ -1396,7 +1691,13 @@ final class SuggestionCoordinator {
         var snapshot = ArbiterSnapshot(field: emoji.field, hasGhost: true, publishedAt: mach_absolute_time(),
                                        tabAllowed: tabAllowed, alternativesAvailable: false,
                                        wordKey: policy.acceptWordKey, fullKey: policy.acceptFullKey)
-        snapshot.pickerActive = pickList != nil
+        // The grid takes Return and the arrows only while it has something to pick: on the first-use
+        // question, while loading, or with nothing found, they belong to the app (Return sends the message),
+        // and only Tab answers the question (a habitual Return must not send the query online).
+        let gridPicking = (emoji.isGIF && gifSearch.isActive && gifSearch.phase == .results)
+            || (emoji.isWords && wordLookup.isActive && wordLookup.phase == .results)
+        snapshot.pickerActive = pickList != nil || gridPicking
+        if gridPicking { snapshot.pickerColumns = GIFGridPanel.columns }
         arbiter.publish(snapshot)
     }
 
@@ -1405,6 +1706,8 @@ final class SuggestionCoordinator {
         emojiGhost = nil
         pickList = nil
         pickListPanel.hide()
+        if gifSearch.isActive { gifSearch.reset() }
+        if wordLookup.isActive { wordLookup.reset() }
         emojiRepublisher?.cancel()
         emojiRepublisher = nil
         presenter.hide()
@@ -1413,6 +1716,19 @@ final class SuggestionCoordinator {
     }
 
     private func acceptEmoji(_ ghost: ReplacementGhost) {
+        if ghost.isGIF {
+            acceptGIF(ghost)
+            return
+        }
+        if ghost.isWords {
+            acceptWords(ghost)
+            return
+        }
+        if let lookup = ghost.lookupConsent {
+            acceptLookupConsent(lookup, ghost: ghost)
+            return
+        }
+        if ghost.waitsForRates { return }   // nothing to put in yet
         clearEmoji()
         if let ask = ghost.directPrompt {
             guard latestBefore?.field == ghost.field, latestBefore?.before == ghost.before else { return }
@@ -1476,6 +1792,13 @@ final class SuggestionCoordinator {
             if await awaitMacroRead(of: ghost.field, since: posted, shows: cleared, cut: cut) == false {
                 Self.perf("macro paste: deletes not seen in the field (pasting anyway)")
             }
+        }
+        // The wait above can take up to two seconds: if the focus moved to another field meanwhile, the
+        // snippet must not land there (the trigger in the first field is already gone; nothing is pasted).
+        if let now = latestContext?.context, now.field != ghost.field {
+            Self.perf("macro paste: focus moved to another field, not pasted")
+            NSSound.beep()
+            return
         }
         let pasted = ContinuousClock.now
         let outcome = await inserter.insertHoldingClipboard(ghost.replacement, into: app, mode: mode,
@@ -1570,16 +1893,12 @@ final class SuggestionCoordinator {
                                               geometry: placed.geometry)
         // The presenter picks one that fits the room left on the line.
         presentation.heldBackChoices = HunchSettings.heldBackPlaceholders
-        // Where the suggestion would go; mirror mode redraws real text, so the line below instead.
-        let card = chooseMode(placed.geometry, field: context.field, caretAtLineEnd: context.caretAtLineEnd,
-                              policy: policy) != .inline
-        // Never over the field's own text: not mid-line, and not on the line below when there's text after.
-        guard !HeldBackFit.coversText(after: context.after, caretAtLineEnd: context.caretAtLineEnd, card: card)
+        // Inline at the caret only: never on a card (a blurred box drawn over the field, Discord
+        // 2026-12-13), and never over the field's own text mid-line.
+        guard chooseMode(placed.geometry, field: context.field, caretAtLineEnd: context.caretAtLineEnd,
+                         policy: policy) == .inline,
+              !HeldBackFit.coversText(after: context.after, caretAtLineEnd: context.caretAtLineEnd, card: false)
         else { return }
-        if card {
-            presentation.mode = .card
-            presentation.measuredBaseline = nil
-        }
         presentation.heldBack = settings().heldBackHintLook.forShortfall(shortfall)
         presenter.present(presentation)
         heldBackHint = (context.field, context.before)
@@ -1671,12 +1990,17 @@ final class SuggestionCoordinator {
         case .cancelRequest:
             inflight?.cancel()
             inflight = nil
+            // Escape, focus leaving or new text: the alternatives for the old ghost aren't wanted either
+            // (they would keep the model busy, and an answer for the old text is dropped anyway).
+            alternativesTask?.cancel()
+            alternativesTask = nil
             for task in lateRequests.values { task.cancel() }
             lateRequests = [:]
         case let .request(id, context, _):
             startRequest(id: id, context: context)
         case let .insert(text, app, urlHost):
             lastAcceptAt = .now
+            lastAccepted = latestBefore.map { ($0.field, $0.before + text) }
             newAppChip.noteAccepted(bundleID: app.bundleID, urlHost: urlHost)
             learning?.noteAccepted(text)
             outcomes.noteAccepted(text)
@@ -1700,6 +2024,14 @@ final class SuggestionCoordinator {
     }
 
     private func draw(_ ghost: GhostState, policy: AppPolicy) {
+        var ghost = ghost
+        // Nowhere when its request was read, but the line may have been found since (a bottom line
+        // found on screen while the suggestion was on its way, Discord 2026-12-13): placed again
+        // from the field's latest read, as `redrawPlaced` does for a ghost already up.
+        if Self.isNowhere(ghost.geometry), let latest = latestContext, latest.context.field == ghost.field,
+           latestBefore?.field == ghost.field, latestBefore?.before == latest.context.before {
+            ghost.geometry = placedGeometry(latest.geometry, context: latest.context)
+        }
         // A caret that is nowhere (off every display, or a Docs line not found yet): no ghost at
         // all, rather than a card in a screen corner.
         if Self.isNowhere(ghost.geometry) {
@@ -1746,6 +2078,14 @@ final class SuggestionCoordinator {
         presentation.drawnXHeights = measured?.faceXHeights ?? [:]
         presentation.measuredAtSize = measured?.measuredAtSize
         presentation.appID = ghost.app.bundleID
+        // Accepted words still landing: the rest of the ghost goes after them, where the caret will
+        // be once the host draws them, not over them at the old caret until the next read (Discord,
+        // 2026-12-12: a two-frame overlap, then a jump right on every Tab).
+        let landing = session.landingText
+        if mode == .inline, !landing.isEmpty, !landing.contains(where: \.isNewline),
+           let shift = presenter.textWidth(landing, presentation) {
+            presentation.geometry.caretRect.origin.x += shift
+        }
         presenter.present(presentation)
         styleTag(styleTagNames(for: ghost), geometry.caretRect)
         // A saved measurement is drawn with right away and still re-measured once per session (twice
@@ -1871,12 +2211,13 @@ final class SuggestionCoordinator {
 
     // MARK: Fields with no text positions
 
-    /// True when the caret can be placed after the field's typed line: the reader only estimated it,
-    /// and the caret ends the field's single line with nothing selected or composing.
+    /// True when the caret can be placed after the field's typed text: the reader only estimated
+    /// it, and the caret ends the text, after a letter (not on an empty line), with nothing selected
+    /// or composing.
     private static func canPlace(_ geometry: CaretGeometry, context: TextContext) -> Bool {
         geometry.quality == .estimated && geometry.fieldFrame != nil && context.after.isEmpty
             && context.selectionLength == 0 && !context.hasMarkedText
-            && TypedTextAnchor.isPlaceable(before: context.before)
+            && context.before.last.map { !$0.isNewline } ?? false
     }
 
     private static func anchorKey(_ app: AppIdentity, frame: CGRect) -> AnchorKey {
@@ -1894,8 +2235,9 @@ final class SuggestionCoordinator {
     }()
     private static let emptyFieldStartsKey = "emptyFieldTextStarts"
 
-    private static func emptyFieldKey(_ context: TextContext) -> String {
-        context.app.bundleID + "|" + (context.urlHost ?? "")
+    /// Per app or site and field shape: a composer's start isn't a search box's in the same app.
+    private static func emptyFieldKey(_ context: TextContext, field: CGRect) -> String {
+        context.app.bundleID + "|" + (context.urlHost ?? "") + "|" + EmptyFieldStart.sizeClass(of: field)
     }
 
     private func learnEmptyFieldStart(_ context: TextContext, geometry: CaretGeometry) {
@@ -1918,14 +2260,17 @@ final class SuggestionCoordinator {
         }
         guard var start = EmptyFieldStart.learn(caret: geometry.caretRect, field: field, lineWidth: width) else { return }
         start.fromHost = geometry.lineStartX != nil
-        let key = Self.emptyFieldKey(context)
+        let key = Self.emptyFieldKey(context, field: field)
         let old = emptyFieldStarts[key]
         // A measured start never replaces one the host gave.
         if old?.fromHost == true, start.fromHost != true { return }
         // Only a move of a point or more is worth saving.
         if let old, abs(old.left - start.left) < 1, abs(old.top - start.top) < 1,
            abs(old.caretHeight - start.caretHeight) < 1 { return }
-        if emptyFieldStarts.count > 256 { emptyFieldStarts.removeAll() }
+        // Full: make room by forgetting one (any), not every start learned so far.
+        if emptyFieldStarts.count > 256, let drop = emptyFieldStarts.keys.first(where: { $0 != key }) {
+            emptyFieldStarts[drop] = nil
+        }
         emptyFieldStarts[key] = start
         Self.perf("empty field start learned: left=\(Int(start.left)) top=\(Int(start.top)) "
             + "from=\(geometry.lineStartX == nil ? "measure" : "host") app=\(context.app.bundleID)")
@@ -1941,7 +2286,8 @@ final class SuggestionCoordinator {
         // Docs: the caret is only where its line was found on screen, never the hidden box.
         guard placed.quality < .derived, !Self.isDocsBox(geometry, context: context), let field = placed.fieldFrame,
               context.before.isEmpty, context.after.allSatisfy(\.isNewline),
-              let start = emptyFieldStarts[Self.emptyFieldKey(context)] else { return placed }
+              let start = emptyFieldStarts[Self.emptyFieldKey(context, field: field)], start.fits(in: field)
+        else { return placed }
         var out = placed
         out.caretRect = start.caret(in: field)
         out.lineStartX = out.caretRect.minX
@@ -1951,53 +2297,133 @@ final class SuggestionCoordinator {
 
     /// The reader's geometry, or, for a field with no text positions whose typed line was found on
     /// screen, a caret after that line ("derived", so Automatic draws inline).
+    /// An estimate that could put the ghost over the field's typed text (`CaretMath.estimateCoversText`:
+    /// no anchor yet, the anchor forgotten, or the caret past where the anchor can place it) gives
+    /// "nowhere" instead: no ghost rather than a card over the typed words.
     private func placedGeometry(_ geometry: CaretGeometry, context: TextContext) -> CaretGeometry {
         if Self.isDocsBox(geometry, context: context) { return docsGeometry(geometry, context: context) }
-        guard Self.canPlace(geometry, context: context), let frame = geometry.fieldFrame,
-              let anchor = typedAnchors.anchor(for: Self.anchorKey(context.app, frame: frame)) else { return geometry }
-        let font = TextCalibrationProbe.font(for: geometry.font, size: anchor.pointSize)
-        guard let caret = anchor.caret(after: context.before, fieldFrame: frame, font: font) else { return geometry }
+        let placed = anchoredGeometry(geometry, context: context)
+        guard placed.quality == .estimated, let frame = placed.fieldFrame,
+              CaretMath.estimateCoversText(fieldFrame: frame, hasText: !context.before.isEmpty || !context.after.isEmpty)
+        else { return placed }
+        var nowhere = placed
+        nowhere.caretRect = .zero
+        nowhere.quality = .none
+        return nowhere
+    }
+
+    /// The caret after the typed text from the field's last look (`TypedCaret`); before the first
+    /// look, or once that look no longer places it, from where this app's one-line text starts
+    /// (`TypedAnchorBook`). The reader's geometry when neither does.
+    private func anchoredGeometry(_ geometry: CaretGeometry, context: TextContext) -> CaretGeometry {
+        guard Self.canPlace(geometry, context: context), let frame = geometry.fieldFrame else { return geometry }
+        var found: (caret: CGRect, size: CGFloat)?
+        if let live = liveCaret, live.field == context.field {
+            let size = live.caret.look.pointSize
+            let font = TextCalibrationProbe.font(for: geometry.font, size: size)
+            found = live.caret.caret(before: context.before, fieldFrame: frame, font: font).map { ($0, size) }
+        }
+        if found == nil, TypedTextAnchor.isPlaceable(before: context.before),
+           let anchor = typedAnchors.anchor(for: Self.anchorKey(context.app, frame: frame)) {
+            let font = TextCalibrationProbe.font(for: geometry.font, size: anchor.pointSize)
+            found = anchor.caret(after: context.before, fieldFrame: frame, font: font).map { ($0, anchor.pointSize) }
+        }
+        guard let found else { return geometry }
         var placed = geometry
-        placed.caretRect = caret
+        placed.caretRect = found.caret
         placed.quality = .derived
         var hint = geometry.font ?? FontHint()
-        hint.pointSize = anchor.pointSize
+        hint.pointSize = found.size
         placed.font = hint
         return placed
     }
 
-    /// Looks for the typed line on screen when the reader could only estimate the caret, while
-    /// typing at most every `relocateInterval` (`TypedAnchorBook` decides what a look changes).
+    /// A look (`locateTypedTextIfNeeded`) at the field's latest read `delay` from now, if focus is
+    /// still there (one waiting at a time). Looks otherwise start only on a read, so a pause in
+    /// typing right after the text wrapped left the field without a ghost.
+    private func scheduleLook(field: FieldID, after delay: Duration) {
+        guard !lookPending else { return }
+        lookPending = true
+        Task { [weak self] in
+            try? await Task.sleep(for: delay)
+            guard let self else { return }
+            self.lookPending = false
+            // The field's latest read, whatever typing has added since this was asked for.
+            guard let latest = self.latestContext, latest.context.field == field else { return }
+            let policy = self.policy(bundleID: latest.context.app.bundleID, urlHost: latest.context.urlHost)
+            self.locateTypedTextIfNeeded(latest.context, geometry: latest.geometry, policy: policy)
+        }
+    }
+
+    /// Looks for the caret on screen when the reader could only estimate it (`TypedTextLocator`):
+    /// right away (`minimumLookGap` apart) while nothing places it, else at most every
+    /// `relocateInterval` while typing, each once the text has sat still `lookSettle`.
     private func locateTypedTextIfNeeded(_ context: TextContext, geometry: CaretGeometry, policy: AppPolicy) {
         if Self.isDocsBox(geometry, context: context) {
             locateDocsLineIfNeeded(context, geometry: geometry, policy: policy)
             return
         }
-        guard locating == nil, policy.screenContextAllowed, Self.canPlace(geometry, context: context),
+        guard policy.screenContextAllowed, Self.canPlace(geometry, context: context),
               TypedTextAnchor.isEligible(before: context.before), let frame = geometry.fieldFrame else { return }
-        if let last = lastLocate, last.field == context.field, ContinuousClock.now - last.at < Self.relocateInterval {
+        let now = ContinuousClock.now
+        if typedAt?.field != context.field || typedAt?.text != context.before {
+            typedAt = (context.field, context.before, now)
+        }
+        let live = liveCaret?.field == context.field ? liveCaret?.caret : nil
+        let placed = anchoredGeometry(geometry, context: context).quality == .derived
+        // Already seen at exactly this text: nothing to look for.
+        if placed, live?.text == context.before, live?.fieldHeight == frame.height { return }
+        let since = lastLocate.flatMap { $0.field == context.field ? now - $0.at : nil }
+        var delay: Duration = .zero
+        let missed = lookMisses?.field == context.field && (lookMisses?.count ?? 0) >= 2
+        if !placed || live == nil, !missed {
+            if let since, since < Self.minimumLookGap { delay = Self.minimumLookGap - since }
+        } else if let since, since < Self.relocateInterval {
+            delay = Self.relocateInterval - since
+        }
+        if let at = typedAt?.at, now - at < Self.lookSettle { delay = max(delay, Self.lookSettle - (now - at)) }
+        guard delay == .zero, locating == nil else {
+            scheduleLook(field: context.field, after: max(delay, Self.lookSettle))
             return
         }
-        lastLocate = (context.field, .now)
+        lastLocate = (context.field, now)
         let locator = textLocator
         let field = context.field
         let text = context.before
         let font = geometry.font
+        let height = frame.height
         let key = Self.anchorKey(context.app, frame: frame)
+        let known = typedAnchors.anchor(for: key)
+            ?? typedAnchors.all.first(where: { $0.key.bundleID == context.app.bundleID })?.value
         locating = Task { [weak self] in
-            let anchor = await locator.locate(pid: field.pid, fieldFrame: frame, text: text, font: font,
-                                              ownPid: ProcessInfo.processInfo.processIdentifier)
+            let look = await locator.locate(pid: field.pid, fieldFrame: frame, before: text, font: font, known: known,
+                                            ownPid: ProcessInfo.processInfo.processIdentifier)
             guard let self else { return }
             self.locating = nil
-            // Typing moved on while looking: the capture may show older text, so only a fit of the
-            // text still in the field counts.
-            guard self.latestBefore?.field == field, self.latestBefore?.before == text else { return }
-            let changed = anchor.map { self.typedAnchors.noteFound($0, for: key) }
-                ?? self.typedAnchors.noteMissed(for: key)
-            if changed {
-                self.anchorStore.set(self.typedAnchors.anchor(for: key), for: key)
-                self.redrawPlaced(field: field)
+            // A look of text typing has since added to still holds: the caret moves on by what was
+            // added (`TypedCaret`). Anything else changed it: the look says nothing now.
+            guard let latest = self.latestBefore, latest.field == field, latest.before.hasPrefix(text) else { return }
+            if let look {
+                self.liveCaret = (field, TypedCaret(look: look, text: text, fieldHeight: height))
+                self.lookMisses = nil
+                if let start = look.lineStart, self.typedAnchors.noteFound(start, for: key) {
+                    self.anchorStore.set(self.typedAnchors.anchor(for: key), for: key)
+                }
+            } else {
+                // Only a miss of a field's whole one-line text says its saved line start is wrong.
+                if InkCaret.tails(before: text).first?.isWholeText == true, self.typedAnchors.noteMissed(for: key) {
+                    self.anchorStore.set(nil, for: key)
+                }
+                let count = (self.lookMisses?.field == field ? self.lookMisses?.count ?? 0 : 0) + 1
+                self.lookMisses = (field, count)
+                if count >= 3, self.liveCaret?.field == field { self.liveCaret = nil }
+                // Once more shortly, while the text stays the same: the host may not have painted it yet.
+                if latest.before == text, self.lookRetry?.field != field || self.lookRetry?.text != text {
+                    self.lookRetry = (field, text)
+                    self.scheduleLook(field: field, after: Self.lookRetryDelay)
+                }
             }
+            self.redrawPlaced(field: field)
         }
     }
 
@@ -2456,7 +2882,8 @@ final class SuggestionCoordinator {
                 if let learning {
                     let appKey = AppKey.make(bundleID: context.app.bundleID, urlHost: context.urlHost)
                     let learningAllowed = CodeSurfaceRules.learningAllowed(policy: policy, surface: context.metadata.surface)
-                    async let bias = learning.bias(for: context.before, appKey: appKey,
+                    let conversation = learning.conversation(for: context)
+                    async let bias = learning.bias(for: context.before, appKey: appKey, conversation: conversation,
                                                   learningAllowed: learningAllowed)
                     async let style = learning.styleExamples(for: context.before, field: context.field,
                                                              appKey: appKey, learningAllowed: learningAllowed)
@@ -2464,7 +2891,8 @@ final class SuggestionCoordinator {
                     // framers name them; the document framer for base models ignores them).
                     let screen = request.input.screenContext
                     async let vocabulary = learning.vocabulary(for: context.before, screen: screen,
-                                                               appKey: appKey, learningAllowed: learningAllowed)
+                                                               appKey: appKey, conversation: conversation,
+                                                               learningAllowed: learningAllowed)
                     request.bias = await bias
                     request.input.styleExamples = await style
                     let notes = await vocabulary
@@ -2793,6 +3221,19 @@ final class SuggestionCoordinator {
     func dictationReference(context: TextContext) -> (policy: AppPolicy, screen: String?) {
         let policy = policy(bundleID: context.app.bundleID, urlHost: context.urlHost)
         return (policy, screen?.excerptText(for: context.field, policy: policy))
+    }
+
+    /// For dictation in a chat: the conversation's tone (as suggestions read it) and the style picked
+    /// for the field, which decide whether dictation writes the user's chat style and shorthand.
+    /// `screen`: the excerpt `dictationReference` gave.
+    func dictationTone(context: TextContext, screen: String?) -> (tone: ThreadTone?, styleID: String?) {
+        (threadToneReading(for: context, screen: screen).reading.tone, style(for: context)?.id)
+    }
+
+    /// Whether "Use my chat shorthand" is on and learning is allowed in this place.
+    func dictationUsesShorthand(policy: AppPolicy, context: TextContext) -> Bool {
+        settings().suggestionsUseChatShorthand && settings().learning.enabled
+            && CodeSurfaceRules.learningAllowed(policy: policy, surface: context.metadata.surface)
     }
 
     /// A shell prompt's request: the screen lines and the prompt line as the text, one line out,

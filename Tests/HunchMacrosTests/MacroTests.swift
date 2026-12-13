@@ -664,3 +664,231 @@ private let deDE = Locale(identifier: "de_DE")
         #expect(notName == nil)
     }
 }
+
+@Suite struct MacroGIFTests {
+    @Test func searchNeedsKeywordSpaceAndTwoLetters() {
+        #expect(detect("/gif cats")?.action == .gifSearch(query: "cats"))
+        #expect(detect("hi /GIF  happy dance ")?.action == .gifSearch(query: "happy dance"))
+        #expect(detect("/gif c") == nil)
+        #expect(detect("/gifcats") == nil)
+        #expect(detect("a/gif cats") == nil)   // a trigger needs a space or line start before it
+    }
+
+    @Test func keywordCompletesToSearch() {
+        #expect(inserted("/gi") == "/gif ")
+        #expect(inserted("/gif") == "/gif ")
+        #expect(detect("/gif ") == nil)
+    }
+
+    @Test func offOrOwnTrigger() {
+        var off = MacroSettings()
+        off.setOn(false, for: .online)
+        #expect(detect("/gif cats", off.effective()) == nil)
+        var own = MacroSettings()
+        own.setTrigger("~", for: .online)
+        #expect(detect("~gif cats", own)?.action == .gifSearch(query: "cats"))
+        #expect(detect("/gif cats", own) == nil)
+    }
+
+    @Test func snippetNamedGifWins() {
+        var settings = MacroSettings()
+        settings.snippets = [MacroSnippet(name: "gift", text: "a present")]
+        // `/gif` lists both: the snippet and the GIF keyword.
+        let list = MacroDetector.candidates(before: "/gif", settings: settings, models: [], environment: env)
+        #expect(list.map(\.title).contains("/gift"))
+        #expect(list.map(\.title).contains("/gif"))
+    }
+
+    @Test func consentSurvivesCoding() throws {
+        var settings = MacroSettings()
+        settings.gifsAllowed = true
+        let data = try JSONEncoder().encode(settings)
+        #expect(try JSONDecoder().decode(MacroSettings.self, from: data).gifsAllowed == true)
+        let old = try JSONDecoder().decode(MacroSettings.self, from: Data("{}".utf8))
+        #expect(old.gifsAllowed == nil)
+        #expect(old.isOn(.online))
+    }
+}
+
+// MARK: More online macros: currency, synonyms, map links
+
+private let rates = CurrencyRates(base: "EUR", rates: ["USD": 1.0, "TWD": 32.15, "JPY": 155.2, "GBP": 0.79,
+                                                       "KRW": 1400],
+                                  date: "2026-12-10", fetchedAt: Date(timeIntervalSince1970: 0))
+
+private func detectWithRates(_ before: String, allowed: Bool? = true, rates: CurrencyRates? = rates) -> MacroMatch? {
+    var settings = MacroSettings()
+    settings.currencyAllowed = allowed
+    var environment = env
+    environment.currencyRates = rates
+    return MacroDetector.detect(before: before, settings: settings, models: [], environment: environment)
+}
+
+@Suite struct MacroCurrencyTests {
+    @Test func parsesCodesSymbolsAndNames() {
+        #expect(MacroCurrency.parse("100 usd to twd") == .init(amount: 100, from: "USD", to: "TWD"))
+        #expect(MacroCurrency.parse("100usd in twd") == .init(amount: 100, from: "USD", to: "TWD"))
+        #expect(MacroCurrency.parse("$20 -> eur") == .init(amount: 20, from: "USD", to: "EUR"))
+        #expect(MacroCurrency.parse("1,000 yen → ntd") == .init(amount: 1000, from: "JPY", to: "TWD"))
+        #expect(MacroCurrency.parse("50 dollars to euros") == .init(amount: 50, from: "USD", to: "EUR"))
+        #expect(MacroCurrency.parse("100 美金 to 台幣") == .init(amount: 100, from: "USD", to: "TWD"))
+        #expect(MacroCurrency.parse("100美金 to 臺幣") == .init(amount: 100, from: "USD", to: "TWD"))
+        #expect(MacroCurrency.parse("3000 日圓 to 歐元") == .init(amount: 3000, from: "JPY", to: "EUR"))
+        #expect(MacroCurrency.parse("nt$500 to usd") == .init(amount: 500, from: "TWD", to: "USD"))
+    }
+
+    @Test func rejectsWhatIsntOne() {
+        #expect(MacroCurrency.parse("usd to twd") == nil)
+        #expect(MacroCurrency.parse("100 usd to usd") == nil)
+        #expect(MacroCurrency.parse("100 btc to usd") == nil)   // no crypto
+        #expect(MacroCurrency.parse("100 xyz to usd") == nil)
+        #expect(MacroCurrency.parse("hello to you") == nil)
+    }
+
+    @Test func formatsInSymbolStyle() {
+        #expect(MacroCurrency.format(3215.4, code: "TWD") == "NT$3,215")
+        #expect(MacroCurrency.format(3.11, code: "USD") == "$3.11")
+        #expect(MacroCurrency.format(15520, code: "JPY") == "¥15,520")
+        #expect(MacroCurrency.format(46.06, code: "EUR") == "€46.06")
+        #expect(MacroCurrency.format(0.00071, code: "USD") == "$0.00071")
+        #expect(MacroCurrency.format(12.5, code: "SGD") == "12.50 SGD")
+    }
+
+    @Test func detectorConvertsWithRates() {
+        let match = detectWithRates("/100 usd to twd")
+        #expect(match?.kind == .units)
+        #expect(match?.action == .insert(text: "NT$3,215", caretBack: 0))
+        #expect(match?.usesRates == true)
+        // Units still win where both could read it.
+        #expect(detectWithRates("/10 km to mi")?.action == .insert(text: "6.21 mi", caretBack: 0))
+    }
+
+    @Test func asksFirstWaitsWithoutRatesAndStaysOffWhenRefused() {
+        #expect(detectWithRates("/100 usd to twd", allowed: nil)?.action == .allowLookup(.currency))
+        #expect(detectWithRates("/100 usd to twd", allowed: true, rates: nil)?.action == .waitForRates)
+        #expect(detectWithRates("/100 usd to twd", allowed: false) == nil)
+        // A currency the source doesn't have: nothing.
+        #expect(detectWithRates("/100 usd to chf") == nil)
+    }
+
+    @Test func staleness() {
+        let fetched = Date(timeIntervalSince1970: 1_000_000)
+        let r = CurrencyRates(base: "EUR", rates: [:], date: "", fetchedAt: fetched)
+        #expect(!r.isStale(now: fetched.addingTimeInterval(3600)))
+        #expect(r.isStale(now: fetched.addingTimeInterval(86_400)))
+        #expect(r.isStale(now: fetched.addingTimeInterval(-60)))   // clock moved back
+        #expect(r.rates["EUR"] == 1)
+    }
+}
+
+@Suite struct MacroWordsTests {
+    @Test func synonymsAndAntonyms() {
+        var allowed = MacroSettings()
+        allowed.synonymsAllowed = true
+        #expect(detect("/syn happy", allowed)?.action == .wordSearch(.synonyms, word: "happy"))
+        #expect(detect("so /ant Happy", allowed)?.action == .wordSearch(.antonyms, word: "Happy"))
+        #expect(detect("/syn h", allowed) == nil)
+        // Not asked yet: the same match, with the question in the ghost.
+        #expect(detect("/syn happy")?.display.contains("allow") == true)
+        var refused = MacroSettings()
+        refused.synonymsAllowed = false
+        #expect(detect("/syn happy", refused) == nil)
+    }
+
+    @Test func keywordCompletion() {
+        #expect(inserted("/sy") == "/syn ")
+        #expect(inserted("/ma") == "/map ")
+        var refused = MacroSettings()
+        refused.synonymsAllowed = false
+        #expect(inserted("/sy", refused) == nil)
+    }
+
+    @Test func gifRefusedLeavesOtherOnlineMacros() {
+        var settings = MacroSettings()
+        settings.gifsAllowed = false
+        #expect(detect("/gif cats", settings) == nil)
+        #expect(inserted("/map paris", settings) != nil)
+    }
+}
+
+@Suite struct MacroMapTests {
+    @Test func appleAndGoogleLinks() {
+        #expect(inserted("/map taipei 101") == "Taipei 101: https://maps.apple.com/?q=taipei%20101")
+        var google = MacroSettings()
+        google.mapProvider = .google
+        #expect(inserted("/map Taipei 101", google)
+                == "Taipei 101: https://www.google.com/maps/search/?api=1&query=Taipei%20101")
+    }
+
+    @Test func titleAndEncoding() {
+        #expect(MacroMap.title("bank of america plaza") == "Bank of America Plaza")
+        #expect(MacroMap.title("1600 Amphitheatre Pkwy") == "1600 Amphitheatre Pkwy")
+        let url = MacroMap.url("A&W + co", provider: .apple)?.absoluteString
+        #expect(url == "https://maps.apple.com/?q=A%26W%20%2B%20co")
+        #expect(inserted("/map") == "/map ")   // like /gif: Tab puts in the keyword and a space
+        #expect(detect("/map ") == nil)
+    }
+
+    @Test func settingsRoundTrip() throws {
+        var settings = MacroSettings()
+        settings.currencyAllowed = true
+        settings.synonymsAllowed = false
+        settings.mapProvider = .google
+        let back = try JSONDecoder().decode(MacroSettings.self, from: JSONEncoder().encode(settings))
+        #expect(back.currencyAllowed == true && back.synonymsAllowed == false && back.mapProvider == .google)
+        let old = try JSONDecoder().decode(MacroSettings.self, from: Data("{}".utf8))
+        #expect(old.currencyAllowed == nil && old.synonymsAllowed == nil && old.mapProvider == .apple)
+    }
+}
+
+@Suite struct CurrencyAmountTests {
+    @Test func thousandsAndDecimals() {
+        #expect(MacroCurrency.plainNumber("100") == "100")
+        #expect(MacroCurrency.plainNumber("1.5") == "1.5")
+        #expect(MacroCurrency.plainNumber("1,000") == "1000")
+        #expect(MacroCurrency.plainNumber("1,000,000") == "1000000")
+        #expect(MacroCurrency.plainNumber("1.000.000") == "1000000")
+        #expect(MacroCurrency.plainNumber("1,234.50") == "1234.50")
+        #expect(MacroCurrency.plainNumber("1.234,50") == "1234.50")
+    }
+
+    @Test func decimalComma() {
+        #expect(MacroCurrency.plainNumber("1,5") == "1.5")
+        #expect(MacroCurrency.plainNumber("12,50") == "12.50")
+        #expect(MacroCurrency.plainNumber("1,00") == "1.00")
+    }
+
+    @Test func unclearAmountsAreNothing() {
+        #expect(MacroCurrency.plainNumber("1,0000") == nil)
+        #expect(MacroCurrency.plainNumber("1.2.3") == nil)
+        #expect(MacroCurrency.plainNumber("1,2,3") == nil)
+        #expect(MacroCurrency.plainNumber(",5") == nil)
+        #expect(MacroCurrency.plainNumber("1.000,5,0") == nil)
+    }
+}
+
+@Suite struct CurrencyFormatEdgeTests {
+    @Test func negativeAndRoundedAmounts() {
+        #expect(MacroCurrency.format(-12.5, code: "SGD") == "-12.50 SGD")
+        #expect(MacroCurrency.format(-12.5, code: "USD") == "-$12.50")
+        #expect(MacroCurrency.format(999.999, code: "USD") == "$1,000")
+        #expect(MacroCurrency.format(999.5, code: "USD") == "$999.50")
+        #expect(MacroCurrency.format(1234.4, code: "USD") == "$1,234")
+    }
+}
+
+@Suite struct MacroNamesBeforeDatesTests {
+    @Test func aLongerSnippetNameBeatsADateWord() {
+        var s = MacroSettings()
+        s.snippets = [MacroSnippet(name: "monthly", text: "Monthly report attached."),
+                      MacroSnippet(name: "timesheet", text: "Timesheet: {date}")]
+        let mon = MacroDetector.detect(before: "see /mon", settings: s, models: [])
+        #expect(mon?.kind == .snippets)
+        #expect(MacroDetector.detect(before: "/time", settings: s, models: [])?.kind == .snippets)
+        // With no such name, the date as before.
+        #expect(MacroDetector.detect(before: "/mon", settings: MacroSettings(), models: [])?.kind == .dates)
+        // The whole name typed: the snippet; a date word nobody's name starts with: the date.
+        #expect(MacroDetector.detect(before: "/monthly", settings: s, models: [])?.kind == .snippets)
+        #expect(MacroDetector.detect(before: "/fri", settings: s, models: [])?.kind == .dates)
+    }
+}

@@ -32,6 +32,17 @@ public struct EmptyFieldStart: Codable, Equatable, Sendable {
         return EmptyFieldStart(left: max(0, left), top: top, caretHeight: caret.height)
     }
 
+    /// A field's size class, so one app's fields of different shapes (a composer and a search box in the
+    /// same Electron app) each keep their own start: width in steps of 40 points, height in steps of 16.
+    public static func sizeClass(of field: CGRect) -> String {
+        "\(Int((field.width / 40).rounded()))x\(Int((field.height / 16).rounded()))"
+    }
+
+    /// Whether this start lies inside `field` (a start learned in another field may not).
+    public func fits(in field: CGRect) -> Bool {
+        left < field.width / 2 && top >= 0 && top + caretHeight <= field.height + 1
+    }
+
     /// The caret in an empty `field`.
     public func caret(in field: CGRect) -> CGRect {
         CGRect(x: field.minX + left, y: field.maxY - top - caretHeight, width: 1, height: caretHeight)

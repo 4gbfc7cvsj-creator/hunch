@@ -62,7 +62,7 @@ func runEarlySweepCommand(_ args: [String]) async -> Int32 {
             return ExitCode.usage
         }
         let split = parsed.value("--split") ?? "dev"
-        let casesDir = parsed.value("--cases-dir") ?? "eval/local/real-world"
+        guard let casesDir = await resolveCasesDir(parsed, command: "early-sweep") else { return ExitCode.failure }
         let casesPath = "\(casesDir)/cases-\(split).jsonl"
         let perKind = parsed.value("--per-kind").flatMap(Int.init) ?? 40
         let words = (parsed.value("--words") ?? "1,2,3").split(separator: ",").compactMap { Int($0) }.filter { (1...3).contains($0) }

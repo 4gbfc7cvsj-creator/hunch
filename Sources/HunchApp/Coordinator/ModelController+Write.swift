@@ -15,7 +15,7 @@ extension ModelController {
     static var writeCatalogFileName: String {
         ModelRecommender.recommend(ramBytes: MachineFacts.physicalMemory, chipBrand: MachineFacts.chipBrand,
                                    freeDiskBytes: nil, catalog: ModelCatalog.entries(for: .writing))?.model.fileName
-            ?? "gemma-4-E4B-it.i1-Q5_K_M.gguf"
+            ?? "gemma-4-E2B-it.i1-Q4_K_M.gguf"
     }
     /// Room for the screen, the field and the instructions, plus the draft.
     static let writeContextTokens = 8192

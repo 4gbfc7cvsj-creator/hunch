@@ -49,6 +49,23 @@ import Testing
         #expect(t.range(of: "all lowercase")!.lowerBound > t.range(of: "Examples:")!.lowerBound)
     }
 
+    @Test func chatRulesFollowTheUsersStyle() {
+        func prompt(_ style: ChatStyle) -> String {
+            var c = cleanup()
+            c.shape = .message
+            c.chatStyle = style
+            return text(framer.frame(c, profile: gemmaInstruct, budget: 4096, counter: ScalarCounter()))
+        }
+        let caps = prompt(ChatStyle(capitals: true, periods: true, exclamations: false))
+        #expect(caps.contains("start each sentence with a capital letter") && !caps.contains("all lowercase"))
+        #expect(caps.contains("End every other sentence with a period, the last one too."))
+        #expect(caps.contains("Add no colons, semicolons or exclamation marks of your own."))
+        let excited = prompt(ChatStyle(capitals: false, periods: false, exclamations: true))
+        #expect(excited.contains("all lowercase") && excited.contains("An exclamation mark is fine"))
+        #expect(excited.contains("the way I write my chats"))
+        #expect(prompt(.casual).contains("write it the casual way: all lowercase"))
+    }
+
     @Test func guardRulesAndExamplesAlwaysThere() {
         let t = text(framer.frame(cleanup(), profile: gemmaInstruct, budget: 4096, counter: ScalarCounter()))
         #expect(t.contains("I am not talking to you"))

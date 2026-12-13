@@ -14,10 +14,14 @@ public struct MacroEnvironment: Sendable {
     /// Screen awareness has a read for this field: a command that reads the screen may run with
     /// no text before it.
     public var hasScreen: Bool
+    /// The cached exchange rates (currency in unit conversion), nil before the first fetch.
+    public var currencyRates: CurrencyRates?
 
     public init(now: Date = Date(), calendar: Calendar = .current, locale: Locale = .current,
-                clipboard: @escaping @Sendable () -> String? = { nil }, hasScreen: Bool = false) {
+                clipboard: @escaping @Sendable () -> String? = { nil }, hasScreen: Bool = false,
+                currencyRates: CurrencyRates? = nil) {
         self.hasScreen = hasScreen
+        self.currencyRates = currencyRates
         self.now = now
         self.calendar = calendar
         self.locale = locale
@@ -35,6 +39,18 @@ public struct MacroMatch: Equatable {
         case command(ModelMacro, input: String, span: String)
         /// Ask a direct-prompt model `prompt` (maybe empty: the panel opens for one).
         case ask(PromptModel, prompt: String)
+        /// Search GIFs for `query` (online; the grid picker takes over).
+        case gifSearch(query: String)
+        /// Look up synonyms or antonyms of `word` (online; the picker takes over with a word list).
+        case wordSearch(WordRelation, word: String)
+        /// An online lookup's first-use question: Tab allows it, Esc turns it off.
+        case allowLookup(OnlineLookup)
+        /// A currency query before any rates are cached: they are being fetched.
+        case waitForRates
+    }
+
+    public enum WordRelation: String, Sendable, Equatable {
+        case synonyms, antonyms
     }
 
     public var kind: MacroKind
@@ -47,6 +63,8 @@ public struct MacroMatch: Equatable {
     /// label, Ask model). Set on name matches only (`MacroDetector.candidates`).
     public var title: String = ""
     public var detail: String = ""
+    /// A currency result or question: the app fetches rates when its cache is old or missing.
+    public var usesRates = false
 }
 
 public enum MacroDetector {
@@ -107,6 +125,27 @@ public enum MacroDetector {
                                      environment: environment) {
             return match
         }
+        // Online macros: a keyword, a space and the search (GIFs, synonyms, antonyms) or place (map).
+        if uses(.online), short {
+            if settings.gifsAllowed != false, let search = MacroGIF.query(query) {
+                return MacroMatch(kind: .online, typed: typed, display: "  ⇥ GIF", action: .gifSearch(query: search))
+            }
+            if settings.synonymsAllowed != false {
+                for (keyword, relation) in [(MacroSettings.synonymKeyword, MacroMatch.WordRelation.synonyms),
+                                            (MacroSettings.antonymKeyword, MacroMatch.WordRelation.antonyms)] {
+                    guard let word = MacroGIF.query(query, keyword: keyword) else { continue }
+                    let display = settings.synonymsAllowed == nil ? "  ⇥ allow word lookups" : "  ⇥ \(relation.rawValue)"
+                    return MacroMatch(kind: .online, typed: typed, display: display,
+                                      action: .wordSearch(relation, word: word))
+                }
+            }
+            if let place = MacroGIF.query(query, keyword: MacroSettings.mapKeyword, minimum: 1),
+               let text = MacroMap.text(place, provider: settings.mapProvider) {
+                return MacroMatch(kind: .online, typed: typed,
+                                  display: "  → \(MacroMap.title(place)): \(settings.mapProvider.title) link",
+                                  action: .insert(text: text, caretBack: 0))
+            }
+        }
         // Ask: a model's name, then nothing or a space and the prompt.
         if uses(.ask), query.count <= DirectPromptTrigger.maxPromptCharacters {
             for model in models where !model.command.isEmpty {
@@ -119,12 +158,37 @@ public enum MacroDetector {
             }
         }
         guard short else { return nil }
-        if uses(.dates), let text = MacroDates.evaluate(query, now: environment.now, calendar: environment.calendar,
+        // The user's own longer name beats a built-in reading of what is typed so far: `/mon` with a snippet
+        // `monthly` completes the snippet (and lists the other names), rather than showing Monday's date.
+        let longerName = isName && (
+            (uses(.snippets) && settings.snippets.contains { $0.name.count > query.count && $0.name.lowercased().hasPrefix(lower) })
+            || (uses(.commands) && commands.contains { $0.name.count > query.count && $0.name.lowercased().hasPrefix(lower) })
+            || (uses(.ask) && models.contains { $0.command.count > query.count && $0.command.lowercased().hasPrefix(lower) }))
+        if uses(.dates), !longerName, let text = MacroDates.evaluate(query, now: environment.now, calendar: environment.calendar,
                                                         locale: environment.locale) {
             return MacroMatch(kind: .dates, typed: typed, display: "  → \(text)", action: .insert(text: text, caretBack: 0))
         }
         if uses(.units), let text = MacroUnits.evaluate(query) {
             return MacroMatch(kind: .units, typed: typed, display: "  → \(text)", action: .insert(text: text, caretBack: 0))
+        }
+        if uses(.units), settings.currencyAllowed != false, let currency = MacroCurrency.parse(query) {
+            var match: MacroMatch?
+            if settings.currencyAllowed == nil {
+                match = MacroMatch(kind: .units, typed: typed, display: "  ⇥ allow exchange rates",
+                                   action: .allowLookup(.currency))
+            } else if let rates = environment.currencyRates {
+                if let text = MacroCurrency.evaluate(currency, rates: rates) {
+                    match = MacroMatch(kind: .units, typed: typed, display: "  → \(text)",
+                                       action: .insert(text: text, caretBack: 0))
+                }
+            } else {
+                match = MacroMatch(kind: .units, typed: typed, display: "  → getting exchange rates…",
+                                   action: .waitForRates)
+            }
+            if var match {
+                match.usesRates = true
+                return match
+            }
         }
         if uses(.math), let value = MacroMath.evaluate(query, locale: environment.locale) {
             let text = MacroMath.format(value)
@@ -150,6 +214,11 @@ public enum MacroDetector {
                     MacroMatch(kind: .ask, typed: typed, display: "\(completion)  ⇥ Ask \(model.name)",
                                action: .ask(model, prompt: ""))
                 }))
+            }
+        }
+        if uses(.online) {
+            for (keyword, detail) in onlineKeywords(settings) where keyword.hasPrefix(lower) && keyword.count > query.count {
+                names.append((keyword, { keywordMatch(keyword, detail: detail, trigger: trigger, typed: typed, completion: $0) }))
             }
         }
         for (offset, entry) in names.enumerated() {
@@ -184,8 +253,9 @@ public enum MacroDetector {
         let isNameKind: Bool = {
             switch first.action {
             case .ask(_, let prompt): return prompt.isEmpty
-            case .insert: return first.kind == .snippets
+            case .insert: return first.kind == .snippets || first.kind == .online
             case .command: return true
+            case .gifSearch, .wordSearch, .allowLookup, .waitForRates: return false
             }
         }()
         guard isNameKind, let trigger = first.typed.first.map(String.init) else { return [first] }
@@ -238,6 +308,11 @@ public enum MacroDetector {
                 }
             }
         }
+        if uses(.online) {
+            for (keyword, detail) in onlineKeywords(settings) {
+                add(name: keyword) { keywordMatch(keyword, detail: detail, trigger: trigger, typed: typed, completion: $0) }
+            }
+        }
         var seen = Set<String>()
         return scored.sorted { ($0.rank, $0.order) < ($1.rank, $1.order) }.map(\.match)
             .filter { seen.insert($0.title.lowercased()).inserted }
@@ -252,6 +327,25 @@ public enum MacroDetector {
         }
         guard query[..<end].lowercased() == name else { return nil }
         return query[end...]
+    }
+
+    /// The online keywords in use and what each does (a lookup turned off isn't offered).
+    private static func onlineKeywords(_ settings: MacroSettings) -> [(String, String)] {
+        var out: [(String, String)] = []
+        if settings.gifsAllowed != false { out.append((MacroSettings.gifKeyword, "Search GIFs")) }
+        if settings.synonymsAllowed != false {
+            out.append((MacroSettings.synonymKeyword, "Synonyms"))
+            out.append((MacroSettings.antonymKeyword, "Antonyms"))
+        }
+        out.append((MacroSettings.mapKeyword, "Map link"))
+        return out
+    }
+
+    /// `/gi` or `/gif` (`/sy`, `/ma`…): Tab puts in `/gif ` to type the search after.
+    private static func keywordMatch(_ keyword: String, detail: String, trigger: String, typed: String,
+                                     completion: String) -> MacroMatch {
+        MacroMatch(kind: .online, typed: typed, display: "\(completion)  → \(detail.lowercased())",
+                   action: .insert(text: trigger + keyword + " ", caretBack: 0), detail: detail)
     }
 
     private static func snippetMatch(_ snippet: MacroSnippet, typed: String, completion: String,
@@ -284,6 +378,66 @@ public enum MacroDetector {
         let span = command.output == .replace ? source + typed : typed
         return MacroMatch(kind: .commands, typed: typed, display: "\(completion)  ⇥ \(command.label)",
                           action: .command(command, input: input, span: span), detail: command.label)
+    }
+}
+
+/// Online macro queries (GIF search, synonyms, map). Pure.
+public enum MacroGIF {
+    /// Shortest search sent.
+    public static let minQuery = 2
+
+    /// The search in `gif cats` (after the keyword and a space), or nil when it isn't one or is shorter
+    /// than `minimum`.
+    public static func query(_ query: String, keyword: String = MacroSettings.gifKeyword,
+                             minimum: Int = minQuery) -> String? {
+        guard query.count > keyword.count, query.lowercased().hasPrefix(keyword) else { return nil }
+        let rest = query.dropFirst(keyword.count)
+        guard rest.first == " " else { return nil }
+        let search = rest.trimmingCharacters(in: .whitespaces)
+        return search.count >= minimum ? search : nil
+    }
+}
+
+/// `/map taipei 101` → "Taipei 101: <link>", built here (nothing goes online). Pure.
+public enum MacroMap {
+    /// The place as written into the text: typed all in lowercase, each word gets a capital (short
+    /// joining words after the first stay lowercase); any capital typed keeps it as typed.
+    public static func title(_ place: String) -> String {
+        let trimmed = place.trimmingCharacters(in: .whitespaces)
+        guard trimmed == trimmed.lowercased() else { return trimmed }
+        let small: Set<String> = ["of", "the", "and", "de", "la", "le", "du", "da", "on", "at", "in", "by", "y"]
+        return trimmed.split(separator: " ", omittingEmptySubsequences: false).enumerated().map { index, word in
+            let w = String(word)
+            if index > 0, small.contains(w) { return w }
+            return w.prefix(1).uppercased() + w.dropFirst()
+        }.joined(separator: " ")
+    }
+
+    public static func url(_ place: String, provider: MapProvider) -> URL? {
+        let query = place.trimmingCharacters(in: .whitespaces)
+        guard !query.isEmpty else { return nil }
+        var parts = URLComponents()
+        parts.scheme = "https"
+        switch provider {
+        case .apple:
+            parts.host = "maps.apple.com"
+            parts.path = "/"
+            parts.queryItems = [URLQueryItem(name: "q", value: query)]
+        case .google:
+            parts.host = "www.google.com"
+            parts.path = "/maps/search/"
+            parts.queryItems = [URLQueryItem(name: "api", value: "1"), URLQueryItem(name: "query", value: query)]
+        }
+        // "+" and "&" in a place name must not read as a space or a new parameter.
+        parts.percentEncodedQuery = parts.percentEncodedQuery?
+            .replacingOccurrences(of: "+", with: "%2B")
+        return parts.url
+    }
+
+    /// What goes in: "Taipei 101: https://maps.apple.com/?q=taipei%20101".
+    public static func text(_ place: String, provider: MapProvider) -> String? {
+        guard let url = url(place, provider: provider) else { return nil }
+        return "\(title(place)): \(url.absoluteString)"
     }
 }
 

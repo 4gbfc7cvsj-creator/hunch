@@ -1,6 +1,7 @@
 // Autocorrect (design §13, M4): finds the last completed word before the caret and proposes a fix.
 // Fires under exactly the TypoDetector's guards, so a typo is either fixed or hides the suggestion.
 import Foundation
+import HunchCore
 
 #if canImport(AppKit)
 import AppKit
@@ -380,6 +381,15 @@ public struct CorrectionFinder: Sendable {
             return .fix(CorrectionProposal(misspelled: token, replacement: cased,
                                            deleteCount: token.count + trailing.count, trailing: trailing))
         }
+        if ChatShorthand.isClear(token) {
+            // Clear shorthand ("ngl", "rn") where it isn't allowed: maybe a slip ("rn" for "run"), maybe
+            // meant. Never a fix right away: the model chooses in context, strictly, and the word stays when
+            // it isn't sure. Without the model (Light, the Tab path) it stays as typed. Strong's reread
+            // follows the same rule (`FieldRewrite`).
+            guard deferAmbiguous, !modelFree else { return nil }
+            return Self.deliberate(wordFinding(stripped: stripped, token: token, trailing: trailing,
+                                               deferAmbiguous: true, onlyModel: true), of: token)
+        }
         var single = wordFinding(stripped: stripped, token: token, trailing: trailing, deferAmbiguous: deferAmbiguous)
         if modelFree {
             // Strength Light: only a fix the spell checker alone is sure of (exactly one obvious
@@ -397,6 +407,40 @@ public struct CorrectionFinder: Sendable {
             ?? single
     }
 
+    /// A word no fix over several words touches: chat shorthand where it's allowed, clear shorthand
+    /// (`ChatShorthand.isClear`) everywhere.
+    private func keepsAsTyped(_ word: String) -> Bool {
+        leavesShorthand ? ChatShorthand.contains(word) : ChatShorthand.isClear(word)
+    }
+
+    /// A finding for clear shorthand where it isn't allowed, made a choice for the model only: its own
+    /// spelled-out form first when that is one word (`ShorthandSwap`: "srry" → "sorry"), then the nearby
+    /// words that aren't shorthand themselves; the strict margin, no default, no fallback. Nil when nothing
+    /// is left.
+    static func deliberate(_ found: CorrectionFinding?, of token: String) -> CorrectionFinding? {
+        var typo: AmbiguousTypo
+        switch found {
+        case nil: return nil
+        case .fix(let p)?:
+            typo = AmbiguousTypo(misspelled: p.misspelled, candidates: [p.replacement], fallback: nil,
+                                 deleteCount: p.deleteCount, trailing: p.trailing)
+        case .ambiguous(let t)?: typo = t
+        }
+        // Other shorthand is no fix of shorthand ("idrc" → "idc", "lysm" → "tysm").
+        typo.candidates.removeAll { ChatShorthand.contains($0) }
+        let long = ShorthandSwap.byShort[token.lowercased()]?.longs.first { !$0.contains(" ") }
+        if let long {
+            let cased = matchCase(long, to: token, keepCapitals: false)
+            typo.candidates = [cased] + typo.candidates.filter { $0.lowercased() != long }
+            typo.candidates = Array(typo.candidates.prefix(maxCandidates))
+        }
+        guard !typo.candidates.isEmpty else { return nil }
+        typo.margin = max(typo.margin, strictMargin)
+        typo.fallback = nil
+        typo.preferred = nil
+        return .ambiguous(typo)
+    }
+
     private func capitalFix(stripped: String, token: String, trailing: String) -> String? {
         let before = stripped.dropLast(token.count)
         // A word typed like one on screen, or one the user taught the app, is meant as typed.
@@ -410,7 +454,7 @@ public struct CorrectionFinder: Sendable {
 
     /// The text up to the last word, the word, and what follows it (space and/or punctuation).
     private static func lastWord(_ before: String) -> (stripped: String, token: String, trailing: String)? {
-        let tail = String(before.suffix(120))
+        let tail = lastWordWindow(before)
         var body = Substring(tail)
         var trailing = ""
         // Chromium/Electron editors store a trailing typed space as a no-break space (U+00A0).
@@ -429,7 +473,27 @@ public struct CorrectionFinder: Sendable {
         return (stripped, token, trailing)
     }
 
-    private func wordFinding(stripped: String, token: String, trailing: String, deferAmbiguous: Bool) -> CorrectionFinding? {
+    /// The end of `before` the last word is judged in: the last 120 characters, reaching further back to
+    /// the start of a chunk the cut would split (a long link or hash keeps its "https://" and stays
+    /// untouchable), at most `maxChunkWindow` characters.
+    static func lastWordWindow(_ before: String) -> String {
+        var start = before.index(before.endIndex, offsetBy: -min(120, before.count))
+        var reached = 120
+        while start > before.startIndex, reached < maxChunkWindow {
+            let previous = before.index(before: start)
+            guard !before[previous].isWhitespace else { break }
+            start = previous
+            reached += 1
+        }
+        return String(before[start...])
+    }
+
+    static let maxChunkWindow = 4000
+
+    /// `onlyModel`: a misspelled word is never a fix right away, and the model needs `strictMargin`
+    /// (`deferredFinding`).
+    private func wordFinding(stripped: String, token: String, trailing: String, deferAmbiguous: Bool,
+                             onlyModel: Bool = false) -> CorrectionFinding? {
         // A capitalized word is checked only when it starts a sentence ("Teh"); elsewhere a
         // capital means a name or acronym and is left alone.
         let sentenceStart = Self.isSentenceStartCapital(token, before: stripped.dropLast(token.count))
@@ -440,8 +504,8 @@ public struct CorrectionFinder: Sendable {
         // lets the model fix it, strictly: a capital there is usually a name.
         let capitalMid = deferAmbiguous && !sentenceStart && Self.isInitialCapital(token)
         let checkedToken = sentenceStart || capitalMid ? token.lowercased() : token
-        guard let word = TypoDetector.checkable(checkedToken, known: knownLower,
-                                                minLetters: deferAmbiguous ? 2 : 3) else { return nil }
+        guard let word = TypoDetector.checkable(checkedToken, known: knownLower, minLetters: deferAmbiguous ? 2 : 3,
+                                                checksSlang: deferAmbiguous && onlyModel) else { return nil }
         // A name or term that is on screen is meant as typed ("csv" in a chat about a csv).
         if screenWords.contains(word) { return nil }
         guard !TypoDetector.looksForeign(word: word, recentText: stripped, languages: languages,
@@ -454,7 +518,9 @@ public struct CorrectionFinder: Sendable {
             return (realWordSlip(word: word, token: token, trailing: trailing)
                 ?? timedSwapSlip(word: word, token: token, trailing: trailing)).map { .ambiguous($0) }
         }
-        if capitalMid {
+        // Spelled right, only in lowercase ("monday", "paris"): not a typo. Capitals are `capitalFix`'s job.
+        if token.first?.isLowercase == true, isOnlyLowercase(word, context: stripped) { return nil }
+        if capitalMid || (deferAmbiguous && onlyModel) {
             return deferredFinding(word: word, token: token, stripped: stripped, trailing: trailing,
                                    onlyModel: true)
         }
@@ -470,7 +536,7 @@ public struct CorrectionFinder: Sendable {
             replacement = cased
         } else if let split = splitCandidate(for: word) {
             // Run-together words the system offers nothing for ("momentsago" → "moments ago").
-            replacement = Self.matchCase(split, to: token)
+            replacement = Self.matchCase(split, to: token, keepCapitals: fixesCapitals)
         } else {
             return nil
         }
@@ -501,7 +567,7 @@ public struct CorrectionFinder: Sendable {
         let twoSlips = twoSlipCandidates(for: word)
         // Words the user often mistypes, within reach of this one (none for short or capitalized-mid words).
         let trouble = short || onlyModel ? [] : (slipProfile?.candidates(for: word) ?? [])
-        let troubleCased = trouble.map { (word: Self.matchCase($0.word, to: token), exact: $0.exact) }
+        let troubleCased = trouble.map { (word: Self.matchCase($0.word, to: token, keepCapitals: fixesCapitals), exact: $0.exact) }
         // A typed form the user kept the fix of before: that fix is the default.
         let exactTrouble = troubleCased.first(where: \.exact)?.word
         // Only a misspelled word's candidates are priced with the slip list (never a real word's).
@@ -516,7 +582,7 @@ public struct CorrectionFinder: Sendable {
             let cost = personalCost(confident)
             var rivals: [String] = []
             for t in troubleCased where t.word.lowercased() != confident.lowercased() { rivals.append(t.word) }
-            for r in guesses + (edits + twoSlips).map({ Self.matchCase($0, to: token) }) {
+            for r in guesses + (edits + twoSlips).map({ Self.matchCase($0, to: token, keepCapitals: fixesCapitals) }) {
                 let lower = r.lowercased()
                 guard lower != confident.lowercased(), !lower.contains(" "),
                       !rivals.contains(where: { $0.lowercased() == lower }),
@@ -537,20 +603,20 @@ public struct CorrectionFinder: Sendable {
             if c != token, !candidates.contains(where: { $0.lowercased() == c.lowercased() }) { candidates.append(c) }
         }
         if let confident { add(confident) }
-        for f in fieldCandidates(for: word, in: stripped) { add(Self.matchCase(f, to: token)) }
-        for f in screenWords.candidates(for: word) { add(Self.matchCase(f, to: token)) }
+        for f in fieldCandidates(for: word, in: stripped) { add(Self.matchCase(f, to: token, keepCapitals: fixesCapitals)) }
+        for f in screenWords.candidates(for: word) { add(Self.matchCase(f, to: token, keepCapitals: fixesCapitals)) }
         for g in guesses.prefix(5) { add(g) }
         if short, let learned = learnedCandidate(for: word) { add(learned) }
-        for s in spaceKeyCandidates(for: word) { add(Self.matchCase(s, to: token)) }
+        for s in spaceKeyCandidates(for: word) { add(Self.matchCase(s, to: token, keepCapitals: fixesCapitals)) }
         for e in edits + twoSlips where candidates.count < Self.maxCandidates {
-            add(Self.matchCase(e, to: token))
+            add(Self.matchCase(e, to: token, keepCapitals: fixesCapitals))
         }
         // A long word garbled past every guess and edit, for which the system has nothing at all
         // ("pucntioans"): search the dictionary. Any real word beats such a garble easily, so the
         // model needs the strict margin.
         var fuzzy = false
         if candidates.isEmpty, !onlyModel, options.confident == nil, options.guesses.isEmpty {
-            for f in fuzzyCandidates(for: word) { add(Self.matchCase(f, to: token)) }
+            for f in fuzzyCandidates(for: word) { add(Self.matchCase(f, to: token, keepCapitals: fixesCapitals)) }
             fuzzy = !candidates.isEmpty
         }
         // Trouble words go first; with nothing else found, they are a dictionary-search hit and
@@ -571,7 +637,7 @@ public struct CorrectionFinder: Sendable {
             typo.personal = onlyModel ? nil : personal
             return .ambiguous(typo)
         }
-        if !short, let split = splitCandidate(for: word) { return fix(Self.matchCase(split, to: token)) }
+        if !short, let split = splitCandidate(for: word) { return fix(Self.matchCase(split, to: token, keepCapitals: fixesCapitals)) }
         return nil
     }
 
@@ -592,7 +658,7 @@ public struct CorrectionFinder: Sendable {
         if common { candidates = candidates.filter(isEverydayWord) }
         guard !candidates.isEmpty else { return nil }
         return AmbiguousTypo(misspelled: token,
-                             candidates: candidates.prefix(Self.maxCandidates).map { Self.matchCase($0, to: token) },
+                             candidates: candidates.prefix(Self.maxCandidates).map { Self.matchCase($0, to: token, keepCapitals: fixesCapitals) },
                              fallback: nil, deleteCount: token.count + trailing.count, trailing: trailing,
                              margin: common ? Self.realWordMargin : Self.strictMargin)
     }
@@ -631,7 +697,7 @@ public struct CorrectionFinder: Sendable {
             var c = chars
             c.swapAt(i, i + 1)
             let candidate = String(c)
-            if candidate != word, isEverydayWord(candidate) { candidates.append(Self.matchCase(candidate, to: token)) }
+            if candidate != word, isEverydayWord(candidate) { candidates.append(Self.matchCase(candidate, to: token, keepCapitals: fixesCapitals)) }
         }
         guard !candidates.isEmpty else { return nil }
         var typo = AmbiguousTypo(misspelled: token, candidates: candidates, fallback: nil,
@@ -704,7 +770,7 @@ public struct CorrectionFinder: Sendable {
             if isWord(String(c)) { add(String(c)) }
         }
         if candidates.isEmpty, extraDigit, String(without).count >= 3 {
-            for e in editCandidates(for: String(without).lowercased()) { add(Self.matchCase(e, to: String(without))) }
+            for e in editCandidates(for: String(without).lowercased()) { add(Self.matchCase(e, to: String(without), keepCapitals: fixesCapitals)) }
         }
         guard !candidates.isEmpty else { return nil }
         return AmbiguousTypo(misspelled: token, candidates: Array(candidates.prefix(Self.maxCandidates)),
@@ -843,7 +909,7 @@ public struct CorrectionFinder: Sendable {
                 || Self.isSentenceStartCapital(prev, before: Substring(prevText.dropLast(prev.count))) else { return nil }
         let p = prev.lowercased(), t = token.lowercased()
         guard !Self.touchesNeverTouch(prevText) else { return nil }
-        if leavesShorthand, ChatShorthand.contains(p) || ChatShorthand.contains(t) { return nil }
+        if keepsAsTyped(p) || keepsAsTyped(t) { return nil }
         if textReplacements.protects(p) || textReplacements.protects(t) { return nil }
         func isWord(_ w: String) -> Bool {
             if w == "a" || w == "i" { return true }
@@ -998,7 +1064,7 @@ public struct CorrectionFinder: Sendable {
             let group = Array(words.suffix(k))
             // All lowercase: a capitalized word ("Friday") is checked with its capital elsewhere.
             guard group.allSatisfy(isPlain), group.allSatisfy({ $0 == $0.lowercased() }),
-                  !leavesShorthand || !group.contains(where: ChatShorthand.contains),
+                  !group.contains(where: keepsAsTyped),
                   !group.contains(where: textReplacements.protects) else { continue }
             let first = group[0]
             guard first.count >= 2, spellChecker.isMisspelled(first, languages: languages) else { continue }
@@ -1155,12 +1221,21 @@ public struct CorrectionFinder: Sendable {
     /// The system's suggestion, cased like the user's token, if it's a real fix: one word (or the
     /// word split in two), different from the typo, and every part spelled correctly.
     private func acceptable(_ suggested: String, for word: String, token: String) -> String? {
-        let cased = Self.matchCase(suggested, to: token)
+        let cased = Self.matchCase(suggested, to: token, keepCapitals: fixesCapitals)
         let lower = cased.lowercased()
         guard !cased.isEmpty, lower != word else { return nil }
         if cased.contains(where: \.isWhitespace) && !EditDistance.isSplit(lower, of: word) { return nil }
+        // A part the dictionary spells only with its capital ("Monday", "Friday") is checked as the
+        // system wrote it: lowercased it reads as misspelled, and every weekday slip went unfixed.
         let parts = lower.split(separator: " ").map(String.init)
-        guard parts.allSatisfy({ spellChecker.isSurelySpelled($0, languages: languages) }) else { return nil }
+        let systemParts = suggested.split(separator: " ").map(String.init)
+        let spelled = parts.indices.allSatisfy { i in
+            spellChecker.isSurelySpelled(parts[i], languages: languages)
+                || (systemParts.count == parts.count && systemParts[i].lowercased() == parts[i]
+                    && systemParts[i] != parts[i]
+                    && spellChecker.isSurelySpelled(systemParts[i], languages: languages))
+        }
+        guard spelled else { return nil }
         return cased
     }
 
@@ -1177,6 +1252,20 @@ public struct CorrectionFinder: Sendable {
             }
         }
         return nil
+    }
+
+    /// A name or day typed in lowercase ("monday", "paris", "london"): the dictionary knows it only
+    /// with its capital, so lowercase it reads as misspelled, and the nearest other word won
+    /// ("monday" → "sunday", "paris" → "pairs"). It is that when the system's own first guess is the
+    /// word with a capital and nothing else ("im" → "I'm" and "nata" → "data" stay typos); the
+    /// always-capitalized days and months count without asking.
+    private func isOnlyLowercase(_ word: String, context: String) -> Bool {
+        let capital = CapitalFix.capitalizingFirst(word)
+        guard capital != word else { return false }
+        if Self.alwaysCapitalized.contains(capital) { return true }
+        let options = suggester.options(for: word, context: context, languages: languages)
+        guard (options.confident ?? options.guesses.first) == capital else { return false }
+        return spellChecker.isSurelySpelled(capital, languages: languages)
     }
 
     /// "Deember", "I'l": an upper-case first letter and no other.
@@ -1216,13 +1305,35 @@ public struct CorrectionFinder: Sendable {
     }
 
     /// Applies the user's capitalization pattern: lowercase stays lowercase, Initial-cap and ALL-CAPS carry over.
-    static func matchCase(_ replacement: String, to original: String) -> String {
+    /// `keepCapitals`: capitalization fixes are on (`fixesCapitals`); with them off, a word typed in
+    /// lowercase gets a lowercase fix, as before ("mondya" → "monday").
+    static func matchCase(_ replacement: String, to original: String, keepCapitals: Bool = false) -> String {
         let letters = original.filter(\.isLetter)
         guard let first = letters.first else { return replacement }
         if letters.count > 1, letters.allSatisfy(\.isUppercase) { return replacement.uppercased() }
         if first.isUppercase { return replacement.prefix(1).uppercased() + replacement.dropFirst() }
-        return replacement.lowercased()
+        // Typed in lowercase: words that are always written with their capitals keep them ("mondya" →
+        // "Monday", "im" → "I'm", "iphne" → "iPhone"); anything else is lowercased (a name that merely
+        // looks like the word stays out: "bil" → "bill", not "Bill").
+        return keepCapitals && keepsCapitals(replacement) ? replacement : replacement.lowercased()
     }
+
+    /// Always written with these capitals: "I" and its contractions, days, months (not "May" or "March", which
+    /// are also everyday words), and words with a
+    /// capital after the first letter ("iPhone", "McDonald").
+    static func keepsCapitals(_ word: String) -> Bool {
+        guard word.contains(where: \.isUppercase) else { return false }
+        if word.dropFirst().contains(where: \.isUppercase), word.contains(where: \.isLowercase) { return true }
+        let plain = word.replacingOccurrences(of: "\u{2019}", with: "'")
+        return alwaysCapitalized.contains(plain)
+    }
+
+    static let alwaysCapitalized: Set<String> = [
+        "I", "I'm", "I'll", "I've", "I'd",
+        "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday",
+        "January", "February", "April", "June", "July", "August", "September", "October",
+        "November", "December",
+    ]
 
     /// Other words a fix of `original` could have been (autocorrect "undo a fix later": the menu
     /// under a fixed word), likeliest first: the finder's own candidates for the word in this
@@ -1409,8 +1520,10 @@ public enum ChatShorthand {
     private nonisolated(unsafe) static var user: Set<String> = []
     private static let userLock = NSLock()
 
-    /// Shorthand on the first list only, as typed: never mistaken for a slip, so it may steer learning and
-    /// rewrites everywhere, whatever the setting.
+    /// Shorthand on the first list only, as typed: rarely a slip. Where shorthand is allowed it is left alone
+    /// like the rest; where it isn't, it may still be a slip ("rn" for "run"), but only the model may fix it,
+    /// in context and strictly: never an instant fix (`CorrectionFinder`), never the reread's looser
+    /// keyboard-slip rule (`FieldRewrite.slipFix`).
     public static func isClear(_ word: String) -> Bool { words.contains(word.lowercased()) }
 
     /// The word with its repeated last letter cut back to one and to two ("lmaooo" → lmao, lmaoo); none

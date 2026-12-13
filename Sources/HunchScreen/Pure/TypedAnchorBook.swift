@@ -1,9 +1,10 @@
 import CoreGraphics
 
-/// Typed-line anchors per line style (an app's field of a given size): a new query or a refocused
-/// field gets its caret placed right away instead of after the next look. Guards against a single
-/// look matching something else on screen (the dropdown, a tab title): a position far from the
-/// known one is adopted only when seen twice in a row, and a known anchor is forgotten only after
+/// Where each line style's text starts (an app's field of a given size), from looks that matched a
+/// field's whole one-line text (`TypedCaretLook.lineStart`): a new message's first words get a
+/// caret right away instead of after the first look. Guards against a single look matching
+/// something else on screen (the dropdown, a tab title): a position far from the known one is
+/// adopted only when seen twice in a row, and a known anchor is forgotten only after
 /// `missesToForget` misses in a row.
 public struct TypedAnchorBook<Key: Hashable & Sendable>: Sendable {
     /// Start or baseline moves within this (points) refine the anchor; larger ones are jumps.
@@ -24,7 +25,10 @@ public struct TypedAnchorBook<Key: Hashable & Sendable>: Sendable {
 
     public func anchor(for key: Key) -> TypedTextAnchor? { anchors[key] }
 
-    /// A confident look. True when the anchor in use changed.
+    /// Every anchor in use.
+    public var all: [Key: TypedTextAnchor] { anchors }
+
+    /// A look that matched the field's whole line. True when the anchor in use changed.
     @discardableResult
     public mutating func noteFound(_ found: TypedTextAnchor, for key: Key) -> Bool {
         misses[key] = nil
@@ -50,7 +54,7 @@ public struct TypedAnchorBook<Key: Hashable & Sendable>: Sendable {
         return false
     }
 
-    /// A look with no confident match. True when the anchor was forgotten.
+    /// A look at a field's whole one-line text that found nothing. True when the anchor was forgotten.
     @discardableResult
     public mutating func noteMissed(for key: Key) -> Bool {
         pending[key] = nil

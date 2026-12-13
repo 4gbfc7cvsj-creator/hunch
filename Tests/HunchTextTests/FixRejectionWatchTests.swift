@@ -158,3 +158,42 @@ private func undone(_ before: String = stem) -> FixRejectionWatch<Int> {
     #expect(w.update(field: 1, before: stem + "css ") == nil)
     #expect(w.leave() == nil)
 }
+
+@Test func repeatedAnchorTextFindsTheFixedWord() {
+    // A long stem (the anchor is its last 32 characters), and after the undo the user types the same
+    // words again: the latest copy of the anchor is not where the word is.
+    let long = "Please send me the report for the "
+    var w = FixRejectionWatch<Int>()
+    w.fixApplied(field: 1, beforeFix: long + "csv ", word: "csv", fix: "css", trailing: " ")
+    w.undone(field: 1, word: "csv")
+    #expect(w.update(field: 1, before: long + "csv ") == nil)
+    let again = long + "csv and also please send me the report for the "
+    #expect(w.update(field: 1, before: again) == "csv")
+}
+
+@Test func restAfterAnchorPicksTheFittingPlace() {
+    let b = "the start xx csv and more the start xx "
+    #expect(FixRejectionWatch<Int>.restAfterAnchor(in: b, anchor: "the start xx ", word: "csv", fix: "css")
+            == "csv and more the start xx ")
+    // Nothing fits: the latest place, as before.
+    #expect(FixRejectionWatch<Int>.restAfterAnchor(in: "ab zz ab qq", anchor: "ab ", word: "csv", fix: "css") == "qq")
+    #expect(FixRejectionWatch<Int>.restAfterAnchor(in: "nothing here", anchor: "ab ", word: "csv", fix: "css") == nil)
+}
+
+/// A fix over two words ("and nata" → "and that", the lead only taken along): Backspace back into
+/// the span and the words typed again is a clean rejection of the span, which the caller narrows to
+/// "nata" (`UndoneFix.changedWords`).
+struct FixRejectionWatchSpanTests {
+    @Test func deleteAndRetypeAcrossASpan() {
+        var w = FixRejectionWatch<Int>()
+        w.fixApplied(field: 1, beforeFix: "monday paris london, and nata jelly ", word: "and nata",
+                     fix: "and that", trailing: " jelly ")
+        #expect(w.update(field: 1, before: "monday paris london, and that jelly ") == nil)
+        #expect(w.update(field: 1, before: "monday paris london, and that") == nil)
+        #expect(w.update(field: 1, before: "monday paris london, and ") == nil)
+        #expect(w.update(field: 1, before: "monday paris london, and nata") == nil)
+        #expect(w.update(field: 1, before: "monday paris london, and nata ") == "and nata")
+        #expect(w.lastRejectedFix == "and that")
+    }
+}
+

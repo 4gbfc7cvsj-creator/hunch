@@ -90,7 +90,9 @@ private func locate(_ gray: [UInt8], _ text: String, width: Int = 1200, height: 
         #expect(TypedTextAnchor.isEligible(before: "hello"))
         #expect(TypedTextAnchor.isEligible(before: "天氣預報"))
         #expect(!TypedTextAnchor.isEligible(before: "hi"))
-        #expect(!TypedTextAnchor.isEligible(before: "first line\nsecond"))
+        // Any line can be looked for: the caret's line is found on screen whichever it is.
+        #expect(TypedTextAnchor.isEligible(before: "first line\nsecond"))
+        #expect(!TypedTextAnchor.isEligible(before: "first line\n"))
     }
 
     @Test func caretFromAnchor() {
@@ -127,10 +129,36 @@ private func locate(_ gray: [UInt8], _ text: String, width: Int = 1200, height: 
     @Test func speed() {
         let text = "how to make sourdough bread at home"
         let gray = field([text])
-        let t0 = Date()
+        // A fixed time limit is flaky when the other screen tests run in parallel: compare the
+        // search with a reference job (drawing the same field) timed on the same thread around it,
+        // as `TemplateMatchTests.speed` does. The search is single-threaded. Debug build: ratio ~8 when quiet.
+        let cpu = { Double(clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)) / 1_000_000 }
+        let reference = {
+            let t = cpu()
+            for _ in 0..<20 { _ = field([text]) }
+            return cpu() - t
+        }
+        let r0 = reference()
+        let t0 = cpu()
         _ = locate(gray, text)
-        let ms = Date().timeIntervalSince(t0) * 1000
-        print("locate 1200x56: \(Int(ms)) ms")
-        #expect(ms < 10000)   // debug build; release is ~18 ms
+        let ms = cpu() - t0
+        let r1 = reference()
+        let ratio = ms / ((r0 + r1) / 2)
+        print("locate 1200x56: \(Int(ms)) ms CPU, ref \(Int(r0))/\(Int(r1)) ms, ratio \(String(format: "%.2f", ratio))")
+        #expect(ratio < 30, "ratio=\(ratio)")
+    }
+}
+
+@Suite struct TypedTextSearchBandTests {
+    @Test func shortFieldKeepsHalfItsHeightAboveAndBelow() {
+        let band = TypedTextAnchor.searchBand(fieldFrame: CGRect(x: 100, y: 200, width: 400, height: 24))
+        #expect(band.minY == 188 && band.height == 48)
+        #expect(band.minX == 0 && band.width == 900)
+    }
+
+    @Test func tallPaddedBoxStaysNearItsEdges() {
+        // The new Discord's message box: the Dock below it and the reply bar above stay out.
+        let band = TypedTextAnchor.searchBand(fieldFrame: CGRect(x: 0, y: 89, width: 769, height: 56))
+        #expect(band.minY == 85 && band.height == 64)
     }
 }

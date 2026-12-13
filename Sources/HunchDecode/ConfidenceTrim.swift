@@ -176,8 +176,8 @@ public enum ConfidenceTrim {
                 word = String(chars[j].char) + word
                 j -= 1
             }
-            let lower = word.lowercased()
-            return TextRules.abbreviations.contains(lower) || (word.count == 1 && word.first?.isLetter == true)
+            let preceding = String(chars[..<(j + 1)].map(\.char))
+            return !TextRules.periodEndsSentence(after: word, startsSentence: TextRules.startsSentence(preceding))
         }
         /// End of the text before `byte` with trailing whitespace removed, if it has enough words.
         func accept(_ byte: Int) -> Int? {

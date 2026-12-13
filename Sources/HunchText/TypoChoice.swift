@@ -20,6 +20,9 @@ public enum TypoChoice: Sendable, Equatable {
         guard best != 0, scores[best].isFinite else { return .keep }
         let runnerUp = scores[order[1]]
         let pick = candidates[best - 1]
+        // Nothing else was scored (-inf: an option the model never saw, often the word as typed): no
+        // margin can be measured, so never a confident fix.
+        guard runnerUp.isFinite else { return .unsure(pick) }
         return scores[best] - runnerUp >= margin ? .fix(pick) : .unsure(pick)
     }
 }

@@ -113,6 +113,24 @@ struct FieldRewriteTests {
         #expect(r.rejected.contains { $0.reason == .tooManyWords })
     }
 
+    @Test func clearShorthandFollowsTheSwitch() {
+        // The reread follows "Allow chat shorthand" like the instant fix: off, the model's reading in
+        // context decides ("rn" → "run" goes in; "ngl" it keeps stays); on, shorthand is left alone.
+        var formal = RewriteOptions()
+        formal.fixesCapitals = false
+        formal.fixesPunctuation = false
+        formal.isKnownWord = { ["i", "need", "to", "run", "the", "store", "ok", "that", "was", "fun", "nil"].contains($0.lowercased()) }
+        #expect(run("i need to rn to the store", "i need to run to the store", options: formal).0
+            == "i need to run to the store")
+        #expect(run("ok ngl that was fun", "ok ngl that was fun", options: formal).0 == "ok ngl that was fun")
+        var chat = formal
+        chat.leavesShorthand = true
+        #expect(run("i need to rn to the store", "i need to run to the store", options: chat).0
+            == "i need to rn to the store")
+        // Clear shorthand never takes the looser keyboard-slip rule, whatever the switch.
+        #expect(!FieldRewrite.slipFix(typed: "hmu", model: "humid", options: formal))
+    }
+
     @Test func keepsVoiceSwitches() {
         var chat = RewriteOptions()
         chat.fixesCapitals = false
@@ -408,6 +426,19 @@ struct FieldRewriteTests {
         let target = RewriteTarget(text: "typing recieve and teh rest", start: before.utf16.count, before: before, heldTail: 0)
         let r = FieldRewrite.edits(target: target, revised: "typing receive and the rest", options: o)
         #expect(r.edits.map(\.replacement) == ["the"])
+    }
+
+    @Test func aQuoteLeftOpenInAnEarlierParagraphDoesntQuoteTheRest() {
+        let o = checked
+        // An earlier paragraph ends with its quote still open (dialogue going on, or a stray mark).
+        let before = "She said, \"we should go.\n\n"
+        let target = RewriteTarget(text: "i think teh plan works", start: before.utf16.count, before: before, heldTail: 0)
+        let r = FieldRewrite.edits(target: target, revised: "i think the plan works", options: o)
+        #expect(r.edits.map(\.replacement) == ["the"])
+        // A quote opened earlier in the same paragraph still counts.
+        let same = "She said, \"we should "
+        let quoted = RewriteTarget(text: "fix teh plan", start: same.utf16.count, before: same, heldTail: 0)
+        #expect(FieldRewrite.edits(target: quoted, revised: "fix the plan", options: o).edits.isEmpty)
     }
 
     @Test func respacingKeepsTheWritersMarks() {

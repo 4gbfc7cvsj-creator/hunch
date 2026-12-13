@@ -10,8 +10,10 @@ import Foundation
 ///   when focus leaves or the field is emptied (message sent).
 ///
 /// Not a rejection: backspacing past the start of the word (rephrasing the sentence), or typing a
-/// different word in its place. Typing on past the fix itself ends the watch: the fix was kept
-/// (`takeKept`, which teaches the personal slip list).
+/// different word in its place. Typing on past the fix itself ends the watch: the fix was kept so
+/// far. It counts as kept (`takeKept`, which teaches the personal slip list) only once the field is
+/// done with (focus left, or the field emptied): until then the user may still go back, delete it
+/// and type the word as it was (`FixRetypeWatch`, then `forgetKept`).
 ///
 /// Pure state; `AutocorrectFollowUp` feeds it the fix, the undo, and every read.
 public struct FixRejectionWatch<Field: Hashable & Sendable>: Sendable {
@@ -24,14 +26,22 @@ public struct FixRejectionWatch<Field: Hashable & Sendable>: Sendable {
         var anchorIsStem: Bool
         var word: String
         var fix: String
+        /// What followed the word when the fix went in: a fix made after the next word was typed
+        /// ("nata jelly" → "that jelly") already has text after it, which is no sign it was kept.
+        var trailing: String
         var undone = false
         /// Undone, and the last read showed the word intact with a boundary after it.
         var kept = false
     }
 
     private var watch: Watch?
-    /// The last fix the user typed on past without undoing it, until taken.
-    private var keptFix: (word: String, fix: String)?
+    /// The fixes the user typed on past without undoing them, in the field `keptField`: kept once
+    /// the field is done with.
+    private var pendingKept: [(word: String, fix: String)] = []
+    private var keptField: Field?
+    /// Kept fixes due to be reported (`takeKept`).
+    private var keptDue: [(word: String, fix: String)] = []
+    static var maxPendingKept: Int { 32 }
     /// The fix of the last clean rejection returned.
     public private(set) var lastRejectedFix: String?
     static var anchorLength: Int { 32 }
@@ -39,14 +49,19 @@ public struct FixRejectionWatch<Field: Hashable & Sendable>: Sendable {
     public init() {}
 
     public var isWatching: Bool { watch != nil }
-    public var watchedField: Field? { watch?.field }
+    /// The field the watch or the fixes kept so far belong to: leaving it ends them (`leave`).
+    public var watchedField: Field? { watch?.field ?? keptField }
 
     /// An automatic fix replaced `word + trailing` at the end of `beforeFix` with `fix + trailing`.
+    /// A fix that only changed capitals is not watched: undoing or retyping it is no spelling verdict
+    /// (`UndoneFix`), and keeping it teaches no slip.
     public mutating func fixApplied(field: Field, beforeFix: String, word: String, fix: String, trailing: String) {
+        guard !UndoneFix.isCaseOnly(word, fix) else { watch = nil; return }
         let stem = Self.norm(String(beforeFix.dropLast(word.count + trailing.count)))
         let anchorIsStem = stem.count <= Self.anchorLength
         watch = Watch(field: field, anchor: anchorIsStem ? stem : String(stem.suffix(Self.anchorLength)),
-                      anchorIsStem: anchorIsStem, word: Self.norm(word), fix: Self.norm(fix))
+                      anchorIsStem: anchorIsStem, word: Self.norm(word), fix: Self.norm(fix),
+                      trailing: Self.norm(trailing))
     }
 
     /// Backspace straight after the fix restored `word`.
@@ -59,6 +74,9 @@ public struct FixRejectionWatch<Field: Hashable & Sendable>: Sendable {
 
     /// A read of the field. Returns the word when this read completes a clean rejection.
     public mutating func update(field: Field, before: String) -> String? {
+        if let kf = keptField, kf != field || before.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            flushKept()  // another field, or this one emptied (message sent)
+        }
         guard var w = watch else { return nil }
         guard w.field == field else { return leave() }
         let b = Self.norm(before)
@@ -70,13 +88,16 @@ public struct FixRejectionWatch<Field: Hashable & Sendable>: Sendable {
             guard b.hasPrefix(w.anchor) else { return drop() }
             rest = b.dropFirst(w.anchor.count)
         } else {
-            guard let r = b.range(of: w.anchor, options: .backwards) else { return drop() }
-            rest = b[r.upperBound...]
+            guard let found = Self.restAfterAnchor(in: b, anchor: w.anchor, word: w.word, fix: w.fix) else { return drop() }
+            rest = found
         }
         // The fix is still in place: wait while it is the last word; typed on past it, it was kept.
         if !w.undone, Self.startsWord(rest, w.fix) {
-            guard Self.wordFollows(rest.dropFirst(w.fix.count)) else { return nil }
-            keptFix = (w.word, w.fix)
+            let after = rest.dropFirst(w.fix.count)
+            // Only text typed past what was already there counts (deleting back over it is waiting too).
+            if w.trailing.hasPrefix(after) { return nil }
+            guard Self.wordFollows(after) else { return nil }
+            noteKept(field: w.field, word: w.word, fix: w.fix)
             return drop()
         }
         if Self.startsWord(rest, w.word) {
@@ -102,8 +123,35 @@ public struct FixRejectionWatch<Field: Hashable & Sendable>: Sendable {
         return drop()  // something else typed in its place
     }
 
+    /// The text after the anchor in `b`. Where the anchor's text comes up more than once (repeated
+    /// text, a pasted copy), the latest place followed by the fix or the word (whole, or partly deleted)
+    /// is the one; with none like that, the latest place.
+    static func restAfterAnchor(in b: String, anchor: String, word: String, fix: String) -> Substring? {
+        var places: [Substring] = []
+        var searchEnd = b.endIndex
+        while let r = b.range(of: anchor, options: .backwards, range: b.startIndex..<searchEnd) {
+            places.append(b[r.upperBound...])
+            guard r.lowerBound > b.startIndex else { break }
+            searchEnd = b.index(before: r.upperBound)
+        }
+        guard let latest = places.first else { return nil }
+        let lowerWord = word.lowercased()
+        return places.first { rest in
+            startsWord(rest, fix) || startsWord(rest, word)
+                || (!rest.isEmpty && (lowerWord.hasPrefix(rest.lowercased()) || fix.hasPrefix(rest)))
+        } ?? latest
+    }
+
+    /// The fix was rejected another way (`FixRetypeWatch`): a watch on it ends without counting again.
+    public mutating func cancel(word: String, fix: String) {
+        guard let w = watch, w.word.lowercased() == Self.norm(word).lowercased(),
+              w.fix.lowercased() == Self.norm(fix).lowercased() else { return }
+        watch = nil
+    }
+
     /// Focus left the field: an undone word still kept counts. Ends the watch.
     public mutating func leave() -> String? {
+        flushKept()
         guard let w = watch else { return nil }
         watch = nil
         guard w.undone && w.kept else { return nil }
@@ -111,13 +159,39 @@ public struct FixRejectionWatch<Field: Hashable & Sendable>: Sendable {
         return w.word
     }
 
-    public mutating func reset() { watch = nil; keptFix = nil }
+    public mutating func reset() {
+        watch = nil
+        pendingKept = []
+        keptField = nil
+        keptDue = []
+    }
 
-    /// The automatic fix the user kept (typed on past it, never undone): the word as typed and
-    /// the fix. Returned once.
-    public mutating func takeKept() -> (word: String, fix: String)? {
-        defer { keptFix = nil }
-        return keptFix
+    /// The automatic fixes the user kept (typed on past them, never undone, and still there when the
+    /// field was done with): the word as typed and the fix. Each returned once.
+    public mutating func takeKept() -> [(word: String, fix: String)] {
+        defer { keptDue = [] }
+        return keptDue
+    }
+
+    /// The fix was rejected after all (deleted and typed back as it was): it isn't kept.
+    public mutating func forgetKept(word: String, fix: String) {
+        let w = Self.norm(word).lowercased(), f = Self.norm(fix).lowercased()
+        if let i = pendingKept.firstIndex(where: { $0.word.lowercased() == w && $0.fix.lowercased() == f }) {
+            pendingKept.remove(at: i)
+        }
+    }
+
+    private mutating func noteKept(field: Field, word: String, fix: String) {
+        if keptField != field { flushKept() }
+        keptField = field
+        pendingKept.append((word, fix))
+        if pendingKept.count > Self.maxPendingKept { keptDue.append(pendingKept.removeFirst()) }
+    }
+
+    private mutating func flushKept() {
+        keptDue += pendingKept
+        pendingKept = []
+        keptField = nil
     }
 
     private mutating func finish() -> String? {

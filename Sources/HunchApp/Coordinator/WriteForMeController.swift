@@ -132,6 +132,12 @@ final class WriteForMeController: WriteForMePanelDelegate {
     /// instead of guessing the mode for the caret's paragraph.
     func start(boosting: Dictated? = nil) {
         guard !panel.isVisible, !starting else { return }
+        // The last draft is still going in (delete, paste, clipboard held): a second flow would share the
+        // clipboard staging and could save the draft as "the user's clipboard".
+        guard !inserting else {
+            NSSound.beep()
+            return
+        }
         starting = true
         let pressedAt = ContinuousClock.now
         coordinator.requestContextNow()
@@ -652,7 +658,7 @@ final class WriteForMeController: WriteForMePanelDelegate {
             let cleared = await awaitRead(of: field, since: posted, timeout: Self.landWait, trace: &trace,
                                           until: { range.isCleared(before: $0.before, after: $0.after) },
                                           changedFrom: fresh, settle: Self.settleWait,
-                                          settled: { range.isGoneFromCaret(before: $0.before, after: $0.after) })
+                                          settled: { !range.deletesPiecewise && range.isGoneFromCaret(before: $0.before, after: $0.after) })
             if cleared == nil {
                 Self.log("deletes not seen in the field: \(trace.line) expected before=\(range.textBefore.count) "
                          + "after=\(range.textAfter.count) deleted=\(range.deleteBackward)+\(range.deleteForward) "

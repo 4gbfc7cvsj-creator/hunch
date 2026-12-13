@@ -56,10 +56,14 @@ public struct UnsettledSpan<Field: Hashable & Sendable>: Sendable {
     /// A read of the field. `checkWords` false (a suggestion was just taken, the caret is mid-line):
     /// the finished words are settled without a look; waiting words can still be chosen.
     /// `finding` gets the text up to and including a word's first space after it.
-    public mutating func read(field: Field, before: String, checkWords: Bool = true,
+    /// `settledThrough`: the first this many characters of `before` are settled without a look (a
+    /// suggestion just taken ends there: its words are the model's), while words typed after them are
+    /// looked at as usual.
+    public mutating func read(field: Field, before: String, checkWords: Bool = true, settledThrough: Int? = nil,
                               finding: (String) -> CorrectionFinding?) -> Step? {
         if self.field != field { waiting = [] }
         follow(field: field, before: before)
+        if let n = settledThrough, n > 0, n <= before.count { settle(through: String(before.prefix(n)), before: before) }
         // Return (or Send) approves what is shown: words before a line break are settled as typed.
         if let lineBreak = unchecked.lastIndex(where: \.isNewline) {
             unchecked = String(unchecked[unchecked.index(after: lineBreak)...])

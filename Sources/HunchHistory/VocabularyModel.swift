@@ -21,6 +21,9 @@ public struct VocabEntry: Codable, Sendable, Equatable {
     public var contexts: [String: Float] = [:]
     /// Positive mass by app key (see `AppKey`), at most 6 keys.
     public var apps: [String: Float] = [:]
+    /// Positive mass by conversation (hashed `ConversationKey`; never the title), at most 8 keys.
+    /// Recorded only while window titles are allowed as context.
+    public var conversations: [String: Float] = [:]
     /// Negative mass by context key, at most 4 keys.
     public var negContexts: [String: Float] = [:]
     public var active: Bool = false
@@ -52,7 +55,7 @@ public struct VocabEntry: Codable, Sendable, Equatable {
 
     private enum CodingKeys: String, CodingKey {
         case text, positive, negative, posMass, negMass, days, fields, lastSeen, asOf, contexts, negContexts, apps,
-             active, origin, blocked, skips, rejections, likelyTypo, typoAllowed, typoChecked
+             conversations, active, origin, blocked, skips, rejections, likelyTypo, typoAllowed, typoChecked
     }
 
     /// Files written before `origin`/`blocked` existed still decode (defaults apply).
@@ -70,6 +73,7 @@ public struct VocabEntry: Codable, Sendable, Equatable {
         contexts = try c.decodeIfPresent([String: Float].self, forKey: .contexts) ?? [:]
         negContexts = try c.decodeIfPresent([String: Float].self, forKey: .negContexts) ?? [:]
         apps = try c.decodeIfPresent([String: Float].self, forKey: .apps) ?? [:]
+        conversations = try c.decodeIfPresent([String: Float].self, forKey: .conversations) ?? [:]
         active = try c.decodeIfPresent(Bool.self, forKey: .active) ?? false
         origin = try c.decodeIfPresent(Origin.self, forKey: .origin) ?? .learned
         blocked = try c.decodeIfPresent(Bool.self, forKey: .blocked) ?? false
@@ -81,7 +85,7 @@ public struct VocabEntry: Codable, Sendable, Equatable {
     }
 
     static let halfLifeDays: Double = 30
-    static let maxDays = 10, maxFields = 8, maxContexts = 6, maxNegContexts = 4, maxApps = 6
+    static let maxDays = 10, maxFields = 8, maxContexts = 6, maxNegContexts = 4, maxApps = 6, maxConversations = 8
     /// Net mass at which the weight reaches about 63%.
     static let saturation: Float = 2.5
 
@@ -107,6 +111,7 @@ public struct VocabEntry: Codable, Sendable, Equatable {
         for k in contexts.keys { contexts[k]! *= f }
         for k in negContexts.keys { negContexts[k]! *= f }
         for k in apps.keys { apps[k]! *= f }
+        for k in conversations.keys { conversations[k]! *= f }
         asOf = now
     }
 
@@ -197,6 +202,8 @@ public struct VocabEntry: Codable, Sendable, Equatable {
         for (k, v) in other.negContexts { negContexts[k, default: 0] += v }
         for (k, v) in other.apps { apps[k, default: 0] += v }
         Self.trim(&apps, to: Self.maxApps)
+        for (k, v) in other.conversations { conversations[k, default: 0] += v }
+        Self.trim(&conversations, to: Self.maxConversations)
         Self.trim(&contexts, to: Self.maxContexts)
         Self.trim(&negContexts, to: Self.maxNegContexts)
     }
@@ -214,10 +221,14 @@ public struct VocabularyModel: Codable, Sendable, Equatable {
     public var replies = LearnedReplies()
     /// How often the user types each chat shorthand against its long form (suggestions use their own).
     public var shorthand = ShorthandHabits()
+    /// How the user writes chat messages (capitals, ending periods, "!"), for dictation in chats.
+    public var chatHabits = ChatHabits()
+    /// How often the user puts each emoji in, for ranking the ":" search.
+    public var emoji = EmojiUsage()
     /// Maximum entries kept; not persisted.
     public var capacity = 5000
 
-    private enum CodingKeys: String, CodingKey { case entries, lastConsolidated, style, slips, replies, shorthand }
+    private enum CodingKeys: String, CodingKey { case entries, lastConsolidated, style, slips, replies, shorthand, chatHabits, emoji }
 
     /// One-offs stay in memory only: entries with fewer than `VocabEntry.minPersistedPositive`
     /// positive confirmations are left out of the encoded snapshot (so they never reach disk).
@@ -231,6 +242,8 @@ public struct VocabularyModel: Codable, Sendable, Equatable {
         if !slips.isEmpty { try c.encode(slips, forKey: .slips) }
         if !replies.questions.isEmpty { try c.encode(replies, forKey: .replies) }
         if !shorthand.isEmpty { try c.encode(shorthand, forKey: .shorthand) }
+        if !chatHabits.isEmpty { try c.encode(chatHabits, forKey: .chatHabits) }
+        if !emoji.isEmpty { try c.encode(emoji, forKey: .emoji) }
     }
 
     public init(from decoder: Decoder) throws {
@@ -241,6 +254,8 @@ public struct VocabularyModel: Codable, Sendable, Equatable {
         slips = try c.decodeIfPresent([String: SlipRecord].self, forKey: .slips) ?? [:]
         replies = try c.decodeIfPresent(LearnedReplies.self, forKey: .replies) ?? LearnedReplies()
         shorthand = (try? c.decodeIfPresent(ShorthandHabits.self, forKey: .shorthand)) ?? ShorthandHabits()
+        chatHabits = (try? c.decodeIfPresent(ChatHabits.self, forKey: .chatHabits)) ?? ChatHabits()
+        emoji = (try? c.decodeIfPresent(EmojiUsage.self, forKey: .emoji)) ?? EmojiUsage()
     }
 
     public init() {}
@@ -262,13 +277,14 @@ public struct VocabularyModel: Codable, Sendable, Equatable {
     // MARK: Recording
 
     public mutating func apply(_ event: LearningEvent, now: Date, scorer: VocabularyScorer = VocabularyScorer(),
-                          appKey: String? = nil, spelling: (@Sendable (String) -> Bool?)? = nil,
+                          appKey: String? = nil, conversation: String? = nil, spelling: (@Sendable (String) -> Bool?)? = nil,
                           likelyTypo: (@Sendable (String) -> Bool?)? = nil) {
         let fk = FieldKey.hash(pid: Int32(event.field.pid), element: event.field.elementHash)
         func learn(_ cands: [VocabularyScorer.Candidate]) {
             for c in cands where Self.spelledOK(c.text, spelling) {
                 recordPositive(text: c.text, credit: c.credit, contextKey: scorer.contextKey(c.context),
-                               fieldKey: fk, now: now, appKey: appKey, likelyTypo: likelyTypo)
+                               fieldKey: fk, now: now, appKey: appKey, conversation: conversation,
+                               likelyTypo: likelyTypo)
             }
         }
         switch event.kind {
@@ -285,12 +301,13 @@ public struct VocabularyModel: Codable, Sendable, Equatable {
         case let .correctionSkipped(word):
             // Straight in: the scorer would drop it as misspelled-looking, which it is by definition.
             recordPositive(text: word, credit: 1, contextKey: nil, fieldKey: fk, now: now, appKey: appKey,
-                           likelyTypo: likelyTypo)
+                           conversation: conversation, likelyTypo: likelyTypo)
             entries[Self.key(word)]?.skips += 1
         case let .fixRejected(word):
             let k = Self.key(word)
             let wasActive = entries[k]?.active ?? false
-            recordPositive(text: word, credit: 1, contextKey: nil, fieldKey: fk, now: now, appKey: appKey)
+            recordPositive(text: word, credit: 1, contextKey: nil, fieldKey: fk, now: now, appKey: appKey,
+                           conversation: conversation)
             if var e = entries[k], !e.blocked {
                 e.skips += 1
                 e.rejections += 1
@@ -333,8 +350,9 @@ public struct VocabularyModel: Codable, Sendable, Equatable {
     }
 
     /// `likelyTypo`: checked when the entry is about to become active (`blockIfLikelyTypo`).
+    /// `conversation`: the hashed `ConversationKey` the word was typed in, when known.
     public mutating func recordPositive(text: String, credit: Float, contextKey: String?, fieldKey: UInt32,
-                                        now: Date, appKey: String? = nil,
+                                        now: Date, appKey: String? = nil, conversation: String? = nil,
                                         likelyTypo: (@Sendable (String) -> Bool?)? = nil) {
         let k = Self.key(text)
         guard !k.isEmpty else { return }
@@ -351,6 +369,10 @@ public struct VocabularyModel: Codable, Sendable, Equatable {
         if let a = appKey, !a.isEmpty {
             e.apps[a, default: 0] += credit
             VocabEntry.trim(&e.apps, to: VocabEntry.maxApps)
+        }
+        if let v = conversation, !v.isEmpty {
+            e.conversations[v, default: 0] += credit
+            VocabEntry.trim(&e.conversations, to: VocabEntry.maxConversations)
         }
         if let c = contextKey {
             e.contexts[c, default: 0] += credit

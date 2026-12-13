@@ -135,7 +135,7 @@ extension ModelIntegrationTests {
         }
     }
 
-    /// Kept field prompts (`PromptCacheSwitches.fieldCache`, e.g. HUNCH_FIELD_PROMPT_CACHE=1): switching
+    /// Kept field prompts (`PromptCacheSwitches.fieldCache`, on unless HUNCH_FIELD_PROMPT_CACHE=0): switching
     /// to another field keeps the first field's prompt; switching back swaps it in whole, with its row.
     @Test func keptPromptsComeBackForTheirField() async throws {
         let model = SharedModel.shared

@@ -1,4 +1,5 @@
 import Foundation
+import HunchCore
 
 /// A single suggestion candidate.
 public struct EmojiMatch: Sendable, Equatable {
@@ -11,6 +12,9 @@ public struct EmojiMatch: Sendable, Equatable {
 }
 
 public enum EmojiSearch {
+    /// Smallest decayed use count that moves an emoji up (one use about a month ago).
+    public static let usedMinimum = 0.5
+
     /// Case-insensitive search over aliases, English names, the user's other-language names
     /// and the OS picker's English keywords. Ranking: exact alias, alias prefix, name-word
     /// prefix, substring, then keywords (exact, then 3+ letter prefix) by the picker's weight.
@@ -18,9 +22,12 @@ public enum EmojiSearch {
     /// matches (":lol" -> 🤣 before 🍭). Ties broken by neutral-before-gendered, popularity,
     /// shorter name, then index order.
     /// `limit` counts base emoji; skin-tone/gender variants of one base are adjacent.
+    /// `usage`: the user's own emoji (`EmojiKey.key` → decayed use count). Matches the user puts in
+    /// (count at least `usedMinimum`) move to the top, most used first; the rest keep their order.
     public static func query(
         _ term: String, limit: Int,
         preferences: EmojiPreferences = .default,
+        usage: [String: Double] = [:],
         index: EmojiIndex = .shared
     ) -> [EmojiMatch] {
         guard limit > 0 else { return [] }
@@ -101,6 +108,21 @@ public enum EmojiSearch {
             if a.3 != b.3 { return a.3 < b.3 }
             if a.4 != b.4 { return a.4 < b.4 }
             return a.5 < b.5
+        }
+        if !usage.isEmpty {
+            // Stable: used matches first by count, everything else in the order above. Within the strong
+            // matches (alias, name prefix, exact keyword: tier 4 or better) and then within the weak ones, so
+            // an emoji used often but matched only loosely never moves above the exact match for the code.
+            func reorder(_ part: ArraySlice<(Int, Int, Int, Int, Int, Int)>) -> [(Int, Int, Int, Int, Int, Int)] {
+                part.enumerated().map { (offset, h) -> (Double, Int, (Int, Int, Int, Int, Int, Int)) in
+                    let used = usage[EmojiKey.key(index.entries[h.5].emoji)] ?? 0
+                    return (used >= usedMinimum ? used : 0, offset, h)
+                }
+                .sorted { a, b in a.0 != b.0 ? a.0 > b.0 : a.1 < b.1 }
+                .map(\.2)
+            }
+            let split = hits.firstIndex { $0.0 > 4 } ?? hits.endIndex
+            hits = reorder(hits[..<split]) + reorder(hits[split...])
         }
 
         var result: [EmojiMatch] = []

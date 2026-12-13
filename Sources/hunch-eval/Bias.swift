@@ -126,7 +126,11 @@ private func biasExperiment(modelPath: String, configPath: String, vocabPath: St
     guard let cdata = FileManager.default.contents(atPath: casesPath), let ctext = String(data: cdata, encoding: .utf8) else {
         throw EvalError("cannot read cases at \(casesPath)")
     }
-    let cases = try ctext.split(separator: "\n").filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty }
+    // Blank lines and `#` comments are skipped, as in the other cases files.
+    let cases = try ctext.split(separator: "\n").filter {
+        let line = $0.trimmingCharacters(in: .whitespaces)
+        return !line.isEmpty && !line.hasPrefix("#")
+    }
         .map { try JSONDecoder().decode(BiasCase.self, from: Data($0.utf8)) }
     let normal = try loadPhrases(path: phrasesPath).filter {
         $0.expect != nil && !$0.tags.contains("typo") && !$0.tags.contains("rare") && !$0.tags.contains("zh")

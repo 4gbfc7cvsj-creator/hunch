@@ -4,7 +4,7 @@ import Foundation
 
 /// The kinds of macro, each with its own trigger character.
 public enum MacroKind: String, Codable, Sendable, CaseIterable, Identifiable {
-    case math, units, dates, snippets, commands, ask
+    case math, units, dates, snippets, commands, ask, online
     public var id: String { rawValue }
 
     public var title: String {
@@ -15,6 +15,7 @@ public enum MacroKind: String, Codable, Sendable, CaseIterable, Identifiable {
         case .snippets: "Snippets"
         case .commands: "Model commands"
         case .ask: "Ask a model"
+        case .online: "Online macros"
         }
     }
 }
@@ -161,11 +162,31 @@ public struct MacroSettings: Codable, Sendable, Equatable {
     public var kindsOn: [String: Bool]
     public var snippets: [MacroSnippet]
     public var commands: [ModelMacro]
+    /// GIF search sends the query to KLIPY: nil until the first `/gif` asks, then the answer.
+    public var gifsAllowed: Bool?
+    /// Currency in unit conversion fetches exchange rates from Frankfurter: nil until the first
+    /// currency query asks, then the answer (false: currency is off).
+    public var currencyAllowed: Bool?
+    /// `/syn` and `/ant` send the word to Datamuse: nil until the first lookup asks, then the answer.
+    public var synonymsAllowed: Bool?
+    /// Where `/map` links go.
+    public var mapProvider: MapProvider
 
     public static let defaultTrigger = "/"
+    /// The word typed after the GIF search trigger, then a space and the search (`/gif cats`).
+    public static let gifKeyword = "gif"
+    /// Online macros' other keywords: synonyms, antonyms, a map link (`/syn happy`, `/map taipei 101`).
+    public static let synonymKeyword = "syn"
+    public static let antonymKeyword = "ant"
+    public static let mapKeyword = "map"
 
     public init(enabled: Bool = true, triggers: [String: String] = [:], kindsOn: [String: Bool] = [:],
-                snippets: [MacroSnippet] = [], commands: [ModelMacro] = ModelMacro.builtIns) {
+                snippets: [MacroSnippet] = [], commands: [ModelMacro] = ModelMacro.builtIns, gifsAllowed: Bool? = nil,
+                currencyAllowed: Bool? = nil, synonymsAllowed: Bool? = nil, mapProvider: MapProvider = .apple) {
+        self.gifsAllowed = gifsAllowed
+        self.currencyAllowed = currencyAllowed
+        self.synonymsAllowed = synonymsAllowed
+        self.mapProvider = mapProvider
         self.enabled = enabled
         self.triggers = triggers
         self.kindsOn = kindsOn
@@ -211,7 +232,8 @@ public struct MacroSettings: Codable, Sendable, Equatable {
         return !c.isLetter && !c.isNumber && !c.isWhitespace && !unusableTriggerSymbols.contains(c)
     }
 
-    private enum CodingKeys: String, CodingKey { case enabled, triggers, kindsOn, snippets, commands }
+    private enum CodingKeys: String, CodingKey { case enabled, triggers, kindsOn, snippets, commands, gifsAllowed, currencyAllowed,
+                                                synonymsAllowed, mapProvider }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -226,6 +248,28 @@ public struct MacroSettings: Codable, Sendable, Equatable {
         }
         snippets = try c.decodeIfPresent([MacroSnippet].self, forKey: .snippets) ?? []
         commands = try c.decodeIfPresent([ModelMacro].self, forKey: .commands) ?? ModelMacro.builtIns
+        gifsAllowed = try c.decodeIfPresent(Bool.self, forKey: .gifsAllowed)
+        currencyAllowed = try c.decodeIfPresent(Bool.self, forKey: .currencyAllowed)
+        synonymsAllowed = try c.decodeIfPresent(Bool.self, forKey: .synonymsAllowed)
+        mapProvider = (try? c.decodeIfPresent(MapProvider.self, forKey: .mapProvider)) ?? .apple
+    }
+}
+
+/// The online lookups that ask before their first use (GIF search has its own grid question).
+public enum OnlineLookup: String, Sendable, Equatable {
+    case currency, synonyms
+}
+
+/// Where `/map` links open.
+public enum MapProvider: String, Codable, Sendable, CaseIterable, Identifiable {
+    case apple, google
+    public var id: String { rawValue }
+
+    public var title: String {
+        switch self {
+        case .apple: "Apple Maps"
+        case .google: "Google Maps"
+        }
     }
 }
 
@@ -287,6 +331,29 @@ public enum MacroNames {
             out.append(b)
         }
         return out
+    }
+
+    /// A name to type for a snippet made from `text` (a learned reply): its first words in lowercase,
+    /// letters and digits only, joined by "-", at most 24 characters, made unique against `taken` with a
+    /// number ("on-my-way-2"). Text with no letters or digits gives "reply".
+    public static func suggestedName(for text: String, taken: [String]) -> String {
+        let words = text.lowercased()
+            .replacingOccurrences(of: "'", with: "").replacingOccurrences(of: "\u{2019}", with: "")
+            .components(separatedBy: CharacterSet.alphanumerics.inverted)
+            .filter { !$0.isEmpty }
+        var base = ""
+        for w in words {
+            let next = base.isEmpty ? w : base + "-" + w
+            if next.count > 20 { break }
+            base = next
+            if base.split(separator: "-").count == 3 { break }
+        }
+        if base.isEmpty { base = words.first.map { String($0.prefix(20)) } ?? "reply" }
+        let lowered = Set(taken.map { $0.lowercased() })
+        guard lowered.contains(base) else { return base }
+        var n = 2
+        while lowered.contains("\(base)-\(n)") { n += 1 }
+        return "\(base)-\(n)"
     }
 
     /// Why `name` can't be saved, or nil. `taken`: the other names (any kind) on the same trigger.

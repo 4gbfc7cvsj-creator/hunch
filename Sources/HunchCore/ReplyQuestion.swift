@@ -27,6 +27,18 @@ public enum ReplyQuestion {
         return Array(run.suffix(maxLines))
     }
 
+    /// Whether the newest labeled line on screen is mine ("Me: …"): nobody is waiting for a reply.
+    /// False when no line is labeled (the speaker is unknown) or the newest is someone else's.
+    public static func newestIsMine(screen: String?) -> Bool {
+        guard let screen else { return false }
+        for line in screen.split(separator: "\n").reversed() {
+            guard let (label, text) = labeled(line) else { continue }
+            if label != meLabel, label.first?.isUppercase != true || isListOrStatus(text) { continue }
+            return label == meLabel
+        }
+        return false
+    }
+
     /// "Me" (`ChatSides.meLabel`, HunchScreen).
     static let meLabel = "Me"
 

@@ -157,6 +157,8 @@ public enum SettingsSearch {
         Entry("macros.ask", "Ask a Model", section: "Category",
               keywords: ["direct prompts", "prefix", "prompt", "online", "openai", "anthropic", "claude", "gemini",
                          "deepseek", "openrouter", "api key", "ask"]),
+        Entry("macros.online", "Online Macros", section: "Category",
+              keywords: ["gif", "gifs", "giphy", "klipy", "search", "animated", "online", "api key"]),
     ]
 
     private static let general: [Entry] = [

@@ -269,7 +269,8 @@ struct DynamicPowerSection: View {
             } minimumValueLabel: { Text("10%") } maximumValueLabel: { Text("100%") }
         }
         signal("Memory pressure", use: \.dynamicPower.useMemory,
-               summary: "Efficiency at \(dynamic.memoryLevel.rawValue.capitalized)") {
+               summary: "Efficiency at \(dynamic.memoryLevel.rawValue.capitalized)"
+                   + (dynamic.memoryLevel == .critical ? "" : " or worse")) {
             Slider(value: level(\.dynamicPower.memoryLevel, Self.memoryLevels),
                    in: 0...Double(Self.memoryLevels.count - 1), step: 1) {
                 EmptyView()

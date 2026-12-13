@@ -17,6 +17,8 @@ public protocol PasteboardAccess: AnyObject {
     func snapshot() -> PasteboardSnapshot
     /// Replaces the contents with `text` marked transient + concealed; returns the new change count.
     func writeTransient(_ text: String) -> Int?
+    /// Replaces the contents with one item of these representations, marked transient + concealed.
+    func writeTransient(entries: [PasteboardSnapshot.Entry]) -> Int?
     func restore(_ snapshot: PasteboardSnapshot)
 }
 
@@ -42,6 +44,18 @@ public final class SystemPasteboard: PasteboardAccess {
         let item = NSPasteboardItem()
         guard item.setString(text, forType: .string),
               item.setData(Data(), forType: Self.transientType),
+              item.setData(Data(), forType: Self.concealedType) else { return nil }
+        board.clearContents()
+        guard board.writeObjects([item]) else { return nil }
+        return board.changeCount
+    }
+
+    public func writeTransient(entries: [PasteboardSnapshot.Entry]) -> Int? {
+        let item = NSPasteboardItem()
+        for entry in entries {
+            guard item.setData(entry.data, forType: NSPasteboard.PasteboardType(entry.type)) else { return nil }
+        }
+        guard item.setData(Data(), forType: Self.transientType),
               item.setData(Data(), forType: Self.concealedType) else { return nil }
         board.clearContents()
         guard board.writeObjects([item]) else { return nil }
@@ -78,6 +92,15 @@ public final class ClipboardSwap {
 
     /// Puts `text` on the clipboard. Returns false (with the original contents put back) on failure.
     public func stage(_ text: String) -> Bool {
+        stage { $0.writeTransient(text) }
+    }
+
+    /// Puts one item of these representations (an image file) on the clipboard.
+    public func stage(entries: [PasteboardSnapshot.Entry]) -> Bool {
+        stage { $0.writeTransient(entries: entries) }
+    }
+
+    private func stage(_ write: (any PasteboardAccess) -> Int?) -> Bool {
         restoreTask?.cancel()
         restoreTask = nil
         let original: PasteboardSnapshot
@@ -87,7 +110,7 @@ public final class ClipboardSwap {
             original = board.snapshot()
         }
         pending = nil
-        guard let ours = board.writeTransient(text) else {
+        guard let ours = write(board) else {
             board.restore(original)
             return false
         }

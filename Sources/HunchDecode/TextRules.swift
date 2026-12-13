@@ -76,7 +76,7 @@ enum TextRules {
 
     /// Lowercased abbreviations (without the final period) that do not end a sentence.
     static let abbreviations: Set<String> = [
-        "mr", "mrs", "ms", "dr", "prof", "sr", "jr", "st", "vs", "etc", "e.g", "i.e", "approx", "no",
+        "mr", "mrs", "ms", "dr", "prof", "sr", "jr", "st", "vs", "etc", "e.g", "i.e", "approx", "no",  // "no": see periodEndsSentence
         "fig", "inc", "ltd", "co", "dept", "est", "a.m", "p.m", "u.s", "jan", "feb", "mar", "apr", "jun",
         "jul", "aug", "sep", "sept", "oct", "nov", "dec",
     ]
@@ -95,11 +95,31 @@ enum TextRules {
         if last == "." {
             var start = chars.count - 1
             while start > 0, !chars[start - 1].isWhitespace { start -= 1 }
-            var word = String(chars[start..<(chars.count - 1)]).lowercased()
-            while let first = word.first, !(first.isLetter || first.isNumber) { word.removeFirst() }
-            if abbreviations.contains(word) { return .none }
-            if word.count == 1, word.first?.isLetter == true { return .none }
+            let word = String(chars[start..<(chars.count - 1)])
+            if !periodEndsSentence(after: word, startsSentence: startsSentence(String(chars[..<start]))) { return .none }
         }
         return .tentative
+    }
+
+    /// Whether a period right after `word` (the text since the last space) ends a sentence. Not after an
+    /// abbreviation ("Dr.", "e.g.") or a capital initial ("J."); "no." does, except "No." inside a
+    /// sentence ("see No. 5"), and so does a lowercase letter ("plan b.").
+    static func periodEndsSentence(after word: String, startsSentence: Bool) -> Bool {
+        var w = Substring(word)
+        while let first = w.first, !(first.isLetter || first.isNumber) { w = w.dropFirst() }
+        let lower = w.lowercased()
+        if lower == "no" { return w == "no" || startsSentence }
+        if abbreviations.contains(lower) { return false }
+        if w.count == 1, let c = w.first, c.isLetter { return c.isLowercase }
+        return true
+    }
+
+    /// Whether a word after `preceding` starts a sentence: nothing before it, or a line break or
+    /// sentence end right before it.
+    static func startsSentence(_ preceding: String) -> Bool {
+        var t = Substring(preceding)
+        while let last = t.last, last == " " || last == "\t" { t = t.dropLast() }
+        guard let last = t.last else { return true }
+        return last.isNewline || terminators.contains(last) || fullWidthTerminators.contains(last)
     }
 }

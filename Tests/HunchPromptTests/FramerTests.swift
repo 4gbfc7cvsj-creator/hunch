@@ -254,7 +254,7 @@ private func isOrdered(_ prompt: FramedPrompt) -> Bool {
         #expect(registry.framer(for: unknownBase, override: "chat-prefill-v1").id == "document-v1")
         #expect(registry.framer(for: gemmaInstruct, override: "nope").id == "chat-prefill-i1g1")
         #expect(Set(registry.all.map(\.id)) == Set(["document-v1", "chat-prefill-v1", "document-v2", "chat-prefill-v2", "chat-prefill-v5"]).union((ChatPrefillFramer.Wording.v6Screening + ChatPrefillFramer.Wording.v7Combinations
-            + ChatPrefillFramer.Wording.instructionFraming + ChatPrefillFramer.Wording.vocabularyNotes + ChatPrefillFramer.Wording.dynamicLength).map(\.id)).union((DocumentFramer.Wording.v3Screening + DocumentFramer.Wording.v4Combinations).map(\.id)))
+            + ChatPrefillFramer.Wording.instructionFraming + ChatPrefillFramer.Wording.vocabularyNotes + ChatPrefillFramer.Wording.dynamicLength + ChatPrefillFramer.Wording.lean).map(\.id)).union((DocumentFramer.Wording.v3Screening + DocumentFramer.Wording.v4Combinations).map(\.id)))
         #expect(registry.framer(for: gemmaInstruct, override: "chat-prefill-v2").id == "chat-prefill-v2")
         #expect(registry.framer(for: gemmaInstruct, override: "chat-prefill-i1g1nf").id == "chat-prefill-i1g1nf")
         #expect(ChatPrefillFramer.Wording.i1g1nf.instruction != ChatPrefillFramer.Wording.i1g1.instruction)
@@ -341,5 +341,49 @@ private func isOrdered(_ prompt: FramedPrompt) -> Bool {
                 #expect(!text.contains(banned), "found \(banned) for \(surface)")
             }
         }
+    }
+}
+
+@Suite struct LeanWordingTests {
+    @Test func l1LayoutAndWording() {
+        var input = fullInput
+        input.styleExamples = ["see you soon"]
+        input.vocabulary = ["Hunch"]
+        let prompt = ChatPrefillFramer(.l1).frame(input, profile: gemmaInstruct, budget: 1024, counter: ScalarCounter())
+        #expect(prompt.framerID == "chat-prefill-l1")
+        #expect(isOrdered(prompt))
+        let text = joined(prompt)
+        #expect(text.contains("the words I would most likely type next"))
+        #expect(!text.contains("AI"))
+        #expect(!text.contains("background only"))
+        let samples = try! #require(text.range(of: "see you soon"))
+        let words = try! #require(text.range(of: "Hunch"))
+        let screen = try! #require(text.range(of: "Re: launch plan"))
+        let closing = try! #require(text.range(of: "Continue my text:"))
+        let turnClose = try! #require(text.range(of: "<turn|>", options: .backwards))
+        #expect(words.lowerBound < screen.lowerBound)
+        #expect(samples.lowerBound < screen.lowerBound)
+        #expect(screen.lowerBound < closing.lowerBound)
+        #expect(closing.upperBound <= turnClose.lowerBound)
+        #expect(text.hasSuffix("Hi Sam,\nThanks for the notes. I am"))
+    }
+
+    @Test func l2KeepsOnlyTheInstruction() {
+        let l2 = ChatPrefillFramer.Wording.l2, i1g1 = ChatPrefillFramer.Wording.i1g1
+        #expect(l2.instruction == ChatPrefillFramer.Wording.l1.instruction)
+        #expect(l2.screen == i1g1.screen && l2.samplesBeforeScreen == i1g1.samplesBeforeScreen)
+        #expect(l2.vocabularyLast == i1g1.vocabularyLast && l2.closingLine == nil)
+        let text = joined(ChatPrefillFramer(.l2).frame(fullInput, profile: gemmaInstruct, budget: 1024, counter: ScalarCounter()))
+        #expect(!text.contains("Continue my text:"))
+    }
+
+    @Test func l3CutsTheScreenToItsLastLines() {
+        var input = fullInput
+        input.screenContext = (1...10).map { "line \($0)" }.joined(separator: "\n\n")
+        let text = joined(ChatPrefillFramer(.l3).frame(input, profile: gemmaInstruct, budget: 1024, counter: ScalarCounter()))
+        #expect(!text.contains("line 4\n") && text.contains("line 5\nline 6") && text.contains("line 10"))
+        #expect(!text.contains("AI") && !text.contains("background only") && !text.contains("Stay consistent"))
+        #expect(text.contains("Write only the continuation itself"))
+        #expect(lastLines("a\n\nb", 6) == "a\nb" && lastLines("x", nil) == "x" && lastLines(" \n", 2) == nil)
     }
 }

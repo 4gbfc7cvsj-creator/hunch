@@ -125,7 +125,7 @@ enum AutocorrectPageSnapshot {
                        reason: "", warnings: [], state: .available, byteSize: bytes, isRecommended: recommended)
         }
         models.catalog = [
-            .autocomplete: [row("gemma-4-E4B-it.i1-Q5_K_M.gguf", "Gemma 4 E4B Instruct", 5 * gib + gib / 2, recommended: true),
+            .autocomplete: [row("gemma-4-E2B-it.i1-Q4_K_M.gguf", "Gemma 4 E2B Instruct", 3 * gib + gib / 5, recommended: true),
                             row(OnboardingModel.efficiencyFile ?? "qwen", "Qwen3 1.7B Instruct", gib + gib / 10)],
             .speechToText: [row("ggml-large-v3-turbo-q5_0.bin", "Whisper Large v3 Turbo", gib / 2, recommended: true)],
         ]

@@ -163,3 +163,14 @@ private func record(_ m: inout VocabularyModel, _ word: String, app: String?, i:
     #expect(b.topWords(appKey: "discord", limit: 1).count == 1)
     #expect(b.topWords(appKey: "discord", limit: 0).isEmpty)
 }
+
+@Test func handAddedWordStaysEverywhereOnceTyped() {
+    var m = VocabularyModel()
+    _ = try? m.addManual("Kubernetes", origin: .manual, now: t0)
+    for i in 0..<6 { record(&m, "Kubernetes", app: "discord", i: i) }
+    for i in 0..<6 { record(&m, "Zorblax", app: "discord", i: i) }
+    let places = HistoryService.places(of: m)
+    #expect(places.apps["kubernetes"] == [:])
+    #expect(places.here(appKey: "mail")?.contains("kubernetes") == true)
+    #expect(places.here(appKey: "mail")?.contains("zorblax") == false)
+}

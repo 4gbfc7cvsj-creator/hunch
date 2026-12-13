@@ -86,7 +86,7 @@ import HunchCore
         let caret = CGRect(x: 410, y: 130, width: 1, height: 18)
         let f = SuggestedRepliesBubble.chipFrames(widths: [150, 150, 150], height: 22, caret: caret, field: field,
                                                   layout: .inlineAtCaret, visible: screen)
-        #expect(f[0].minX == caret.maxX + 4)
+        #expect(f[0].minX == caret.minX - SuggestedRepliesBubble.inlineCoverInset)
         #expect(abs(f[0].midY - caret.midY) < 0.01)
         // 2026-11-27: the third reply went to a row under the others. It is cut to the room left instead.
         #expect(f.count == 3 && f.allSatisfy { $0.minY == f[0].minY })
@@ -158,4 +158,12 @@ import HunchCore
     // A wrapping row plays its lines as drawn.
     let rows = SuggestedRepliesBubble.drawnLines(text, font: font, width: exact * 0.6, maxLines: 3)
     #expect(rows.count == 2 && rows.joined(separator: " ") == text)
+}
+
+@Test func boxShadeFromBackgroundThenText() {
+    let dark = RGBAColor(red: 0.13, green: 0.14, blue: 0.16)
+    #expect(SuggestedRepliesBubble.boxShade(FontHint(backgroundColor: dark)) == .dark)
+    #expect(SuggestedRepliesBubble.boxShade(FontHint(textColor: RGBAColor(red: 0.9, green: 0.9, blue: 0.9))) == .dark)
+    #expect(SuggestedRepliesBubble.boxShade(FontHint(backgroundColor: RGBAColor(red: 1, green: 1, blue: 1))) == .light)
+    #expect(SuggestedRepliesBubble.boxShade(nil) == nil)
 }

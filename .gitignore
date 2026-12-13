@@ -32,3 +32,6 @@ eval/reports/
 
 # Local repowise index (trial)
 .repowise/
+
+# GIF search's KLIPY API key, put into release builds by scripts/build-app.sh: never committed
+.klipy-key

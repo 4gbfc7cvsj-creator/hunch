@@ -70,6 +70,21 @@ import Testing
         }
     }
 
+    /// A mail thread keeps one key through replies and forwards; a browser chat keeps it through new
+    /// messages (the unread count in the tab title).
+    @Test func titlesLoseReplyPrefixesAndUnreadCounts() {
+        func key(_ t: String) -> String? { ConversationKey.make(bundleID: "com.apple.mail", urlHost: nil, windowTitle: t) }
+        let base = key("Budget for Q3")
+        #expect(base != nil)
+        for t in ["Re: Budget for Q3", "RE: Re: Fwd: Budget for Q3", "Fw: Budget for Q3", "Re[2]: Budget for Q3",
+                  "AW: Budget for Q3", "(3) Budget for Q3", "(12+) Re: Budget for Q3", "  re:Budget for Q3 "] {
+            #expect(key(t) == base, "\(t)")
+        }
+        #expect(key("Return policy") != key("policy"))   // only "re:" with the colon
+        #expect(key("Re: ") == nil)
+        #expect(key("(2) Inbox") == nil)                  // still generic once cleaned
+    }
+
     @Test func twoNewMessageWindowsShareNoTone() {
         var cache = ThreadToneCache()
         let a = ConversationKey.make(bundleID: "com.apple.mail", urlHost: nil, windowTitle: "New Message", appName: "Mail")

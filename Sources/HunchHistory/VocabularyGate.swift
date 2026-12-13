@@ -30,6 +30,9 @@ public enum VocabularyGate {
         public var leadInContext: String? = nil
         public var sharedWords: [String] = []
         public var midWordPrefix: String? = nil
+        /// Picked from the words typed in this conversation (else from the app's or category's); the
+        /// console's reason then ends in "this chat".
+        public var inConversation = false
 
         /// For the diagnostic console: `lead-in "tell"`, `topic {contract, renewal}`, `mid-word "mi"`.
         public var reason: String {
@@ -39,6 +42,7 @@ public enum VocabularyGate {
                 parts.append("topic {\(sharedWords.joined(separator: ", "))}")
             }
             if let p = midWordPrefix { parts.append("mid-word \"\(p)\"") }
+            if inConversation { parts.append("this chat") }
             return parts.joined(separator: " + ")
         }
     }

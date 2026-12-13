@@ -132,8 +132,9 @@ extension ChatSides {
                 let gapBefore = { (j: Int) -> CGFloat in
                     lines[members[j]].rect.minY - (j == 0 ? lines[header] : lines[members[j - 1]]).rect.maxY
                 }
+                // The sent message's own first line is never a header remnant.
                 if let cut = (0...start).last(where: {
-                    gapBefore($0) > h * missedHeaderGap || isHeaderRemnant(lines[members[$0]].text)
+                    gapBefore($0) > h * missedHeaderGap || ($0 < start && isHeaderRemnant(lines[members[$0]].text))
                 }) {
                     groups[k].lines = Array(members[..<cut])
                     let remnant = isHeaderRemnant(lines[members[cut]].text) ? members[cut] : nil
@@ -147,7 +148,8 @@ extension ChatSides {
             }
             // Keep groups in reading order (split-off ones go right after the group they came from).
             let order = groups.indices.sorted {
-                (groups[$0].header ?? groups[$0].lines.first ?? 0) < (groups[$1].header ?? groups[$1].lines.first ?? 0)
+                (groups[$0].header ?? groups[$0].lines.first ?? groups[$0].remnant ?? 0)
+                    < (groups[$1].header ?? groups[$1].lines.first ?? groups[$1].remnant ?? 0)
             }
             groups = order.map { groups[$0] }
             confirmed = Set(order.indices.filter { confirmed.contains(order[$0]) })
@@ -319,7 +321,9 @@ extension ChatSides {
     /// not a header, but a sign one sits there.
     static func isHeaderRemnant(_ line: String) -> Bool {
         let t = line.trimmingCharacters(in: .whitespaces)
-        return t.count <= 16 && t.wholeMatch(of: /(?i)(?:.*[\s\d])?[ap]\.?m\.?/) != nil
+        // A time with at most one stray character read before it ("V0 PM", "v 2:2 PM", "x0PM"): a short
+        // message with a time in it ("see you at 5 pm", "ok 5 pm") or "I am" is a message, not a remnant.
+        return t.count <= 16 && t.wholeMatch(of: /(?i)\S?\s?[\d:]{1,5}\s?[ap]\.?m\.?/) != nil
     }
 
     /// The name part of a header's text, letters and digits lowercased; "" when too little was read.

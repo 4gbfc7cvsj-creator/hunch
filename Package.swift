@@ -46,6 +46,8 @@ let package = Package(
         .target(name: "HunchShell", dependencies: ["HunchCore"]),
         // Inline macros: a trigger and a query (math, units, dates, snippets, model commands). Pure.
         .target(name: "HunchMacros", dependencies: ["HunchCore"]),
+        // GIF search (online, opt-in): KLIPY requests and parsing, and where a GIF goes in as an image.
+        .target(name: "HunchGIF"),
 
         // Executables.
         .executableTarget(
@@ -53,7 +55,7 @@ let package = Package(
             dependencies: [
                 "HunchCore", "HunchPolicy", "HunchPrompt", "HunchText", "HunchSession", "HunchDecode", "HunchModels",
                 "HunchLlama", "HunchEngine", "HunchEndpoint", "HunchFocus", "HunchInput", "HunchOverlay", "HunchSettingsStore", "HunchScreen", "HunchHistory", "HunchEmoji", "HunchShell",
-                "HunchWhisper", "HunchMacros",
+                "HunchWhisper", "HunchMacros", "HunchGIF",
             ]
         ),
         .executableTarget(
@@ -74,6 +76,7 @@ let package = Package(
         .testTarget(name: "HunchEmojiTests", dependencies: ["HunchEmoji", "HunchCore"]),
         .testTarget(name: "HunchShellTests", dependencies: ["HunchShell", "HunchCore"]),
         .testTarget(name: "HunchMacrosTests", dependencies: ["HunchMacros", "HunchCore"]),
+        .testTarget(name: "HunchGIFTests", dependencies: ["HunchGIF"]),
         .testTarget(name: "HunchFocusTests", dependencies: ["HunchFocus", "HunchPolicy", "HunchCore"]),
         .testTarget(name: "HunchOverlayTests", dependencies: ["HunchOverlay", "HunchCore"]),
         .testTarget(name: "HunchInputTests", dependencies: ["HunchInput", "HunchCore"]),

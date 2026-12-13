@@ -130,7 +130,9 @@ enum TypoDetector {
 
     /// The lowercase word to look up, or nil when this token must never be treated as a typo.
     /// `minLetters`: shorter words are never checked (2 only where the model picks the fix).
-    static func checkable(_ rawToken: String, known: Set<String>, minLetters: Int = 3) -> String? {
+    /// `checksSlang`: a word on `slang` is checked too (clear chat shorthand where it isn't allowed,
+    /// which only the model may fix).
+    static func checkable(_ rawToken: String, known: Set<String>, minLetters: Int = 3, checksSlang: Bool = false) -> String? {
         let token = normalizeApostrophes(rawToken)
         guard !token.isEmpty else { return nil }
         var letters = 0
@@ -144,7 +146,7 @@ enum TypoDetector {
             letters += 1
         }
         guard letters >= minLetters else { return nil }
-        if known.contains(token) || slang.contains(token) { return nil }
+        if known.contains(token) || (!checksSlang && slang.contains(token)) { return nil }
         return token
     }
 

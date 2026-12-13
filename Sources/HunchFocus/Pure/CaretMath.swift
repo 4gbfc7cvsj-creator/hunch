@@ -77,11 +77,29 @@ public enum CaretMath {
     }
 
     /// Estimated caret from the field frame alone: near the leading edge of the first line.
-    public static func estimatedCaret(fieldFrame frame: CGRect) -> CGRect {
+    /// `centered`: the host draws its one line in the middle of a taller padded box (the new Discord's
+    /// 56 pt message box), so the line goes in the middle up to `centeredMaxHeight`, not at the top.
+    public static func estimatedCaret(fieldFrame frame: CGRect, centered: Bool = false) -> CGRect {
         let lineHeight = min(max(frame.height, 1), 18)
         let inset = min(4, frame.width / 2)
-        let y: CGFloat = frame.height <= 40 ? frame.midY - lineHeight / 2 : frame.minY + 4
+        let middle = frame.height <= (centered ? centeredMaxHeight : oneLineMaxHeight)
+        let y: CGFloat = middle ? frame.midY - lineHeight / 2 : frame.minY + 4
         return CGRect(x: frame.minX + inset, y: y, width: 1, height: lineHeight)
+    }
+
+    /// Tallest box whose one line `estimatedCaret(centered:)` puts in the middle.
+    public static let centeredMaxHeight: CGFloat = 72
+    /// Tallest field taken to hold a single line (`estimatedCaret` puts it in the middle).
+    public static let oneLineMaxHeight: CGFloat = 40
+
+    /// True when a ghost drawn from `estimatedCaret` could land over the field's own text: the
+    /// field holds text and is taller than one line. The estimate sits at the field's leading edge,
+    /// and a card from it goes on the line below: under a short field that is outside the field,
+    /// but in a taller one it is on the field's own lines or over the line itself (the new
+    /// Discord's 56 pt box, 2026-12-13: a card at the top-left over the typed words). Show nothing
+    /// there instead.
+    public static func estimateCoversText(fieldFrame frame: CGRect, hasText: Bool) -> Bool {
+        hasText && frame.height > oneLineMaxHeight
     }
 }
 

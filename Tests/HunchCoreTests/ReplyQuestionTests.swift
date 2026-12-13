@@ -23,6 +23,13 @@ import Testing
         #expect(ReplyQuestion.theirNewest(screen: "no labels here") == nil)
     }
 
+    @Test func newestIsMineOnlyWhenTheLastLabeledLineIsMine() {
+        #expect(ReplyQuestion.newestIsMine(screen: "Them: Ready?\nMe: Yes"))
+        #expect(!ReplyQuestion.newestIsMine(screen: "Me: Yes\nSam: Ready?"))
+        #expect(!ReplyQuestion.newestIsMine(screen: "no labels here"))
+        #expect(!ReplyQuestion.newestIsMine(screen: nil))
+    }
+
     @Test func staleQuestionAboveMyAnswerIsNotTheirNewest() {
         let screen = "Them: Commit it?\nMe: Yes\nThem: Done, it's committed."
         #expect(ReplyQuestion.theirNewest(screen: screen) == ["Done, it's committed."])

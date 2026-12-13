@@ -109,6 +109,8 @@ public final class SuggestedRepliesBubble {
             return chip
         }
         chipPlacement = (geometry, layout)
+        // The system's dark or light colors (fill, text, ghost gray) follow the box, not the system.
+        chipsView.appearance = Self.boxShade(geometry.font).flatMap { NSAppearance(named: $0 == .dark ? .darkAqua : .aqua) }
         panel.contentView = chipsView
         panel.hasShadow = !inline
         setHighlight(highlighted)
@@ -301,6 +303,8 @@ public final class SuggestedRepliesBubble {
     // MARK: Chip layouts
 
     nonisolated static let chipSpacing: CGFloat = 6
+    /// How far left of the caret the inline chips start (to cover the field's placeholder).
+    nonisolated static let inlineCoverInset: CGFloat = 2
     /// Widest a chip that isn't highlighted gets; longer replies are cut with "…".
     static let chipCollapsedWidth: CGFloat = 220
     /// A text box taller than this is a document, not a message box: the row goes above the caret.
@@ -349,7 +353,8 @@ public final class SuggestedRepliesBubble {
         switch layout {
         case .inlineAtCaret:
             let rightLimit = min(box.map { $0.maxX - 6 } ?? caret.minX + maxWidth + 100, visible.maxX - 4)
-            let start = caret.maxX + 4
+            // The box is empty, so a placeholder starts at the caret: begin on it, so no letter of it peeks out.
+            let start = caret.minX - inlineCoverInset
             let maxX = max(rightLimit, caret.minX + 120)
             let placed = inlineLine(widths: widths, collapsed: collapsed ?? widths, start: start, maxX: maxX,
                                     spacing: chipSpacing)
@@ -459,6 +464,13 @@ public final class SuggestedRepliesBubble {
     }
 
     public enum Shade: Equatable { case dark, light }
+
+    /// Whether the text box is dark or light, from the color the app reports for its background (or
+    /// read off the screen), else from its text color. Nil when neither tells.
+    public nonisolated static func boxShade(_ font: FontHint?) -> Shade? {
+        if let c = font?.backgroundColor, c.alpha > 0.5 { return c.luminance < 0.5 ? .dark : .light }
+        return font?.textColor.flatMap(backdropShade(forText:))
+    }
 
     /// The background a text color is drawn on: light text sits on a dark box. Nil for mid grays.
     public nonisolated static func backdropShade(forText c: RGBAColor) -> Shade? {

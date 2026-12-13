@@ -54,7 +54,21 @@ public struct DefaultModelProfileDetector: ModelProfileDetecting {
             family: family, isInstruct: instruct, markers: markers,
             addsBOS: summary.addBOS ?? (family != .qwen),
             contextLength: summary.contextLength ?? 4096, slidingWindow: summary.slidingWindow,
-            architecture: summary.architecture ?? "unknown", displayName: name)
+            architecture: summary.architecture ?? "unknown", displayName: name,
+            parameterBillions: Self.parameterBillions(sizeLabel: summary.sizeLabel, fileStem: stem))
+    }
+
+    /// Total parameters in billions: the GGUF size label first ("1.7B", "270M"), else a size word in the file name
+    /// ("Qwen3-1.7B-Base" → 1.7). Gemma's "E2B"-style names are effective sizes, not totals, so they never count.
+    static func parameterBillions(sizeLabel: String?, fileStem: String) -> Double? {
+        func parse(_ word: String) -> Double? {
+            let w = word.lowercased()
+            guard let unit = w.last, unit == "b" || unit == "m", let n = Double(w.dropLast()), n > 0 else { return nil }
+            return unit == "b" ? n : n / 1000
+        }
+        if let label = sizeLabel?.trimmingCharacters(in: .whitespaces), let n = parse(label) { return n }
+        for word in words(fileStem) { if let n = parse(word) { return n } }
+        return nil
     }
 
     // MARK: - Pieces (internal for tests)

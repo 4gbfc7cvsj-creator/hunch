@@ -1,4 +1,5 @@
 import CoreGraphics
+import CoreText
 import Testing
 @testable import HunchScreen
 
@@ -7,6 +8,39 @@ private func anchor(_ start: CGFloat, _ baseline: CGFloat = 7) -> TypedTextAncho
 }
 
 @Suite struct TypedAnchorBookTests {
+    private static func live(text: String, caret: CGFloat = 100, height: CGFloat = 56) -> TypedCaret {
+        TypedCaret(look: TypedCaretLook(caretOffset: caret, baselineOffset: 20, pointSize: 15, rightLimitMargin: -2,
+                                        hostCaret: false, lineStart: nil),
+                   text: text, fieldHeight: height)
+    }
+
+    /// Between looks the caret moves by what was typed or deleted at the end of the text.
+    @Test func liveCaretFollowsTypingAndDeleting() throws {
+        let font = CTFontCreateUIFontForLanguage(.system, 15, nil)!
+        let frame = CGRect(x: 500, y: 300, width: 400, height: 56)
+        let c = Self.live(text: "see you")
+        let same = try #require(c.caret(before: "see you", fieldFrame: frame, font: font))
+        #expect(same.minX == 600)
+        #expect(abs(same.minY + CTFontGetDescent(font) - 320) < 0.01)
+        let typed = try #require(c.caret(before: "see you soon", fieldFrame: frame, font: font))
+        #expect(abs(typed.minX - (600 + TemplateMatch.lineWidth(" soon", font: font))) < 0.01)
+        let deleted = try #require(c.caret(before: "see y", fieldFrame: frame, font: font))
+        #expect(abs(deleted.minX - (600 - TemplateMatch.lineWidth("ou", font: font))) < 0.01)
+    }
+
+    /// The look no longer places the caret: the field rewrapped (grew), a line break was typed, the
+    /// text changed before its end, or the caret ran past the line's right limit.
+    @Test func liveCaretStopsWhereTheLookNoLongerHolds() {
+        let font = CTFontCreateUIFontForLanguage(.system, 15, nil)!
+        let frame = CGRect(x: 500, y: 300, width: 400, height: 56)
+        let c = Self.live(text: "see you", caret: 380)
+        #expect(c.caret(before: "see you", fieldFrame: CGRect(x: 500, y: 300, width: 400, height: 78), font: font) == nil)
+        #expect(c.caret(before: "see you\nok", fieldFrame: frame, font: font) == nil)
+        #expect(c.caret(before: "sea you", fieldFrame: frame, font: font) == nil)
+        #expect(c.caret(before: "see you", fieldFrame: frame, font: font) != nil)
+        #expect(c.caret(before: "see you tomorrow", fieldFrame: frame, font: font) == nil, "past the right limit")
+    }
+
     @Test func firstLookIsAdoptedAndSmallMovesRefine() {
         var book = TypedAnchorBook<String>()
         do { let r = book.noteFound(anchor(0.5), for: "chrome"); #expect(r) }
@@ -49,5 +83,7 @@ private func anchor(_ start: CGFloat, _ baseline: CGFloat = 7) -> TypedTextAncho
         #expect(!TypedTextAnchor.isPlaceable(before: ""))
         #expect(!TypedTextAnchor.isPlaceable(before: "a\nb"))
         #expect(!TypedTextAnchor.isEligible(before: "no"))
+        #expect(TypedTextAnchor.isEligible(before: "first line\nand more"))
+        #expect(!TypedTextAnchor.isEligible(before: "first line\n"))
     }
 }

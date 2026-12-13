@@ -31,6 +31,15 @@ trap 'rm -rf "$STAGE"' EXIT
 APP="$STAGE/Hunch.app"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Frameworks" "$APP/Contents/Resources"
 cp "$ROOT/Resources/Info.plist" "$APP/Contents/Info.plist"
+# GIF search's KLIPY key: from $HUNCH_KLIPY_KEY or the untracked file .klipy-key, into the built copy of
+# Info.plist only (never committed). Without one, GIF search asks for the user's own key in Settings.
+KLIPY_KEY="${HUNCH_KLIPY_KEY:-}"
+if [[ -z "$KLIPY_KEY" && -f "$ROOT/.klipy-key" ]]; then KLIPY_KEY="$(tr -d '[:space:]' < "$ROOT/.klipy-key")"; fi
+if [[ -n "$KLIPY_KEY" ]]; then
+  plutil -replace HunchKlipyKey -string "$KLIPY_KEY" "$APP/Contents/Info.plist"
+else
+  echo "Note: no KLIPY key (.klipy-key or HUNCH_KLIPY_KEY); GIF search will need the user's own key."
+fi
 cp "$ROOT/Resources/AppIcon.icns" "$APP/Contents/Resources/AppIcon.icns"
 ditto "$ROOT/Resources/AppIcons" "$APP/Contents/Resources/AppIcons"
 cp "$ROOT/THIRD-PARTY-NOTICES.md" "$APP/Contents/Resources/THIRD-PARTY-NOTICES.md"

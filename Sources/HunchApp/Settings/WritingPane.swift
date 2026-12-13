@@ -115,7 +115,7 @@ struct PersonalizationPane: View {
                     SettingLabel("Personal info", info: "Your Mac account\u{2019}s name (\(NSFullUserName())) and what you write below help with sign-offs, introductions and anything about you. It stays on this Mac.")
                 }
                 .searchAnchor("personalization.personalInfo")
-                TextEditor(text: model.bind(\.aboutMe))
+                TextEditor(text: model.bindTyped(\.aboutMe))
                 .searchAnchor("personalization.aboutMe")
                     .settingsTextBox(minHeight: 90)
                     .settingsPlaceholder(Self.aboutMePlaceholder, shown: model.settings.aboutMe.isEmpty)
@@ -127,7 +127,7 @@ struct PersonalizationPane: View {
                 FooterText("Tips: Turn Personal info off for single apps or sites in \(SettingsLinks.md("Apps & Sites", "apps.personalInfo")).")
             }
             Section {
-                TextEditor(text: model.bind(\.customInstructions))
+                TextEditor(text: model.bindTyped(\.customInstructions))
                 .searchAnchor("personalization.howIWrite")
                     .settingsTextBox(minHeight: 90)
                     .settingsPlaceholder(Self.howIWritePlaceholder, shown: model.settings.customInstructions.isEmpty)
@@ -240,7 +240,7 @@ private struct LearnedSheet: View {
                     }
                     VStack(alignment: .leading, spacing: 8) {
                         Text("Learned replies").font(.headline)
-                        LearnedRepliesEditor(learning: learning, repliesOn: model.settings.suggestedRepliesEnabled)
+                        LearnedRepliesEditor(learning: learning, repliesOn: model.settings.suggestedRepliesEnabled, settings: model)
                             .disabled(!model.settings.learning.enabled)
                             .opacity(model.settings.learning.enabled ? 1 : 0.5)
                     }

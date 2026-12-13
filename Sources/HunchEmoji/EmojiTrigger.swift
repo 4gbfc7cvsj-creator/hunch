@@ -47,6 +47,7 @@ public struct EmojiTrigger: Sendable, Equatable {
     public static func detect(
         before: String, limit: Int = 5,
         preferences: EmojiPreferences = .default,
+        usage: [String: Double] = [:],
         index: EmojiIndex = .shared
     ) -> EmojiTrigger? {
         guard !before.isEmpty else { return nil }
@@ -81,7 +82,7 @@ public struct EmojiTrigger: Sendable, Equatable {
         }
         let query = String(before[i...])
         guard query.contains(where: { $0.isLetter || $0 == "+" || $0 == "-" || query == "100" }) else { return nil }
-        let cands = EmojiSearch.query(query, limit: limit, preferences: preferences, index: index)
+        let cands = EmojiSearch.query(query, limit: limit, preferences: preferences, usage: usage, index: index)
         guard !cands.isEmpty else { return nil }
         return EmojiTrigger(kind: .shortcode(query: query), triggerText: String(before[colon...]), candidates: cands)
     }

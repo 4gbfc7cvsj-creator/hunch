@@ -52,6 +52,22 @@ struct RewriteOwnFixesTests {
         }
     }
 
+    /// An own fix that added a word ("api" → "an api"), and the model's copy keeps the word and
+    /// changes the rest ("an API"): one change, "an api" → "an API". The word the model put in right
+    /// before the fix used to stand apart and go in a second time, while the fix's own change dropped
+    /// it: the pass changed nothing and repeated at every pause (2026-12-11).
+    @Test func wordAddedAtAFixGoesWithIt() {
+        let text = "useful? preferably without requiring an api key"
+        let r = pass(text, fixes: [fix("an api", typed: "api", in: text, id: 4)],
+                     revised: "useful? preferably without requiring an API key")
+        #expect(r.sent == "useful? preferably without requiring api key")
+        #expect(r.edits.count == 1)
+        #expect(r.edits.first?.edit.original == "an api")
+        #expect(r.edits.first?.edit.replacement == "an API")
+        #expect(r.edits.first?.replacesFixes == [4])
+        #expect(r.out == "useful? preferably without requiring an API key")
+    }
+
     @Test func modelAgreeingWithTheFixChangesNothing() {
         let text = "I think the plan is good"
         let r = pass(text, fixes: [fix("think", typed: "thnik", in: text)], revised: "I think the plan is good")

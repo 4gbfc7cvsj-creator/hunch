@@ -62,9 +62,12 @@ public final class KeyboardMonitor: KeyboardMonitoring, @unchecked Sendable {
     private var replyArrows: ReplyArrows = []
     /// "Fix automatically": which Backspace undoes the fix (the next one, or a quick second one).
     private var undoGate = BackspaceUndoGate()
-    /// Command+Z puts back the newest fix Hunch made (the coordinator arms it while one is fresh).
-    /// Any other key reaching the app ends it.
+    /// Command+Z puts back the newest fix Hunch made (the coordinator arms it while one is fresh, or
+    /// typed on by a few characters: `CommandZWindow`). A typed character keeps it (the coordinator
+    /// ends it once the fix is out of reach); any other key reaching the app ends it.
     private var commandZUndoArmed = false
+    /// The Command+Z press last taken for an undo, to give back to the app when the undo can't run.
+    private var takenCommandZ: CGEvent?
     /// The user's recent key presses with their timing, for autocorrect's keyboard prior
     /// (`KeyTimingLog`): memory only, a few dozen keys, cleared on clicks and Secure Input.
     private var keyTiming = KeyTimingLog()
@@ -239,12 +242,27 @@ public final class KeyboardMonitor: KeyboardMonitoring, @unchecked Sendable {
     }
 
     /// Command+Z is Hunch's while `on`: it is consumed (keys held, `InputCommand.undoFixStep`) instead
-    /// of reaching the app. Any other key the app gets ends it; so does false.
+    /// of reaching the app. A typed character keeps it; any other key the app gets ends it; so does false.
     public func armCommandZUndo(_ on: Bool) {
         lock.withLock {
             commandZUndoArmed = on
             applyTapStateLocked()
         }
+    }
+
+    /// The undo the last taken Command+Z asked for couldn't run: Command+Z is disarmed and the same key
+    /// press (down and up, the user's own layout and flags) goes to the app, which undoes as usual.
+    public func giveBackCommandZ() {
+        let event: CGEvent? = lock.withLock {
+            commandZUndoArmed = false
+            applyTapStateLocked()
+            defer { takenCommandZ = nil }
+            return takenCommandZ
+        }
+        guard let down = event, let up = down.copy() else { return }
+        up.type = .keyUp
+        down.post(tap: .cgSessionEventTap)
+        up.post(tap: .cgSessionEventTap)
     }
 
     /// Starts holding the user's key presses (at most `KeyHoldQueue.maxHoldNanoseconds`). The
@@ -481,16 +499,23 @@ public final class KeyboardMonitor: KeyboardMonitoring, @unchecked Sendable {
             emit(.undoAutoFix)
             return nil
         }
-        // Command+Z while a fix Hunch just made can be put back: Hunch's. Any other key ends that.
-        let commandZ = Self.isCommandZ(event, Self.chord(of: event))
+        // Command+Z while a fix Hunch just made can be put back: Hunch's. A typed character keeps
+        // that (the coordinator decides from the next read whether the fix is still in reach); any
+        // other key ends it.
+        let chord = Self.chord(of: event)
+        let commandZ = Self.isCommandZ(event, chord)
+        let typedCharacter = !commandZ && lock.withLock { commandZUndoArmed }
+            && Self.typedPrintable(event, modifiers: chord.modifiers)
         let takeCommandZ: Bool = lock.withLock {
             guard commandZUndoArmed else { return false }
+            if typedCharacter { return false }
             guard commandZ, !IsSecureEventInputEnabled() else {
                 commandZUndoArmed = false
                 applyTapStateLocked()
                 return false
             }
             // Keys typed from here on wait until the fix is put back (the coordinator releases them).
+            takenCommandZ = event.copy()
             holdQueue.begin(now: Self.uptimeNanoseconds())
             applyTapStateLocked()
             return true
@@ -552,6 +577,9 @@ public final class KeyboardMonitor: KeyboardMonitoring, @unchecked Sendable {
             return nil
         case .cycleAlternative(let forward):
             emit(.cycleAlternative(forward: forward))
+            return nil
+        case .movePick(let step):
+            emit(.movePick(step))
             return nil
         case .switchStyle(let forward):
             emit(.switchStyle(forward: forward))

@@ -6,6 +6,7 @@ import HunchHistory
 import HunchInput
 import HunchModels
 import HunchOverlay
+import HunchScreen
 
 /// Suggested replies (Settings → General → Suggestions). When a field is empty and stays idle for
 /// `suggestedRepliesDelayMs`, reads the screen fresh, asks the writing model for up to three replies
@@ -57,7 +58,17 @@ final class SuggestedRepliesController {
     /// A fresher excerpt is fetched when the cached one is older than this.
     static let excerptMaxAge: Duration = .milliseconds(1500)
     static let excerptTimeout: Duration = .seconds(2)
+    /// How often the screen is re-read while the field stays empty: quickly while replies are up (a new
+    /// incoming message must not leave an old pair answering the wrong message), slowly otherwise.
     static let watchInterval: Duration = .seconds(4)
+    static let watchIntervalShowing: Duration = .milliseconds(1200)
+    /// Reads of an empty screen answered with another try (the box was just emptied, the screen not ready).
+    static let emptyReadRetries = 3
+    static let emptyReadRetryDelay: Duration = .milliseconds(1500)
+    private var emptyReads = 0
+    /// Replies hidden because the screen changed, kept until the next read says whether to ask again
+    /// or the screen went back to what they answer.
+    private var hiddenStale: (replies: [String], geometry: CaretGeometry, id: RequestID)?
     static let watchLimit: Duration = .seconds(180)
 
     init(coordinator: SuggestionCoordinator, router: EngineRouter, models: ModelController,
@@ -84,6 +95,7 @@ final class SuggestedRepliesController {
                 Self.log("replies: same box, new field generation \(current.generation) → \(context.field.generation)")
             }
             doneField = nil
+            emptyReads = 0
             end("focus moved", "closed: focus moved to another field")
             reset()
         }
@@ -178,6 +190,7 @@ final class SuggestedRepliesController {
         reset()
         target = nil
         doneField = nil
+        emptyReads = 0
     }
 
     /// A key the bubble took (from the keyboard monitor).
@@ -243,11 +256,31 @@ final class SuggestedRepliesController {
             guard let read, !read.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
                 Self.log("replies: no screen text")
                 if self.asking == id { self.asking = nil }
+                // The box was just emptied or the screen wasn't ready: try again shortly.
+                if self.emptyReads < Self.emptyReadRetries, self.timer == nil, self.target?.context.field == field {
+                    self.emptyReads += 1
+                    self.timer = Task { [weak self] in
+                        try? await Task.sleep(for: Self.emptyReadRetryDelay)
+                        guard !Task.isCancelled, let self else { return }
+                        self.timer = nil
+                        self.start(trigger: "retry \(self.emptyReads) after no screen text")
+                    }
+                }
                 return
             }
             let text = read.text
             guard !Task.isCancelled, self.generation == number, self.target?.context.field == field else { return }
             self.usedScreen = text
+            self.emptyReads = 0
+            // The newest message is mine: nobody waits for a reply. The watch asks once someone answers.
+            if ReplyQuestion.newestIsMine(screen: text) {
+                Self.log("replies: newest message is mine, none offered")
+                self.asking = nil
+                self.end("replaced", "closed: the newest message on screen is yours")
+                self.hideBubble()
+                Self.noteFate(id, .replies(summary: "no bubble", detail: "no bubble: the newest message on screen is yours"))
+                return
+            }
             let learned = await self.learning?.learnedReplies(context: target.context, screen: text)
             guard !Task.isCancelled, self.generation == number, self.target?.context.field == field else { return }
             let learnedLine = Self.describeLearned(learned)
@@ -261,8 +294,10 @@ final class SuggestedRepliesController {
                     .init("Learned replies", learnedLine),
                     .init("To the bubble", "\(total) ms from asking"),
                 ])
+                let geometry = await Self.withBackdrop(now.geometry, pid: field.pid)
+                guard !Task.isCancelled, self.generation == number else { return }
                 self.end("replaced", "replaced: the screen changed and new replies took its place")
-                self.show(suggestion.replies, at: now.geometry, id: id)
+                self.show(suggestion.replies, at: geometry, id: id)
                 return
             }
             let learnedReplies = learned?.suggestion?.replies ?? []
@@ -331,8 +366,10 @@ final class SuggestedRepliesController {
                     Self.noteFate(id, .replies(summary: "no bubble",
                                                detail: "no bubble: the model found nothing waiting for a reply"))
                 } else {
+                    let geometry = await Self.withBackdrop(now.geometry, pid: field.pid)
+                    guard !Task.isCancelled, self.generation == number else { return }
                     self.end("replaced", "replaced: the screen changed and new replies took its place")
-                    self.show(replies, at: now.geometry, id: id)
+                    self.show(replies, at: geometry, id: id)
                 }
             } catch {
                 // Cancelled by a key, a focus change or a re-ask: `end` already noted why.
@@ -355,14 +392,31 @@ final class SuggestedRepliesController {
             var pending: String?
             let until = ContinuousClock.now + Self.watchLimit
             while ContinuousClock.now < until {
-                try? await Task.sleep(for: Self.watchInterval)
+                let showing = self?.picker != nil || self?.hiddenStale != nil
+                try? await Task.sleep(for: showing ? Self.watchIntervalShowing : Self.watchInterval)
                 guard !Task.isCancelled, let self, self.target?.context.field == field else { return }
                 guard let text = await screen.freshExcerptText(for: field, policy: policy, maxAge: .zero,
                                                                timeout: Self.excerptTimeout),
                       !Task.isCancelled else { continue }
                 if SuggestedReplies.sameScreen(text, self.usedScreen) {
                     pending = nil
+                    // A one-read blip that hid the replies: they answer this screen again.
+                    if let stale = self.hiddenStale, self.picker == nil, let now = self.target {
+                        self.hiddenStale = nil
+                        self.show(stale.replies, at: now.geometry, id: stale.id)
+                    }
                     continue
+                }
+                // The conversation moved on: the shown pair answers an older message, so hide it now
+                // (unless the user is moving its highlight); new ones come once the screen holds still.
+                if self.picker != nil, self.picker?.highlighted == nil, let now = self.target {
+                    let replies = self.picker?.replies ?? []
+                    if let id = self.shown?.id {
+                        self.hiddenStale = (replies, now.geometry, id)
+                        self.end("replaced", "hidden: the screen changed, so these answer an older message")
+                        self.hideBubble()
+                        Self.log("replies: screen changed, old replies hidden")
+                    }
                 }
                 let similarity = self.usedScreen.map { SuggestedReplies.screenSimilarity(text, $0) } ?? 0
                 guard let earlier = pending, SuggestedReplies.sameScreen(text, earlier) else {
@@ -374,12 +428,28 @@ final class SuggestedRepliesController {
                 let score = String(format: "%.2f", similarity)
                 Self.log("replies: screen changed (similarity \(score)), asking again")
                 self.watch = nil
+                self.hiddenStale = nil
                 self.start(screenText: text, trigger: "re-ask: the screen changed (newest words \(score) alike, "
                            + "below 0.75) and held still for one more read")
                 return
             }
             self?.watch = nil
         }
+    }
+
+    /// The box's own fill read off the screen when the app reports neither its text nor background
+    /// color (the new Discord's empty box), so the chips match a dark box in a light system.
+    static func withBackdrop(_ geometry: CaretGeometry, pid: pid_t) async -> CaretGeometry {
+        guard geometry.font?.textColor == nil, geometry.font?.backgroundColor == nil,
+              let frame = geometry.fieldFrame,
+              let fill = await FieldBackdrop.sample(pid: pid, field: frame, ownPid: ProcessInfo.processInfo.processIdentifier)
+        else { return geometry }
+        var out = geometry
+        var font = out.font ?? FontHint()
+        font.backgroundColor = fill
+        out.font = font
+        log("replies: box color read from screen (lum \(String(format: "%.2f", fill.luminance)))")
+        return out
     }
 
     private func show(_ replies: [String], at geometry: CaretGeometry, id: RequestID) {
@@ -466,6 +536,7 @@ final class SuggestedRepliesController {
         }
         watch?.cancel()
         watch = nil
+        hiddenStale = nil
         usedScreen = nil
         generation &+= 1
         hideBubble()

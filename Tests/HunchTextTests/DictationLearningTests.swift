@@ -22,6 +22,29 @@ import Testing
                 == "it's v1.2 on claude.ai... see https://x.com")
     }
 
+    @Test func followsTheUsersChatStyle() {
+        let text = "Sounds good. See you at 3:30! Can Alex come too?"
+        let caps = ChatStyle(capitals: true, periods: false, exclamations: false)
+        #expect(DictationText.chatStyle(text, transcript: "", style: caps)
+                == "Sounds good See you at 3:30 Can Alex come too?")
+        let all = ChatStyle(capitals: true, periods: true, exclamations: true)
+        #expect(DictationText.chatStyle(text, transcript: "", style: all) == text)
+        let marks = ChatStyle(capitals: false, periods: true, exclamations: true)
+        #expect(DictationText.chatStyle(text, transcript: "", style: marks)
+                == "sounds good. see you at 3:30! can alex come too?")
+        // Colons and semicolons still go.
+        #expect(DictationText.chatStyle("Note: bring it; thanks.", transcript: "", style: all) == "Note bring it, thanks.")
+    }
+
+    @Test func swapsInTheUsersShorthandPerSentence() {
+        let profile = ShorthandProfile(forms: ["rn": .init(written: "rn", uses: 5), "idk": .init(written: "idk", uses: 5)],
+                                       cap: 1)
+        #expect(DictationText.chatShorthand("i'm busy right now? i don't know when i'm free", profile: profile)
+                == "i'm busy rn? idk when i'm free")
+        #expect(DictationText.chatShorthand("busy right now i don't know", profile: profile) == "busy rn i don't know")
+        #expect(DictationText.chatShorthand("busy right now", profile: .empty) == "busy right now")
+    }
+
     @Test func restoresADroppedQuestionMark() {
         #expect(DictationText.chatStyle("can alex come too", transcript: "Can Alex come too?") == "can alex come too?")
         #expect(DictationText.chatStyle("你要來嗎", transcript: "你要來嗎？") == "你要來嗎？")

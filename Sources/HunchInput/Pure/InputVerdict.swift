@@ -23,6 +23,8 @@ public enum InputCommand: Sendable, Equatable {
     case shortcut(GlobalShortcut)
     /// Next/previous-alternative chord consumed while a ghost was visible.
     case cycleAlternative(forward: Bool)
+    /// An arrow consumed while a grid picker (GIF search) was up.
+    case movePick(PickStep)
     /// Style-down (`up: false`) or style-up chord consumed while a ghost was visible.
     case switchStyle(forward: Bool)
     /// Backspace straight after an automatic spelling fix was consumed: restore the original word.
@@ -39,6 +41,7 @@ public enum InputVerdict: Sendable, Equatable {
     case dismiss
     case shortcut(GlobalShortcut)
     case cycleAlternative(forward: Bool)
+    case movePick(PickStep)
     case switchStyle(forward: Bool)
     case passThrough
 
@@ -82,6 +85,17 @@ public enum ArbiterRules {
             if !snapshot.holdOnly {
                 if ChordMatcher.matches(chord, .escape) { return .dismiss }
                 // A pick list's arrows (plain Up/Down only while it is up) step through its rows.
+                // A grid (GIF search) takes all four arrows, and Return (or keypad Enter) inserts like Tab.
+                if snapshot.pickerActive, snapshot.pickerColumns > 1 {
+                    if ChordMatcher.matches(chord, KeyChord(keyCode: ReplyKeyRules.returnKeyCode))
+                        || ChordMatcher.matches(chord, KeyChord(keyCode: ReplyKeyRules.enterKeyCode)) {
+                        return .accept(.word)
+                    }
+                    if ChordMatcher.matches(chord, .downArrow) { return .movePick(.down) }
+                    if ChordMatcher.matches(chord, .upArrow) { return .movePick(.up) }
+                    if ChordMatcher.matches(chord, .leftArrow) { return .movePick(.left) }
+                    if ChordMatcher.matches(chord, .rightArrow) { return .movePick(.right) }
+                }
                 if snapshot.pickerActive {
                     if ChordMatcher.matches(chord, .downArrow) { return .cycleAlternative(forward: true) }
                     if ChordMatcher.matches(chord, .upArrow) { return .cycleAlternative(forward: false) }

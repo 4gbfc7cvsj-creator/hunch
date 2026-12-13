@@ -49,9 +49,18 @@ import Testing
         #expect(i.styleInstructions == formal.instructions)
     }
 
-    @Test func onlyQwenWithTheSwitch() {
-        #expect(LeanPrompt.applies(to: .qwen, switchOn: true))
-        #expect(!LeanPrompt.applies(to: .gemma, switchOn: true))
-        #expect(!LeanPrompt.applies(to: .qwen, switchOn: false))
+    func profile(_ billions: Double?, family: ModelFamily = .qwen) -> ModelProfile {
+        ModelProfile(family: family, isInstruct: true, markers: nil, addsBOS: false, contextLength: 4096,
+                     slidingWindow: nil, architecture: "x", displayName: "x", parameterBillions: billions)
+    }
+
+    @Test func smallModelsByDefault() {
+        #expect(LeanPrompt.applies(to: profile(1.7), switchOn: true, allModels: false))
+        #expect(LeanPrompt.applies(to: profile(1.0, family: .gemma), switchOn: true, allModels: false))
+        #expect(!LeanPrompt.applies(to: profile(4.6, family: .gemma), switchOn: true, allModels: false))  // E2B
+        #expect(!LeanPrompt.applies(to: profile(2.0), switchOn: true, allModels: false))
+        #expect(!LeanPrompt.applies(to: profile(nil), switchOn: true, allModels: false))
+        #expect(!LeanPrompt.applies(to: profile(1.7), switchOn: false, allModels: false))
+        #expect(LeanPrompt.applies(to: profile(7.5, family: .gemma), switchOn: false, allModels: true))
     }
 }

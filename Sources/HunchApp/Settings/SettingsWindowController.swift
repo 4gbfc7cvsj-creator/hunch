@@ -121,6 +121,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
     }
 
     func windowWillClose(_ notification: Notification) {
+        settingsModel.flushTyped()
         updateDockIcon(closing: true)
     }
 
@@ -454,6 +455,12 @@ private struct SettingsRoot: View {
                 .environment(\.openURL, SettingsLinks.action)
         }
         .frame(minWidth: 800, minHeight: 520)
+        .alert("Hunch couldn\u{2019}t save the change",
+               isPresented: Binding(get: { settings.saveError != nil }, set: { if !$0 { settings.clearSaveError() } })) {
+            Button("OK") { settings.clearSaveError() }
+        } message: {
+            Text(settings.saveError ?? "")
+        }
     }
 
     @ViewBuilder private var sidebar: some View {

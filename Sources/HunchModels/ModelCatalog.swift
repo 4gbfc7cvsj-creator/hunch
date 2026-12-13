@@ -3,12 +3,17 @@ import HunchCore
 
 /// Memory class a catalog entry is recommended for (see `ModelRecommender.tier(ramBytes:)`).
 public enum MemoryTier: String, Sendable, Equatable, CaseIterable {
-    /// 8 GB or less.
+    /// Less than 16 GB (8, 12 GB Macs).
     case small
-    /// More than 8 GB, less than 32 GB (16, 18, 24 GB Macs).
+    /// 16 to 23 GB (16, 18 GB Macs).
     case standard
-    /// 32 GB or more.
+    /// 24 GB or more.
     case large
+
+    /// Cache memory kept field prompts may reserve on a Mac of this tier.
+    public var fieldPromptCacheBytes: Int {
+        PromptCacheSwitches.fieldCacheBudget(standardOrLarger: self != .small, large: self == .large)
+    }
 }
 
 /// What a model is for. Each use has its own catalog section and recommendation in Settings.
@@ -92,18 +97,20 @@ public enum ModelCatalog {
                      fileName: "gemma-4-E4B.i1-Q5_K_M.gguf",
                      sha256: "6672b7962494139138c4c98b498ceb97c06c00dc9000e5fc1760046522ac6351",
                      byteSize: 5_762_896_640, parameterBillions: 4, parameterLabel: "E4B", quantization: "Q5_K_M",
-                     family: .gemma, isInstruct: false, minimumRAMBytes: 16 * gib, recommendedTier: .standard),
+                     family: .gemma, isInstruct: false, minimumRAMBytes: 16 * gib, recommendedTier: .large),
         CatalogModel(displayName: "Gemma 4 E4B Instruct", repo: "mradermacher/gemma-4-E4B-it-i1-GGUF",
                      fileName: "gemma-4-E4B-it.i1-Q5_K_M.gguf",
                      sha256: "feb04d4d1d089b0388f704c1c07d5093f72315b859f50eb04d68c9ef22ea05e4",
                      byteSize: 5_762_912_960, parameterBillions: 4, parameterLabel: "E4B", quantization: "Q5_K_M",
-                     family: .gemma, isInstruct: true, minimumRAMBytes: 16 * gib, recommendedTier: .standard),
-        // The smaller Gemma 4 for 8 GB Macs that want Gemma over Qwen (an alternative, no tier).
+                     family: .gemma, isInstruct: true, minimumRAMBytes: 16 * gib, recommendedTier: .large),
+        // The pick for 16–23 GB Macs: E4B slowed a 16 GB MacBook Air down (2026-12-09), so E4B is
+        // recommended from 24 GB. Nothing bigger beat E4B on suggestions (2026-11-04 bake-offs:
+        // Qwen3 8B, Gemma 4 12B and others tied or lost), so E4B is the pick for every larger Mac too.
         CatalogModel(displayName: "Gemma 4 E2B Instruct", repo: "mradermacher/gemma-4-E2B-it-i1-GGUF",
                      fileName: "gemma-4-E2B-it.i1-Q4_K_M.gguf",
                      sha256: "8b732c669bf021855a7e6eecf704462170b26cc0aac0f973d8482ae4f98acce4",
                      byteSize: 3_427_878_560, parameterBillions: 2, parameterLabel: "E2B", quantization: "Q4_K_M",
-                     family: .gemma, isInstruct: true, minimumRAMBytes: 8 * gib, recommendedTier: nil),
+                     family: .gemma, isInstruct: true, minimumRAMBytes: 8 * gib, recommendedTier: .standard),
         CatalogModel(displayName: "Qwen3 1.7B Base", repo: "mradermacher/Qwen3-1.7B-Base-i1-GGUF",
                      fileName: "Qwen3-1.7B-Base.i1-Q4_K_M.gguf",
                      sha256: "b3aac3227132b11e0ea8c818569f27c053ebde24d0b8530f3bd476e7ff33ee20",
@@ -113,7 +120,7 @@ public enum ModelCatalog {
                      fileName: "Qwen3-8B-Base.i1-Q4_K_M.gguf",
                      sha256: "983b5fac39c91e8167c150c2878a011878a3281c5412610342b33cb07a13e834",
                      byteSize: 5_027_784_192, parameterBillions: 8, parameterLabel: "8B", quantization: "Q4_K_M",
-                     family: .qwen, isInstruct: false, minimumRAMBytes: 16 * gib, recommendedTier: .large),
+                     family: .qwen, isInstruct: false, minimumRAMBytes: 16 * gib, recommendedTier: nil),
         // Instruct counterparts of the Qwen3 base models (Qwen3's hybrid post-trained checkpoints).
         CatalogModel(displayName: "Qwen3 1.7B Instruct", repo: "mradermacher/Qwen3-1.7B-i1-GGUF",
                      fileName: "Qwen3-1.7B.i1-Q4_K_M.gguf",
@@ -124,7 +131,7 @@ public enum ModelCatalog {
                      fileName: "Qwen3-8B.i1-Q4_K_M.gguf",
                      sha256: "98ff48cf082f40b36ceedba186b9aac32c46626e85c49f65b11a2a005665359b",
                      byteSize: 5_027_784_512, parameterBillions: 8, parameterLabel: "8B", quantization: "Q4_K_M",
-                     family: .qwen, isInstruct: true, minimumRAMBytes: 16 * gib, recommendedTier: .large),
+                     family: .qwen, isInstruct: true, minimumRAMBytes: 16 * gib, recommendedTier: nil),
     ] + speechEntries
 
     /// whisper.cpp's own conversions of OpenAI's Whisper models (GGML, not GGUF: the folder scan

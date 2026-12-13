@@ -48,6 +48,7 @@ public struct KeyChord: Codable, Hashable, Sendable {
     public static let optionShiftRight = KeyChord(keyCode: 124, modifiers: 0x80000 | 0x20000)
     public static let optionShiftLeft = KeyChord(keyCode: 123, modifiers: 0x80000 | 0x20000)
     public static let rightArrow = KeyChord(keyCode: 124)
+    public static let leftArrow = KeyChord(keyCode: 123)
     public static let downArrow = KeyChord(keyCode: 125)
     public static let upArrow = KeyChord(keyCode: 126)
     public static let optionRight = KeyChord(keyCode: 124, modifiers: 0x80000)
@@ -190,6 +191,9 @@ public struct ArbiterSnapshot: Sendable, Equatable {
     /// A pick list (`:` emoji or `/` macro names) is up under the caret: plain Up/Down move its
     /// highlight (and the ghost with it). Otherwise the arrows stay the app's.
     public var pickerActive: Bool = false
+    /// Columns of the picker that's up: 1 for the list, more for a grid (GIF search), where all four
+    /// arrows move the highlight.
+    public var pickerColumns: Int = 1
     /// At a shell prompt: Right arrow accepts the next word and Option+Right the whole suggestion
     /// (Option+Tab too); Tab stays with the shell.
     public var shellKeys: Bool
@@ -261,7 +265,14 @@ public protocol TextInserting {
     /// Ends `insertHoldingClipboard`: puts the user's contents back (if the clipboard still holds the
     /// text), or with `restore` false leaves the text there for the user to paste.
     func releaseClipboard(restore: Bool)
+    /// Deletes `count` characters before the caret, then pastes `entries` (pasteboard type → data,
+    /// one item; an image file) and holds the clipboard until `releaseClipboard(restore:)`.
+    func replaceHoldingClipboard(deletingBackward count: Int, withPasteboard entries: [(type: String, data: Data)],
+                                 into app: AppIdentity) async -> InsertionOutcome
 }
+
+/// A step in a grid picker (GIF search).
+public enum PickStep: Sendable, Equatable { case left, right, up, down }
 
 public extension TextInserting {
     /// Unsupported by default.
@@ -273,6 +284,11 @@ public extension TextInserting {
     }
 
     func releaseClipboard(restore: Bool) {}
+
+    func replaceHoldingClipboard(deletingBackward count: Int, withPasteboard entries: [(type: String, data: Data)],
+                                 into app: AppIdentity) async -> InsertionOutcome {
+        .failed("pasting images is not supported")
+    }
 
     func replace(deletingBackward count: Int, with text: String, into app: AppIdentity, mode: InsertionMode,
                  chunkSize: Int) async -> InsertionOutcome {
@@ -501,11 +517,14 @@ public protocol GhostPresenting {
     /// (the same font choice as drawing: the field's font, calibration, stand-ins, size tweaks), for
     /// dynamic length's room. nil = can't tell.
     func averageCharacterWidth(_ presentation: GhostPresentation) -> CGFloat?
+    /// Width of `text` in the font `presentation` would be drawn in. nil = can't tell.
+    func textWidth(_ text: String, _ presentation: GhostPresentation) -> CGFloat?
 }
 
 public extension GhostPresenting {
     var lastFit: (text: String, drawn: String)? { nil }
     func averageCharacterWidth(_ presentation: GhostPresentation) -> CGFloat? { nil }
+    func textWidth(_ text: String, _ presentation: GhostPresentation) -> CGFloat? { nil }
 }
 
 public protocol GhostModeChoosing: Sendable {

@@ -168,13 +168,16 @@ public struct DictationCleanup: Sendable, Equatable {
     /// Where the words go (resolved like Write for me's, never `adaptive`): it sets the layout,
     /// capitals and punctuation, never the content.
     public var shape: WriteShape
+    /// How the user writes chats, for the `message` shape.
+    public var chatStyle: ChatStyle
 
     public init(transcript: String, preset: DictationPreset, context: DictationContext,
-                shape: WriteShape = .paragraph) {
+                shape: WriteShape = .paragraph, chatStyle: ChatStyle = .casual) {
         self.transcript = transcript
         self.preset = preset
         self.context = context
         self.shape = shape
+        self.chatStyle = chatStyle
     }
 }
 

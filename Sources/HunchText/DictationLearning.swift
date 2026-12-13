@@ -7,22 +7,24 @@ import HunchCore
 extension DictationText {
     // MARK: Chat style
 
-    /// Chat messages are written the casual way: all lowercase, and only commas and question marks.
-    /// Periods, colons, semicolons and exclamation marks stay only when the transcript shows the
-    /// user said them ("period", 句號); capitals stay when they said "capital" or "caps". Applied after
-    /// the cleanup too, since a small model doesn't always follow the prompt.
-    public static func chatStyle(_ text: String, transcript: String) -> String {
+    /// Chat messages are written the way the user writes chats (`ChatStyle`); with nothing learned,
+    /// the casual way: all lowercase, and only commas and question marks. Capitals, periods and
+    /// exclamation marks the style doesn't have stay only when the transcript shows the user said
+    /// them ("capital", "period", 句號); colons and semicolons likewise. Applied after the cleanup too,
+    /// since a small model doesn't always follow the prompt. A style with capitals or periods keeps the
+    /// model's (it is asked for them), but adds none.
+    public static func chatStyle(_ text: String, transcript: String, style: ChatStyle = .casual) -> String {
         let said = transcript.lowercased()
         func spoke(_ words: [String]) -> Bool { words.contains { said.contains($0) } }
         var out = text
-        if !spoke(["capital", "caps", "大寫", "大写"]) { out = out.lowercased() }
-        if !spoke(["period", "full stop", "句號", "句号"]) {
+        if !style.capitals, !spoke(["capital", "caps", "大寫", "大写"]) { out = out.lowercased() }
+        if !style.periods, !spoke(["period", "full stop", "句號", "句号"]) {
             // A sentence-ending period (not a decimal point, "...", "e.g." or a domain).
             out = out.replacingOccurrences(of: #"(?<![.\s\d])(?<!\b\p{L}\.\p{L})\.(?=\s|$)"#, with: "",
                                            options: .regularExpression)
             out = out.replacingOccurrences(of: "。", with: " ")
         }
-        if !spoke(["exclamation", "驚嘆號", "感嘆號", "惊叹号", "感叹号"]) {
+        if !style.exclamations, !spoke(["exclamation", "驚嘆號", "感嘆號", "惊叹号", "感叹号"]) {
             out = out.replacingOccurrences(of: #"[!！]+"#, with: "", options: .regularExpression)
         }
         if !spoke(["semicolon", "分號", "分号"]) {
@@ -46,6 +48,16 @@ extension DictationText {
             out += isCJK(last) ? "？" : "?"
         }
         return out
+    }
+
+    /// Dictated chat text with spelled-out phrases swapped for the user's chat shorthand
+    /// (`ShorthandSwap`), up to the profile's per-suggestion cap in each sentence.
+    public static func chatShorthand(_ text: String, profile: ShorthandProfile) -> String {
+        guard !profile.isEmpty, !text.isEmpty else { return text }
+        let sentences = text.split(whereSeparator: { ".?!。？！\n".contains($0) }).count
+        var p = profile
+        p.cap = profile.cap * max(1, sentences)
+        return ShorthandSwap.apply(text, profile: p).text
     }
 
     // MARK: Learned fixes

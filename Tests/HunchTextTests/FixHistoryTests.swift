@@ -104,8 +104,13 @@ private func fixed(_ h: inout FixHistory<Int>, field: Int = 1, before: String, w
     #expect(FixHistory<Int>.revertPlan(fix, before: "We love the cat") == nil)
     // The fix itself changed.
     #expect(FixHistory<Int>.revertPlan(fix, before: "I like thy cat") == nil)
-    // A read where the text was rewritten drops the entry.
+    // A read where the text before it was rewritten keeps the fix, found again in the new text.
     h.update(field: 1, before: "We love the cat")
+    let moved = try #require(h.newest(field: 1, before: "We love the cat"))
+    #expect(moved.anchor == "We love ")
+    #expect(FixHistory<Int>.revertPlan(moved, before: "We love the cat")?.fixedBefore("We love the cat") == "We love teh cat")
+    // One that rewrote the fix drops it.
+    h.update(field: 1, before: "We love thy cat")
     #expect(h.isEmpty)
 }
 
@@ -336,4 +341,75 @@ private func fixed(_ h: inout FixHistory<Int>, field: Int = 1, before: String, w
     #expect(!FixHistory<Int>.fixAtCaret(textAfterFix: " qu"))
     #expect(!FixHistory<Int>.fixAtCaret(textAfterFix: " 3"))
     #expect(!FixHistory<Int>.fixAtCaret(textAfterFix: " 的"))
+}
+
+/// Edits back in the line (the caret moved there): fixes the edit doesn't touch keep their place and
+/// underline; one it reaches into leaves (`takeEditedAway`).
+struct FixHistoryEditBackTests {
+    @Test func typingBeforeAFixShiftsIt() throws {
+        var h = FixHistory<Int>()
+        fixed(&h, before: "I like teh ", word: "teh", fix: "the")
+        h.update(field: 1, before: "I like the cat")
+        h.update(field: 1, before: "I ", after: "like the cat")  // caret back
+        h.update(field: 1, before: "I really ", after: "like the cat")
+        #expect(h.takeEditedAway().isEmpty)
+        let now = "I really like the cat"
+        h.update(field: 1, before: now)
+        let fix = try #require(h.newest(field: 1, before: now))
+        #expect(fix.span == "the cat")
+        #expect(fix.anchor.hasSuffix("really like "))
+        #expect(FixHistory<Int>.revertPlan(fix, before: now)?.fixedBefore(now) == "I really like teh cat")
+    }
+
+    @Test func caretBackAfterAnEditStillPlacesTheMarks() {
+        var h = FixHistory<Int>()
+        fixed(&h, before: "I like teh ", word: "teh", fix: "the")
+        h.update(field: 1, before: "I like the cat")
+        h.update(field: 1, before: "I ", after: "like the cat")
+        h.update(field: 1, before: "I do ", after: "like the cat")
+        #expect(h.caretBack(before: "I do ", after: "like the cat") == "like the cat".utf16.count)
+        #expect(h.matching(field: 1, before: h.home ?? "").count == 1)
+    }
+
+    @Test func deletingTheFixedWordBackInTheLineReportsIt() {
+        var h = FixHistory<Int>()
+        fixed(&h, before: "I like teh ", word: "teh", fix: "the")
+        h.update(field: 1, before: "I like the cat")
+        h.update(field: 1, before: "I like the", after: " cat")
+        h.update(field: 1, before: "I like th", after: " cat")
+        #expect(h.isEmpty)
+        #expect(h.takeEditedAway().map(\.original) == ["teh"])
+        #expect(h.takeEditedAway().isEmpty)  // once
+    }
+
+    @Test func typingRightAgainstTheWordReportsIt() {
+        var h = FixHistory<Int>()
+        fixed(&h, before: "I like teh ", word: "teh", fix: "the")
+        h.update(field: 1, before: "I like the cat")
+        h.update(field: 1, before: "I like the", after: " cat")
+        h.update(field: 1, before: "I like there", after: " cat")
+        #expect(h.isEmpty)
+        #expect(h.takeEditedAway().map(\.original) == ["teh"])
+    }
+
+    @Test func backspaceAtTheEndIntoTheFixReportsIt() {
+        var h = FixHistory<Int>()
+        fixed(&h, before: "I like teh ", word: "teh", fix: "the")
+        h.update(field: 1, before: "I like th")
+        #expect(h.takeEditedAway().map(\.original) == ["teh"])
+    }
+
+    @Test func editsOnBothSidesOfTheCaretFallBackToTheEnd() {
+        // Read windows ending elsewhere: the text after the caret no longer lines up.
+        #expect(FixHistory<Int>.edit(old: "abc def ghi", home: 7, new: "abc def gh", caret: 3) == nil)
+        #expect(FixHistory<Int>.edit(old: "abc def", home: 7, new: "abc dXef", caret: 5)?.start == 5)
+    }
+
+    @Test func emptyTextBeforeTheCaretWithTextAfterIsACaretMove() {
+        var h = FixHistory<Int>()
+        fixed(&h, before: "I like teh ", word: "teh", fix: "the")
+        h.update(field: 1, before: "I like the cat")
+        h.update(field: 1, before: "", after: "I like the cat")
+        #expect(h.entries.count == 1)
+    }
 }

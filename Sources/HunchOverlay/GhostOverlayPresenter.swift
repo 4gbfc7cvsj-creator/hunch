@@ -515,7 +515,7 @@ public final class GhostOverlayPresenter: GhostPresenting {
                                            screenWidth: OverlayLayout.availableWidth(fromX: x, visibleFrame: visible),
                                            chipEnabled: Self.edgeChipEnabled) { GhostView.width($0, font, kern: kern) }
         } else {
-            edge = .init(text: OverlayLayout.fitWholeWords(text, maxWidth: avail) { GhostView.width($0, font, kern: kern) })
+            edge = .init(text: OverlayLayout.fitPhrase(text, maxWidth: avail) { GhostView.width($0, font, kern: kern) })
         }
         let shown = edge.text
         lastFit = (text, shown)
@@ -716,6 +716,12 @@ public final class GhostOverlayPresenter: GhostPresenting {
         let choice = fontChoice(presentation)
         let width = GhostView.width(Self.widthSample, choice.font, kern: choice.kern)
         return width > 0 ? width / CGFloat(Self.widthSample.count) : nil
+    }
+
+    public func textWidth(_ text: String, _ presentation: GhostPresentation) -> CGFloat? {
+        let choice = fontChoice(presentation)
+        let width = GhostView.width(text, choice.font, kern: choice.kern)
+        return width > 0 ? width : nil
     }
 
     private func noteShown(_ text: String) {

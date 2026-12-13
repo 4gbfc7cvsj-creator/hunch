@@ -8,7 +8,7 @@ public enum ConversationKey {
     /// "host-or-bundle|title", nil without a window title or with a generic one (no conversation key, no
     /// memory: the caller keeps it per field).
     public static func make(bundleID: String, urlHost: String?, windowTitle: String?, appName: String? = nil) -> String? {
-        let title = (windowTitle ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let title = cleanTitle(windowTitle ?? "")
         guard !title.isEmpty, !isGeneric(title, appName: appName) else { return nil }
         return "\(urlHost ?? bundleID)|\(title)"
     }
@@ -21,6 +21,19 @@ public enum ConversationKey {
         if let appName, !appName.isEmpty, t == appName.lowercased() { return true }
         return t.range(of: genericPattern, options: .regularExpression) != nil
     }
+
+    /// The title with what changes within one conversation taken off the front: unread counts ("(3) ")
+    /// and reply/forward prefixes ("Re: Fwd: RE: "), so a mail thread or a browser chat with new messages
+    /// keeps one key.
+    public static func cleanTitle(_ title: String) -> String {
+        var t = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        while let r = t.range(of: prefixPattern, options: [.regularExpression, .caseInsensitive]) {
+            t = String(t[r.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        return t
+    }
+
+    static let prefixPattern = #"^(\(\d+\+?\)|(re|fwd?|aw|wg|sv)(\[\d+\])?\s*:)\s*"#
 
     static let genericPattern = #"^(untitled|new message|inbox|new tab|new document)(\b[^a-z].*)?$"#
 

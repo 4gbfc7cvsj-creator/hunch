@@ -231,7 +231,7 @@ public final class TextCalibrationProbe: Sendable {
     }
 
     /// 8-bit RGBX pixels in sRGB, rows from the top.
-    private static func rgba(_ image: CGImage) -> (bytes: [UInt8], width: Int, height: Int)? {
+    static func rgba(_ image: CGImage) -> (bytes: [UInt8], width: Int, height: Int)? {
         let w = image.width, h = image.height
         guard w > 0, h > 0, let srgb = CGColorSpace(name: CGColorSpace.sRGB) else { return nil }
         var bytes = [UInt8](repeating: 0, count: w * h * 4)

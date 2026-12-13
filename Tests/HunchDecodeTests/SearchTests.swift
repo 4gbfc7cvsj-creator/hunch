@@ -331,4 +331,14 @@ private func cfg(minWords: Int = 1, maxWords: Int = 10, maxTokens: Int = 24, com
         #expect(TextRules.sentenceState("好的。") == .definite)
         #expect(TextRules.sentenceState("Hello,") == .none)
     }
+
+    @Test func noAndLowercaseLettersEndSentences() {
+        #expect(TextRules.sentenceState("I said no.") == .tentative)
+        #expect(TextRules.sentenceState("Is it done? No.") == .tentative)
+        #expect(TextRules.sentenceState("No.") == .tentative)
+        #expect(TextRules.sentenceState("see item No.") == .none)
+        #expect(TextRules.sentenceState("let's go with plan b.") == .tentative)
+        #expect(TextRules.sentenceState("written by J.") == .none)
+        #expect(TextRules.sentenceState("(no.") == .tentative)
+    }
 }

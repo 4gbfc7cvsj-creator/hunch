@@ -495,6 +495,10 @@ func runReplayCommand(_ args: [String]) async -> Int32 {
     let parsed = ParsedArgs(args, valueOptions: Set(["--models", "--cases", "--profiles", "--out", "--limit", "--probes", "--early-probes", "--seed",
                                                      "--framer", "--points", "--app-screen-tag", "--screen-summary", "--summary-feed", "--length", "--phrases", "--phrase-strength", "--phrase-curve"])
         .union(ConfidenceOverrides.options).union(RealTypistArgs.options))
+    // `--lean-prompt`: the lean prompt (`LeanPrompt`) for any model, set before the first request reads it.
+    if parsed.flags.contains("--lean-prompt") { setenv("HUNCH_LEAN_PROMPT_ALL", "1", 1) }
+    // `--full-prompt`: small models keep the full prompt (the lean default off).
+    if parsed.flags.contains("--full-prompt") { setenv("HUNCH_LEAN_SMALL_PROMPT", "0", 1) }
     var options = ReplayOptions()
     do {
         options.confidence = try ConfidenceOverrides(parsed)

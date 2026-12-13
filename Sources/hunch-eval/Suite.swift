@@ -3,7 +3,9 @@
 //   hunch-eval suite --baseline a.json --candidate b.json --decision d.json [--split dev] [--out dir]
 //   hunch-eval suite --report <dir>          (re-read a finished run, e.g. after the judges)
 //
-// Tiers: replay of the frozen real-world case set with the realistic typist (two seeds per config),
+// Cases: the current set (eval/local/real-world/current), rebuilt from the newest typing samples and
+// captures whenever they changed; --historical uses the frozen set, --cases-dir any other.
+// Tiers: replay of the real-world case set with the realistic typist (two seeds per config),
 // suggested replies at an empty field (`replies-check`), and judges as typists across confidence
 // bands (sets written here; the judges are Opus agents started by hand, then `--report`). Every row
 // is candidate − baseline with a paired bootstrap 95 % interval over cases. The decision file holds
@@ -100,12 +102,12 @@ func runSuiteCommand(_ args: [String]) async -> Int32 {
     guard let basePath = parsed.value("--baseline"), let candPath = parsed.value("--candidate"),
           let decisionPath = parsed.value("--decision") else {
         printErr("usage: hunch-eval suite --baseline a.json --candidate b.json --decision d.json [--split dev|test] "
-            + "[--out dir] [--fit typist-fit.json] [--probes 160] [--probes-only] [--per-band 10] [--finished 6] [--early 0] [--judges 3] [--settings settings.json] [--differ-only]\n"
+            + "[--out dir] [--cases-dir dir | --historical] [--fit typist-fit.json] [--probes 160] [--probes-only] [--per-band 10] [--finished 6] [--early 0] [--judges 3] [--settings settings.json] [--differ-only]\n"
             + "       hunch-eval suite --report <dir>")
         return ExitCode.usage
     }
     let split = parsed.value("--split") ?? "dev"
-    let casesDir = parsed.value("--cases-dir") ?? "eval/local/real-world"
+    guard let casesDir = await resolveCasesDir(parsed, command: "suite") else { return ExitCode.failure }
     let fit = parsed.value("--fit") ?? "eval/local/real-world/typist-fit.json"
     do {
         let baseline = try decodeFile(SuiteConfig.self, basePath)

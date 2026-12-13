@@ -38,12 +38,12 @@ public struct ModelRecommendation: Sendable, Equatable {
 /// Picks a catalog entry from the machine's memory, chip and free disk. Pure: callers pass the
 /// facts (`MachineFacts.current` in the app, literals in tests).
 public enum ModelRecommender {
-    /// ≤ 8 GB → small; < 32 GB → standard; otherwise large. Memory is counted in binary GB, which is
-    /// what `ProcessInfo.physicalMemory` reports for an advertised "16 GB" Mac.
+    /// < 16 GB → small; < 24 GB → standard; otherwise large. Memory is counted in
+    /// binary GB, which is what `ProcessInfo.physicalMemory` reports for an advertised "16 GB" Mac.
     public static func tier(ramBytes: UInt64) -> MemoryTier {
         let gib = Double(ramBytes) / Double(1 << 30)
-        if gib <= 8.5 { return .small }
-        if gib < 31.5 { return .standard }
+        if gib < 15.5 { return .small }
+        if gib < 23.5 { return .standard }
         return .large
     }
 

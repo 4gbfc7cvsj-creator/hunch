@@ -42,15 +42,34 @@ import Testing
 @Suite struct FieldCacheSizingTests {
     @Test func budgetGivesSlotsPerModel() {
         // Cache bytes per token: Gemma 4 E4B 56 KiB, E2B 18 KiB, Qwen3 1.7B 112 KiB.
-        #expect(PromptCacheSwitches.fieldCacheSizing(bytesPerToken: 57_344).slots == 3)
-        #expect(PromptCacheSwitches.fieldCacheSizing(bytesPerToken: 18_432).slots == 8)
-        #expect(PromptCacheSwitches.fieldCacheSizing(bytesPerToken: 114_688).slots == 1)
-        #expect(PromptCacheSwitches.fieldCacheSizing(bytesPerToken: 1 << 20) == (0, 0))
-        #expect(PromptCacheSwitches.fieldCacheSizing(bytesPerToken: 0) == (0, 0))
-        for perToken in [18_432, 57_344, 114_688] {
-            let s = PromptCacheSwitches.fieldCacheSizing(bytesPerToken: perToken)
-            #expect(s.extraTokens * perToken <= PromptCacheSwitches.fieldCacheBytes)
+        let large = PromptCacheSwitches.fieldCacheLargeBytes
+        #expect(PromptCacheSwitches.fieldCacheSizing(bytesPerToken: 57_344, budgetBytes: large).slots == 3)
+        #expect(PromptCacheSwitches.fieldCacheSizing(bytesPerToken: 18_432, budgetBytes: large).slots == 8)
+        #expect(PromptCacheSwitches.fieldCacheSizing(bytesPerToken: 114_688, budgetBytes: large).slots == 1)
+        #expect(PromptCacheSwitches.fieldCacheSizing(bytesPerToken: 1 << 20, budgetBytes: large) == (0, 0))
+        #expect(PromptCacheSwitches.fieldCacheSizing(bytesPerToken: 0, budgetBytes: large) == (0, 0))
+        #expect(PromptCacheSwitches.fieldCacheSizing(bytesPerToken: 18_432, budgetBytes: 0) == (0, 0))
+        for budget in [large, PromptCacheSwitches.fieldCacheStandardBytes] {
+            for perToken in [18_432, 57_344, 114_688] {
+                let s = PromptCacheSwitches.fieldCacheSizing(bytesPerToken: perToken, budgetBytes: budget)
+                #expect(s.extraTokens * perToken <= budget)
+            }
         }
+    }
+
+    @Test func standardBudgetFitsOneE4BPrompt() {
+        let standard = PromptCacheSwitches.fieldCacheStandardBytes
+        #expect(PromptCacheSwitches.fieldCacheSizing(bytesPerToken: 18_432, budgetBytes: standard).slots == 3)
+        #expect(PromptCacheSwitches.fieldCacheSizing(bytesPerToken: 57_344, budgetBytes: standard).slots == 1)
+        #expect(PromptCacheSwitches.fieldCacheSizing(bytesPerToken: 114_688, budgetBytes: standard) == (0, 0))
+        // 60 MB would leave E4B a few tokens short of a slot.
+        #expect(PromptCacheSwitches.fieldCacheSizing(bytesPerToken: 57_344, budgetBytes: 60 << 20) == (0, 0))
+    }
+
+    @Test func budgetByTier() {
+        #expect(PromptCacheSwitches.fieldCacheBudget(standardOrLarger: false, large: false) == 0)
+        #expect(PromptCacheSwitches.fieldCacheBudget(standardOrLarger: true, large: false) == 64 << 20)
+        #expect(PromptCacheSwitches.fieldCacheBudget(standardOrLarger: true, large: true) == 200 << 20)
     }
 
     @Test func keptNotes() {
@@ -63,12 +82,12 @@ import Testing
 @Suite struct RuntimeOptionsKeptPromptTests {
     @Test func keptPromptChoiceIsNeverSaved() throws {
         var options = RuntimeOptions()
-        options.keepsFieldPrompts = false
+        options.fieldPromptCacheBytes = 0
         let data = try JSONEncoder().encode(options)
         let json = try #require(String(data: data, encoding: .utf8))
-        #expect(!json.contains("keepsFieldPrompts"))
+        #expect(!json.contains("fieldPromptCacheBytes"))
         let decoded = try JSONDecoder().decode(RuntimeOptions.self, from: data)
-        #expect(decoded.keepsFieldPrompts)
+        #expect(decoded.fieldPromptCacheBytes == PromptCacheSwitches.fieldCacheLargeBytes)
         #expect(decoded.contextTokens == options.contextTokens && decoded.maxSequences == options.maxSequences)
     }
 }

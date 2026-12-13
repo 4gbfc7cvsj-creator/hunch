@@ -6,6 +6,7 @@ import HunchEndpoint
 import HunchEngine
 import HunchHistory
 import HunchInput
+import HunchMacros
 import HunchModels
 import HunchOverlay
 import HunchPolicy
@@ -59,6 +60,11 @@ final class DictationController {
         var writeBusy: () -> Bool = { false }
         /// The instruction is ready: route it (panel refine, or the field's selection / caret).
         var deliver: (String, VoiceInstructionTarget) async -> VoiceInstructionDelivery = { _, _ in .refuse(.off) }
+        /// A dictation that starts with an Ask model's name ("deepseek, …"): open that model's panel
+        /// with the prompt, like typing `/deepseek …`.
+        var ask: (DirectPromptAsk) -> Void = { _ in }
+        /// An Ask can open now (no Ask panel or Write for me open or busy); else the words are dictated.
+        var canAsk: () -> Bool = { false }
     }
 
     /// What a recording is for.
@@ -297,6 +303,15 @@ final class DictationController {
     // MARK: Recording
 
     private func begin(purpose: Purpose = .dictate) {
+        // Write for me is putting a draft in (or opening): a dictation's paste would share its clipboard
+        // staging, so wait for it. (Voice instructions check this with their own message.)
+        if purpose == .dictate, voice.writeBusy() {
+            trigger.reset()
+            NSSound.beep()
+            pill.show(.message("Write for me is still putting its text in", isProblem: false))
+            pill.hide(after: 2)
+            return
+        }
         // A new dictation ends the watch on the last one.
         endWatch()
         boostOffer = nil
@@ -399,6 +414,41 @@ final class DictationController {
             self.finish()
         }
         pill.show(.recording, near: latest?.geometry.caretRect ?? .zero)
+        // The privacy decision above used the last focus read, which may be from before the press (a Tab
+        // into a card-number field just now). Look again once a fresh read is in: follow the field that
+        // has the focus, or stop where dictation is off. Recording goes on meanwhile.
+        if purpose == .dictate, let run = start?.run {
+            Task { [weak self] in
+                try? await Task.sleep(for: Self.pressRecheck)
+                self?.recheckStart(run: run)
+            }
+        }
+    }
+
+    /// How long after the press the field is looked at again (`recheckStart`).
+    static let pressRecheck: Duration = .milliseconds(150)
+
+    /// A newer focus read than the one dictation started with, for another field: the recording now
+    /// belongs to that field, with its own privacy (a refusal stops it).
+    private func recheckStart(run: Int) {
+        guard var current = start, current.run == run, current.purpose == .dictate, recorder.isRecording,
+              let latest = coordinator.latestContext, latest.context.field != current.context?.field else { return }
+        let privacy = coordinator.dictationPrivacy(frontmostBundleID: NSWorkspace.shared.frontmostApplication?.bundleIdentifier)
+        if privacy == .refuse {
+            logShortcut("stopped: the focus moved to a field where dictation is off")
+            cancel()
+            NSSound.beep()
+            pill.show(.message("Dictation is off in this app", isProblem: true))
+            pill.hide(after: 2.5)
+            return
+        }
+        current.context = latest.context
+        current.geometry = latest.geometry
+        current.app = latest.context.app
+        current.keepNothing = privacy == .keepNothing
+        current.windowTitle = current.keepNothing ? nil : Self.windowTitle(pid: latest.context.app.pid)
+        start = current
+        logShortcut("followed the focus to a new field")
     }
 
     /// Esc: drop the recording, or stop the work on it.
@@ -453,10 +503,13 @@ final class DictationController {
                                preset: dictation.cleanupEnabled ? dictation.preset.rawValue : "off")
         // Dictation log: with debug logging on, and never where Hunch keeps nothing.
         let keepLog = settings.debugLogging && !start.keepNothing
-        let (reference, policy, shape) = cleanupPlace(start)
+        let (reference, policy, placeShape) = cleanupPlace(start)
+        let chat = await chatPlan(start, shape: placeShape, reference: reference, policy: policy, settings: settings)
+        let shape = chat.shape
         let traditional = dictation.context.languages && Self.prefersTraditional()
-        let spellings = dictation.context.learnedWords
-            ? await learnedSpellings(for: start.context, learned: settings.learning.enabled) : []
+        let spellings = askModelSpellings(start: start, policy: policy, settings: settings)
+            + (dictation.context.learnedWords
+               ? await learnedSpellings(for: start.context, learned: settings.learning.enabled) : [])
 
         // Speech to text.
         let sttStart = ContinuousClock.now
@@ -491,6 +544,17 @@ final class DictationController {
         }
         lastRaw = raw
 
+        // Voice macros: a keyword at the start ("calculate …", an Ask model's name) runs the macro instead.
+        if let match = voiceMacro(raw, start: start, policy: policy, settings: settings) {
+            log.outcome = "voice macro (\(match.kind.rawValue))"
+            let handled = await runVoiceMacro(match, start: start, policy: policy)
+            if handled {
+                if keepLog { log.write() }
+                return
+            }
+            log.outcome = ""
+        }
+
         // Cleanup.
         var text = raw
         if dictation.cleanupEnabled {
@@ -499,8 +563,8 @@ final class DictationController {
                                          traditional: traditional, settings: settings, policy: policy)
             log.contextTokens = Self.contextTokens(context)
             let cleanupStart = ContinuousClock.now
-            let result = await cleanUp(raw, preset: dictation.preset, shape: shape, context: context,
-                                       policy: policy, settings: settings, run: start.run)
+            let result = await cleanUp(raw, preset: dictation.preset, shape: shape, chatStyle: chat.style,
+                                       context: context, policy: policy, settings: settings, run: start.run)
             guard !Task.isCancelled else { return }
             log.cleanupMs = Self.ms(since: cleanupStart)
             switch result {
@@ -515,7 +579,10 @@ final class DictationController {
         }
         // The cleanup may have "fixed" a learned word back, or kept chat-style capitals.
         text = DictationText.applyFixes(fixes.fixes, to: text).text
-        if shape == .message { text = DictationText.chatStyle(text, transcript: raw) }
+        if shape == .message {
+            text = DictationText.chatStyle(text, transcript: raw, style: chat.style)
+            text = DictationText.chatShorthand(text, profile: chat.shorthand)
+        }
         log.shape = shape.rawValue
         log.cleaned = text
         lastText = text
@@ -544,6 +611,75 @@ final class DictationController {
         }
     }
 
+    // MARK: Voice macros
+
+    /// The macro a dictation asks for (`VoiceMacro`), or nil. Same rules as typing it here: the app's
+    /// macro kinds and triggers, Ask models usable here (on-Mac only where the app is local only), and
+    /// none where Hunch is off or keeps nothing.
+    private func voiceMacro(_ raw: String, start: Start, policy: AppPolicy, settings: HunchSettings) -> MacroMatch? {
+        guard start.purpose == .dictate, !start.keepNothing, policy.enabled else { return nil }
+        var macros = settings.macros.effective(kinds: policy.macroKinds, triggers: policy.macroTriggers)
+        macros.enabled = macros.enabled && (policy.macrosEnabled ?? true)
+        guard macros.enabled else { return nil }
+        // Local only: no lookup goes online (the same as typing; map links are built here).
+        if LocalOnly.isOn(policy) {
+            macros.currencyAllowed = false
+            macros.gifsAllowed = false
+            macros.synonymsAllowed = false
+        }
+        let models = PromptModel.usable(settings.directPrompts, localOnly: LocalOnly.isOn(policy))
+        let environment = MacroEnvironment(clipboard: { nil },
+                                           currencyRates: coordinator.voiceMacroRates(macros))
+        return VoiceMacro.detect(raw, settings: macros, models: models, environment: environment)
+    }
+
+    /// Runs a voice macro: a result goes in at the caret like dictated text; an Ask opens the model's
+    /// panel with the prompt. False = it couldn't run here (no readable field for an Ask), so the words
+    /// are dictated instead.
+    private func runVoiceMacro(_ match: MacroMatch, start: Start, policy: AppPolicy) async -> Bool {
+        switch match.action {
+        case .insert(let text, _):
+            pill.show(.working(match.display.trimmingCharacters(in: .whitespaces)))
+            lastInserted = nil
+            let inserted = await insert(text, start: start, chat: false, isDraft: false,
+                                        learn: .decide(learnFromFixes: false, learnFromWriting: false,
+                                                       appAllowsLearning: false, surface: nil, keepNothing: true))
+            guard !Task.isCancelled else { return true }
+            if inserted {
+                pill.hide()
+            } else {
+                pill.show(.message("The text box changed: the result is on the clipboard", isProblem: true))
+                pill.hide(after: 4)
+            }
+            return true
+        case .ask(let model, let prompt):
+            guard start.context != nil, voice.canAsk() else { return false }
+            coordinator.requestContextNow()
+            try? await Task.sleep(for: .milliseconds(60))
+            guard !Task.isCancelled else { return true }
+            guard let latest = coordinator.latestContext, let origin = start.context,
+                  latest.context.field.pid == origin.field.pid,
+                  latest.context.field.elementHash == origin.field.elementHash else { return false }
+            pill.hide()
+            voice.ask(DirectPromptAsk(model: model, prompt: prompt, span: "", context: latest.context,
+                                      geometry: latest.geometry, policy: policy))
+            return true
+        default:
+            return false
+        }
+    }
+
+    /// Ask models' names for speech-to-text to spell right (voice macros), where Ask works by voice here.
+    private func askModelSpellings(start: Start, policy: AppPolicy, settings: HunchSettings) -> [String] {
+        guard start.purpose == .dictate, !start.keepNothing, policy.enabled, settings.macros.enabled,
+              policy.macrosEnabled ?? true,
+              MacroSettings.isUsableTrigger(settings.macros.effective(kinds: policy.macroKinds,
+                                                                      triggers: policy.macroTriggers).trigger(for: .ask))
+        else { return [] }
+        return PromptModel.usable(settings.directPrompts, localOnly: LocalOnly.isOn(policy))
+            .map(\.command).filter { !$0.isEmpty }
+    }
+
     /// The timings pill after each dictation is hidden from Settings (the user, 2026-12-02); flip
     /// this to bring it back for testing. The saved switch is ignored while hidden.
     private static let showsTimings = false
@@ -568,6 +704,33 @@ final class DictationController {
         return (reference, policy, shape)
     }
 
+    /// How a chat message is written: the user's chat style (`ChatHabits`) and, in a clearly casual
+    /// conversation with "Use my chat shorthand" on, their shorthand (gated like suggestions,
+    /// `ShorthandGate`). A conversation read as formal, or the Formal style picked, gets ordinary
+    /// sentences (the paragraph shape). Where Hunch keeps nothing, or learning is off here, the casual
+    /// default. Prefill and clean-up both use it, so the cached prompt matches.
+    private struct ChatPlan {
+        var shape: WriteShape
+        var style: ChatStyle = .casual
+        var shorthand: ShorthandProfile = .empty
+    }
+
+    private func chatPlan(_ start: Start, shape: WriteShape, reference: (policy: AppPolicy, screen: String?)?,
+                          policy: AppPolicy, settings: HunchSettings) async -> ChatPlan {
+        guard shape == .message, !start.keepNothing, let context = start.context else { return ChatPlan(shape: shape) }
+        let (tone, styleID) = coordinator.dictationTone(context: context, screen: reference?.screen)
+        guard ShorthandGate.countsTyping(threadTone: tone, pickedStyleID: styleID) else {
+            return ChatPlan(shape: .paragraph)
+        }
+        guard settings.learning.enabled,
+              CodeSurfaceRules.learningAllowed(policy: policy, surface: context.metadata.surface),
+              let learning else { return ChatPlan(shape: shape) }
+        let swaps = coordinator.dictationUsesShorthand(policy: policy, context: context)
+            && ShorthandGate.suggestionsSwap(settingOn: true, isChat: true, threadTone: tone, pickedStyleID: styleID)
+        return ChatPlan(shape: shape, style: await learning.chatStyle(),
+                        shorthand: swaps ? await learning.shorthandProfile() : .empty)
+    }
+
     private func cleanupContext(start: Start, reference: (policy: AppPolicy, screen: String?)?, spellings: [String], traditional: Bool,
                                 settings: HunchSettings, policy: AppPolicy) -> DictationContext {
         let dictation = settings.dictation
@@ -586,7 +749,8 @@ final class DictationController {
         let settings = settings()
         let dictation = settings.dictation
         guard dictation.cleanupEnabled, start.purpose == .dictate else { return }
-        let (reference, policy, shape) = cleanupPlace(start)
+        let (reference, policy, placeShape) = cleanupPlace(start)
+        let chat = await chatPlan(start, shape: placeShape, reference: reference, policy: policy, settings: settings)
         let traditional = dictation.context.languages && Self.prefersTraditional()
         let spellings = dictation.context.learnedWords
             ? await learnedSpellings(for: start.context, learned: settings.learning.enabled) : []
@@ -596,7 +760,8 @@ final class DictationController {
         let context = cleanupContext(start: start, reference: reference, spellings: spellings,
                                      traditional: traditional, settings: settings, policy: policy)
         // The transcript isn't known yet; the prompt before it doesn't depend on it.
-        let cleanup = DictationCleanup(transcript: " ", preset: dictation.preset, context: context, shape: shape)
+        let cleanup = DictationCleanup(transcript: " ", preset: dictation.preset, context: context,
+                                       shape: chat.shape, chatStyle: chat.style)
         let request = WriteRequest(id: RequestID(1), mode: .polish, source: " ", shape: .paragraph,
                                    context: PromptInput(before: "", after: "", surface: context.surface ?? .unknown,
                                                         preferredLanguages: []),
@@ -604,13 +769,15 @@ final class DictationController {
         await prefiller.prefill(request)
     }
 
-    private func cleanUp(_ raw: String, preset: DictationPreset, shape: WriteShape, context: DictationContext,
-                         policy: AppPolicy, settings: HunchSettings, run: Int) async -> CleanupResult {
+    private func cleanUp(_ raw: String, preset: DictationPreset, shape: WriteShape, chatStyle: ChatStyle,
+                         context: DictationContext, policy: AppPolicy, settings: HunchSettings,
+                         run: Int) async -> CleanupResult {
         // A cancelled run's writer is no longer `self.writer`: leave the next run's alone.
         func setWriter(_ new: (any WriteGenerating)?) {
             if runs.isCurrent(run) { self.writer = new }
         }
-        let request = DictationCleanup(transcript: raw, preset: preset, context: context, shape: shape)
+        let request = DictationCleanup(transcript: raw, preset: preset, context: context, shape: shape,
+                                       chatStyle: chatStyle)
         var useEndpoint = LocalOnly.endpointAllowed(policy)
         for _ in 0..<2 {
             guard let (writer, use, viaEndpoint) = pickWriter(useEndpoint: useEndpoint, settings: settings) else {
@@ -760,7 +927,10 @@ final class DictationController {
 
     /// Pastes `text` at the caret of the field dictation started in. False (and the text on the
     /// clipboard) when focus moved to another field or the paste failed.
-    private func insert(_ text: String, start: Start, chat: Bool, learn: DictationLearning) async -> Bool {
+    /// `isDraft`: the text is the model's (a cleaned dictation), so learning skips the field while it is
+    /// there; a macro result ("12") is not, and would match far too much.
+    private func insert(_ text: String, start: Start, chat: Bool, isDraft: Bool = true,
+                        learn: DictationLearning) async -> Bool {
         guard let origin = start.context else {
             return await insertBlind(text, start: start)
         }
@@ -807,7 +977,7 @@ final class DictationController {
                 // The pasted text is in the field under the settled effect: take the effect down.
                 effects.hideAll()
                 inserter.releaseClipboard(restore: true)
-                learning?.noteDraftInserted(field: latest.field, draft: fitted)
+                if isDraft { learning?.noteDraftInserted(field: latest.field, draft: fitted) }
                 if learn.rules {
                     beginWatch(Watch(field: latest.field, inserted: fitted, chat: chat,
                                      appKey: AppKey.make(bundleID: latest.app.bundleID, urlHost: latest.urlHost),

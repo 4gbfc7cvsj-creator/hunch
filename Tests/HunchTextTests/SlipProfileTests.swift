@@ -119,11 +119,32 @@ struct FixKeptWatchTests {
         var w = FixRejectionWatch<Int>()
         w.fixApplied(field: 1, beforeFix: "the strenght ", word: "strenght", fix: "strength", trailing: " ")
         #expect(w.update(field: 1, before: "the strength ") == nil)
-        #expect(w.takeKept() == nil)
+        #expect(w.takeKept().isEmpty)
         #expect(w.update(field: 1, before: "the strength of") == nil)
+        // Kept only once the field is done with: the user may still go back and reject it.
+        #expect(w.takeKept().isEmpty)
+        #expect(w.watchedField == 1)
+        #expect(w.leave() == nil)
         let kept = w.takeKept()
-        #expect(kept?.word == "strenght" && kept?.fix == "strength")
-        #expect(w.takeKept() == nil)  // once
+        #expect(kept.count == 1 && kept.first?.word == "strenght" && kept.first?.fix == "strength")
+        #expect(w.takeKept().isEmpty)  // once
+    }
+
+    @Test func aSentMessageKeepsItsFixes() {
+        var w = FixRejectionWatch<Int>()
+        w.fixApplied(field: 1, beforeFix: "the strenght ", word: "strenght", fix: "strength", trailing: " ")
+        _ = w.update(field: 1, before: "the strength of")
+        _ = w.update(field: 1, before: "")
+        #expect(w.takeKept().map(\.word) == ["strenght"])
+    }
+
+    @Test func aFixRejectedLaterIsNotKept() {
+        var w = FixRejectionWatch<Int>()
+        w.fixApplied(field: 1, beforeFix: "the strenght ", word: "strenght", fix: "strength", trailing: " ")
+        _ = w.update(field: 1, before: "the strength of")
+        w.forgetKept(word: "strenght", fix: "strength")
+        _ = w.leave()
+        #expect(w.takeKept().isEmpty)
     }
 
     @Test func anUndoneFixIsNotKept() {
@@ -133,13 +154,13 @@ struct FixKeptWatchTests {
         #expect(w.update(field: 1, before: "the strenght ") == nil)
         #expect(w.update(field: 1, before: "the strenght of") == "strenght")
         #expect(w.lastRejectedFix == "strength")
-        #expect(w.takeKept() == nil)
+        #expect(w.takeKept().isEmpty)
     }
 
     @Test func deletingThePastSentenceIsNotKept() {
         var w = FixRejectionWatch<Int>()
         w.fixApplied(field: 1, beforeFix: "the strenght ", word: "strenght", fix: "strength", trailing: " ")
         #expect(w.update(field: 1, before: "the ") == nil)
-        #expect(w.takeKept() == nil)
+        #expect(w.takeKept().isEmpty)
     }
 }

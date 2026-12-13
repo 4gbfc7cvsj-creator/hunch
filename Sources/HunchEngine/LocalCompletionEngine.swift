@@ -197,7 +197,7 @@ public final class LocalCompletionEngine: CompletionEngine {
         let screenStarts = self.screenStarts
         let input: PromptInput = {
             var base = request.input
-            if LeanPrompt.applies(to: profile.family) { LeanPrompt.apply(&base) }
+            if LeanPrompt.applies(to: profile) { LeanPrompt.apply(&base) }
             let sticky = PromptCacheSwitches.screenStickyLines
             guard screenWindow || sticky, let screen = base.screenContext else { return base }
             var i = base
@@ -275,7 +275,7 @@ public final class LocalCompletionEngine: CompletionEngine {
             let tokens = try session.tokenize(framed.segments, addBOS: profile.addsBOS)
             let framing = clock.now - framingStart
 
-            // Recent fields' prompts (off by default): another field's kept prompt may come back, or
+            // Recent fields' prompts (on with a memory budget from 16 GB): another field's kept prompt may come back, or
             // the outgoing one is kept, before the sync below. Sequence 0 may change, so re-read it.
             var kept: KeptPromptChange = .none
             if let keeper = session as? any PromptKeepingSession, keeper.keptPromptSlots > 0 {

@@ -41,9 +41,13 @@ public struct RecordedFix: Sendable, Equatable {
 /// the text before the caret must end with the fix's replacement and what was typed after it, and
 /// the text before the replacement must still end with the recorded anchor. Typing at the end grows
 /// every entry, Backspace at the end shrinks it (into the replacement drops the entry), moving the
-/// caret back over unchanged text parks the list until the caret is back (`home`), and any other
-/// change keeps only the entries the text still ends with. Everything is forgotten when focus
-/// leaves the field or the field is emptied (a message sent). Nothing is saved.
+/// caret back over unchanged text parks the list until the caret is back (`home`), an edit back in
+/// the text (the caret moved there) keeps the entries it doesn't touch, and any other change keeps
+/// only the entries the text still ends with. Everything is forgotten when focus leaves the field or
+/// the field is emptied (a message sent). Nothing is saved.
+///
+/// An entry the user's own edit reaches into (deleting or retyping the fixed word) leaves the list
+/// and waits in `takeEditedAway` (`FixRetypeWatch`: typing the word as it was typed back rejects the fix).
 public struct FixHistory<Field: Hashable & Sendable>: Sendable {
     public static var capacity: Int { 8 }
     /// Entries whose text after the fix grows past this are dropped (the read window is 4000).
@@ -53,6 +57,11 @@ public struct FixHistory<Field: Hashable & Sendable>: Sendable {
     private var field: Field?
     /// The text before the caret where the entries are valid: the last read at the end of the typing.
     public private(set) var home: String?
+    /// The text after the caret when `home` was read: with `home`, the whole text the entries are
+    /// placed in, so an edit back in the text can be told from a caret move.
+    private var homeAfter = ""
+    /// Entries the user's own edit reached into since the last take, oldest first.
+    private var editedAway: [RecordedFix] = []
     /// Reads left to ignore while a just-recorded fix isn't seen in the field yet: a lagging read
     /// from before it, or one from halfway through (deleted, not yet typed). 0: none pending.
     private var pendingReads = 0
@@ -89,8 +98,10 @@ public struct FixHistory<Field: Hashable & Sendable>: Sendable {
               beforeFix.hasSuffix(original + tail) else { return nil }
         if self.field != field {
             entries = []
+            editedAway = []
             self.field = field
             home = nil
+            homeAfter = ""
         }
         // Typed since the last read, then the change itself: older entries follow both.
         if let home, home != beforeFix { follow(from: home, to: beforeFix) }
@@ -120,12 +131,16 @@ public struct FixHistory<Field: Hashable & Sendable>: Sendable {
             reset()
             self.field = field
             home = before
+            homeAfter = after
             return had
         }
-        if before.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+        if before.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && after.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             let had = !entries.isEmpty
             entries = []
+            editedAway = []
             home = before
+            homeAfter = after
             pendingReads = 0
             return had
         }
@@ -139,14 +154,93 @@ public struct FixHistory<Field: Hashable & Sendable>: Sendable {
         }
         guard let home, home != before else {
             self.home = before
+            homeAfter = after
             return false
         }
         // The caret moved back over unchanged text (an arrow key, a click into the text): park.
         if home.hasPrefix(before), after.hasPrefix(home.dropFirst(before.count)) { return false }
         let old = entries
+        if MissedFixTracker<Field>.appended(from: home, to: before) == nil,
+           let edit = Self.edit(old: home + homeAfter, home: home.count, new: before + after, caret: before.count) {
+            apply(edit)
+            return entries != old
+        }
         follow(from: home, to: before)
         self.home = before
+        homeAfter = after
         return entries != old
+    }
+
+    /// One edit between two reads of the whole text (before + after the caret), in characters:
+    /// `old[start..<oldEnd]` became `new[start..<newEnd]`. `home`: where the entries end in `old`.
+    struct TextEdit: Equatable {
+        var new: [Character]
+        var start: Int
+        var oldEnd: Int
+        var newEnd: Int
+        /// Where `home` is in `new`.
+        var home: Int
+        var oldHome: Int
+    }
+
+    /// The edit that turned `old` into `new`, when it lies wholly before `home` or wholly after it
+    /// (read windows that end elsewhere, or text changed on both sides, give nil). Where repeated
+    /// letters make the place ambiguous, it is taken as close to the caret as the text allows.
+    static func edit(old: String, home: Int, new: String, caret: Int) -> TextEdit? {
+        let o = Array(old), n = Array(new)
+        guard home <= o.count, caret <= n.count else { return nil }
+        var p = 0
+        let maxP = min(o.count, n.count, caret)
+        while p < maxP, o[p] == n[p] { p += 1 }
+        var s = 0
+        let maxS = min(o.count, n.count) - p
+        while s < maxS, o[o.count - 1 - s] == n[n.count - 1 - s] { s += 1 }
+        let oldEnd = o.count - s, newEnd = n.count - s
+        guard oldEnd <= home || p >= home else { return nil }
+        let newHome = home < p ? home : (home > oldEnd ? home + newEnd - oldEnd : newEnd)
+        return TextEdit(new: n, start: p, oldEnd: oldEnd, newEnd: newEnd, home: newHome, oldHome: home)
+    }
+
+    /// Moves the entries over an edit back in the text: those before or after it keep their words
+    /// (their place shifts), those it reaches into leave (`editedAway`).
+    private mutating func apply(_ edit: TextEdit) {
+        let n = edit.new
+        let delta = edit.newEnd - edit.oldEnd
+        let isWord = { (i: Int) in i >= 0 && i < n.count && Self.isWordCharacter(n[i]) }
+        var kept: [RecordedFix] = []
+        for entry in entries {
+            let start = edit.oldHome - entry.span.count
+            let end = start + entry.replacement.count
+            let replacement = Array(entry.replacement)
+            var newStart: Int?
+            if start >= 0, end <= edit.start {
+                newStart = start
+            } else if start >= 0, start >= edit.oldEnd {
+                newStart = start + delta
+            }
+            guard let s = newStart, s + replacement.count <= edit.home, Array(n[s..<(s + replacement.count)]) == replacement,
+                  // An edit right next to the word mustn't join it to another.
+                  !(end == edit.start && Self.isWordCharacter(replacement.last ?? " ") && isWord(s + replacement.count)),
+                  !(start == edit.oldEnd && Self.isWordCharacter(replacement.first ?? " ") && isWord(s - 1)) else {
+                editedAway.append(entry)
+                continue
+            }
+            var e = entry
+            e.span = String(n[s..<edit.home])
+            e.anchor = String(n[max(0, s - Self.anchorLength)..<s])
+            guard e.tail.count <= Self.maxTail else { continue }
+            kept.append(e)
+        }
+        entries = kept
+        home = String(n[..<edit.home])
+        homeAfter = String(n[edit.home...])
+    }
+
+    /// The entries the user's own edits reached into since the last call (deleted or retyped over),
+    /// oldest first.
+    public mutating func takeEditedAway() -> [RecordedFix] {
+        defer { editedAway = [] }
+        return editedAway
     }
 
     /// Typing at the end grows every entry, Backspace at the end shrinks it; any other change keeps
@@ -157,12 +251,19 @@ public struct FixHistory<Field: Hashable & Sendable>: Sendable {
         } else if before.count < home.count, home.hasPrefix(before) {
             let removed = home.count - before.count
             // Backspacing into the replacement edits it: it can't be put back.
+            editedAway += entries.filter { $0.span.count - removed < $0.replacement.count }
             entries = entries.filter { $0.span.count - removed >= $0.replacement.count }
             for i in entries.indices { entries[i].span = String(entries[i].span.dropLast(removed)) }
         }
-        entries = entries.filter { entry in
-            before.hasSuffix(entry.span) && entry.tail.count <= Self.maxTail && Self.anchorHolds(entry, before: before)
+        var kept: [RecordedFix] = []
+        for entry in entries {
+            if before.hasSuffix(entry.span) && Self.anchorHolds(entry, before: before) {
+                if entry.tail.count <= Self.maxTail { kept.append(entry) }
+            } else {
+                editedAway.append(entry)
+            }
         }
+        entries = kept
     }
 
     /// Entries that still match the text before the caret, newest first.
@@ -235,8 +336,10 @@ public struct FixHistory<Field: Hashable & Sendable>: Sendable {
     /// Focus left the field: forget everything.
     public mutating func reset() {
         entries = []
+        editedAway = []
         field = nil
         home = nil
+        homeAfter = ""
         pendingReads = 0
     }
 

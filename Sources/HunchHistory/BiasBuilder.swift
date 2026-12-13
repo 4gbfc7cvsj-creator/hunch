@@ -20,6 +20,7 @@ public struct BiasBuilder: Sendable {
         var lower: String
         var weight: Float
         var apps: [String: Float]
+        var conversations: [String: Float]
     }
     private struct Hit: Sendable {
         var index: Int
@@ -47,7 +48,8 @@ public struct BiasBuilder: Sendable {
         var derived: [String: [Hit]] = [:]
         var letters: [Character: [Int]] = [:]
         for (i, (e, w)) in actives.enumerated() {
-            items.append(Item(text: e.text, lower: VocabularyModel.key(e.text), weight: w, apps: e.apps))
+            items.append(Item(text: e.text, lower: VocabularyModel.key(e.text), weight: w, apps: e.apps,
+                              conversations: e.conversations))
             if let c = items[i].lower.first { letters[c, default: []].append(i) }
             // Sorted, so which derived hit comes first doesn't change from run to run.
             for key in Set(e.contexts.keys).union(e.negContexts.keys).sorted() {
@@ -82,6 +84,17 @@ public struct BiasBuilder: Sendable {
         return (1 + 2 * here / total) / 3
     }
 
+    /// How much more a word typed in this conversation counts than its app share alone: a mild lean, and
+    /// its app split no longer holds it back (it was typed right here). The decoder still caps weights at 1.
+    public static let conversationLean: Float = 1.25
+
+    /// `appFactor`, or `conversationLean` for a word typed in `conversation` (a hashed `ConversationKey`).
+    static func placeFactor(apps: [String: Float], conversations: [String: Float], appKey: String?,
+                            conversation: String?, categories: AppCategories = AppCategories()) -> Float {
+        if let conversation, (conversations[conversation] ?? 0) > 0 { return conversationLean }
+        return appFactor(apps: apps, appKey: appKey, categories: categories)
+    }
+
     /// The part of an entry's use that was in `appKey` or an app in its category: what counts as
     /// "here" for learned words, in autocomplete (`appFactor`) and autocorrect (`LearnedWordPlaces`).
     static func useHere(apps: [String: Float], appKey: String, categories: AppCategories) -> Float {
@@ -105,8 +118,9 @@ public struct BiasBuilder: Sendable {
     }
 
     /// `midWordOnly` keeps only step 1 below (entries that finish the half-typed word), for when the
-    /// words reach the model another way (vocabulary notes in the prompt).
-    public func bias(for before: String, strength: Float, appKey: String? = nil,
+    /// words reach the model another way (vocabulary notes in the prompt). `conversation` (hashed
+    /// `ConversationKey`): words typed there lean a little harder (`conversationLean`).
+    public func bias(for before: String, strength: Float, appKey: String? = nil, conversation: String? = nil,
                      categories: AppCategories = AppCategories(), midWordOnly: Bool = false) -> LearnedBias {
         guard strength > 0, !items.isEmpty else { return LearnedBias(entries: [], strength: strength, avoid: avoid) }
         let tail = String(before.suffix(300))
@@ -118,7 +132,10 @@ public struct BiasBuilder: Sendable {
 
         var out: [LearnedBias.Entry] = []
         var used = Set<Int>()
-        func factor(_ i: Int) -> Float { Self.appFactor(apps: items[i].apps, appKey: appKey, categories: categories) }
+        func factor(_ i: Int) -> Float {
+            Self.placeFactor(apps: items[i].apps, conversations: items[i].conversations, appKey: appKey,
+                             conversation: conversation, categories: categories)
+        }
         func add(_ i: Int, _ rawWeight: Float, prefix: String) {
             let w = rawWeight * factor(i)
             guard w > 0, out.count < Self.maxEntries, used.insert(i).inserted else { return }

@@ -6,16 +6,28 @@ import Foundation
 /// prompt leaves out the category tone, the place's notes, About me and writing habits, and keeps everything else
 /// (screen, clipboard, place line, languages, saved sentences, learned words, a picked style).
 public enum LeanPrompt {
-    /// Off by default. On with `defaults write <bundle id> HunchLeanQwenPrompt -bool YES` or
-    /// `HUNCH_LEAN_QWEN_PROMPT=1`. Read once per process.
-    public static let qwenSwitch: Bool = {
-        if let env = ProcessInfo.processInfo.environment["HUNCH_LEAN_QWEN_PROMPT"] { return env == "1" }
-        return UserDefaults.standard.bool(forKey: "HunchLeanQwenPrompt")
+    /// Models this size or smaller get the lean prompt by default (Qwen3 1.7B, Gemma 3 1B; the user, 2026-12-11).
+    /// Gemma 4 E2B's file says 4.6B, so it keeps the full prompt.
+    public static let maxParameterBillions = 1.7
+
+    /// On by default. Off with `defaults write <bundle id> HunchLeanSmallModelPrompt -bool NO` or
+    /// `HUNCH_LEAN_SMALL_PROMPT=0` (hunch-eval `replay --full-prompt` sets it). Read once per process.
+    public static let smallModelSwitch: Bool = {
+        if let env = ProcessInfo.processInfo.environment["HUNCH_LEAN_SMALL_PROMPT"] { return env != "0" }
+        return UserDefaults.standard.object(forKey: "HunchLeanSmallModelPrompt") as? Bool ?? true
     }()
 
-    /// Whether a request to this model family gets the lean prompt.
-    public static func applies(to family: ModelFamily, switchOn: Bool = qwenSwitch) -> Bool {
-        switchOn && family == .qwen
+    /// Eval only: the lean prompt for every model, whatever its size (small-model comparison, 2026-12-11). On with
+    /// `HUNCH_LEAN_PROMPT_ALL=1` (hunch-eval `replay --lean-prompt` sets it). Read once per process.
+    public static let allModelsSwitch: Bool = ProcessInfo.processInfo.environment["HUNCH_LEAN_PROMPT_ALL"] == "1"
+
+    /// Whether a request to this model gets the lean prompt: small models (size known and at most
+    /// `maxParameterBillions`), or every model with the eval switch.
+    public static func applies(to profile: ModelProfile, switchOn: Bool = smallModelSwitch,
+                               allModels: Bool = allModelsSwitch) -> Bool {
+        if allModels { return true }
+        guard switchOn, let size = profile.parameterBillions else { return false }
+        return size <= maxParameterBillions + 0.001
     }
 
     /// Trims a prompt input to the lean parts.

@@ -31,6 +31,12 @@ final class LearningController {
 
     private let spellChecker: LearnedWordsSpellChecker?
     private var ticks = 0
+    /// The user's own emoji with decayed use counts (refreshed about every 15 s), for ranking the ":"
+    /// search. Empty while learning is off.
+    private var emojiCounts: [String: Double] = [:]
+    var emojiUsage: [String: Double] { enabled ? emojiCounts : [:] }
+    /// Bumped by "Delete all": a refresh started before it must not bring the old counts back.
+    private var emojiGeneration = 0
 
     init(service: HistoryService, settings: @escaping () -> HunchSettings, policies: any AppPolicyResolving,
          spellChecker: LearnedWordsSpellChecker? = nil) {
@@ -57,6 +63,11 @@ final class LearningController {
         Task {
             await Self.seedShorthand(service: service, policies: policies)
             ChatShorthand.setUserWords(await service.yourShorthand())
+        }
+        Task { [weak self] in
+            let counts = await service.emojiUsage()
+            guard let self, self.emojiGeneration == 0 else { return }
+            self.emojiCounts = counts
         }
         ticker = Task { [weak self] in
             while !Task.isCancelled {
@@ -95,7 +106,19 @@ final class LearningController {
         // shorthand habits ("Allow chat shorthand" only decides what autocorrect corrects).
         send(.textChanged(field: context.field, before: context.before,
                            appKey: AppKey.make(bundleID: context.app.bundleID, urlHost: context.urlHost),
-                           countsShorthand: context.metadata.surface == .chat && countsShorthand))
+                           countsShorthand: context.metadata.surface == .chat && countsShorthand,
+                           after: context.after, conversation: conversation(for: context)))
+    }
+
+    /// The conversation `context` is in, hashed (`ConversationKey`): what learned words and saved sentences
+    /// are credited to and looked up by. Nil while window titles aren't allowed as context, or for a window
+    /// with no title or a generic one.
+    func conversation(for context: TextContext) -> String? {
+        guard settings().windowTitleContextEnabled,
+              let key = ConversationKey.make(bundleID: context.app.bundleID, urlHost: context.urlHost,
+                                             windowTitle: context.windowTitle, appName: context.app.localizedName)
+        else { return nil }
+        return ConversationKey.hashed(key)
     }
 
     /// A write-for-me draft went into this field: it is model-written, so nothing in the field is
@@ -218,11 +241,13 @@ final class LearningController {
     // MARK: Using what was learned
 
     static func seedShorthand(service: HistoryService, policies: any AppPolicyResolving) async {
-        await service.seedShorthandIfNeeded { key in
+        let isShorthandPlace: @Sendable (String) -> Bool = { key in
             // An app key is a bundle ID or a site's host.
             policies.resolve(bundleID: key, urlHost: nil).policy.leavesChatShorthand
                 || policies.resolve(bundleID: "com.apple.Safari", urlHost: key).policy.leavesChatShorthand
         }
+        await service.seedShorthandIfNeeded(isShorthandPlace: isShorthandPlace)
+        await service.seedChatHabitsIfNeeded(isShorthandPlace: isShorthandPlace)
     }
 
     /// The chat shorthand the user usually types (`ShorthandProfile`); empty while learning is off.
@@ -231,15 +256,22 @@ final class LearningController {
         return await service.shorthandProfile()
     }
 
+    /// How the user writes chat messages, for dictation in a chat; the casual default while learning is off.
+    func chatStyle() async -> ChatStyle {
+        guard settings().learning.enabled else { return .casual }
+        return await service.chatStyle()
+    }
+
     /// Learned vocabulary for a request; empty when learning or the strength is off.
     /// Learned vocabulary for a request. Blocked words (`avoid`) always apply — blocking is an
     /// explicit choice — while learned words only boost where learning is on and allowed.
-    func bias(for before: String, appKey: String?, learningAllowed: Bool) async -> LearnedBias {
+    func bias(for before: String, appKey: String?, conversation: String? = nil,
+              learningAllowed: Bool) async -> LearnedBias {
         let learning = settings().learning
         // The slider runs 0–3; the decoder's measured safe range is up to ~6 (M3 eval: no first-word
         // loss or intrusions at 6, intrusions start near 10), so Max maps to 6.
         let boost = learning.enabled && learningAllowed ? learning.strength * Self.strengthScale : 0
-        var bias = await service.bias(for: before, strength: boost, appKey: appKey)
+        var bias = await service.bias(for: before, strength: boost, appKey: appKey, conversation: conversation)
         if boost <= 0 { bias.entries = [] }
         // Learned phrases: same gates as learned words, from this app's or category's sentences.
         if learning.enabled, learningAllowed {
@@ -260,11 +292,12 @@ final class LearningController {
     /// Same gates as learned words in `bias`; only framers that list vocabulary (instruct) show them.
     /// With the diagnostic console open, also what the console shows: each word's reason, and every
     /// learned word usable here (to label one a suggestion brings in without the notes).
-    func vocabulary(for before: String, screen: String?, appKey: String?,
+    func vocabulary(for before: String, screen: String?, appKey: String?, conversation: String? = nil,
                     learningAllowed: Bool) async -> (words: [String], diagnostics: LearnedNoteDiagnostics?) {
         let learning = settings().learning
         guard learning.enabled, learningAllowed, learning.strength > 0 else { return ([], nil) }
-        let picks = await service.gatedVocabulary(before: before, screen: screen, appKey: appKey)
+        let picks = await service.gatedVocabulary(before: before, screen: screen, appKey: appKey,
+                                                  conversation: conversation)
         guard DiagnosticRecorder.shared.isEnabled else { return (picks.map(\.text), nil) }
         let here = await service.learnedWordsHere(appKey: appKey)
         return (picks.map(\.text), LearnedNoteDiagnostics(picks: picks.map { .init(word: $0.text, reason: $0.reason) },
@@ -396,7 +429,9 @@ final class LearningController {
     }
 
     func deleteAll() async throws {
+        emojiGeneration += 1
         try await service.deleteAll()
+        emojiCounts = [:]
         ChatShorthand.setUserWords([])
         spellChecker?.setLearnedWords(.empty)
         spellChecker?.setTroubleWords([])
@@ -417,8 +452,14 @@ final class LearningController {
         let checker = spellChecker
         ticks += 1
         let refreshWords = ticks % 12 == 1   // about once a minute
-        Task {
+        let refreshEmoji = ticks % 3 == 0     // about every 15 s
+        let generation = emojiGeneration
+        Task { [weak self] in
             _ = await service.consolidateIfDue(idle: idle)
+            if refreshEmoji {
+                let counts = await service.emojiUsage()
+                if let self, self.emojiGeneration == generation { self.emojiCounts = counts }
+            }
             if refreshWords, let checker {
                 checker.setLearnedWords(await service.activeWordPlaces())
                 checker.setTroubleWords(await service.troubleWords())

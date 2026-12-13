@@ -8,6 +8,9 @@ import SwiftUI
 struct LearnedRepliesEditor: View {
     let learning: LearningPaneModel
     let repliesOn: Bool
+    /// For "Make It a Snippet" (adds to Macros → Snippets).
+    let settings: SettingsModel
+    @State private var snippetForm: SnippetForm?
     @State private var selection: LearnedQuestion.ID?
     @State private var newAnswer = ""
     @State private var editing: (question: String, answer: String)?
@@ -64,6 +67,9 @@ struct LearnedRepliesEditor: View {
             }
             .padding(20)
         }
+        .sheet(item: $snippetForm) { form in
+            SnippetSheet(form: form) { snippetForm = nil }
+        }
         .sheet(isPresented: $adding) {
             AddLearnedQuestionSheet(learning: learning) { adding = false }
         }
@@ -78,6 +84,8 @@ struct LearnedRepliesEditor: View {
                     Text(a.manual ? "added" : "sent \(a.sends)\u{00D7}").font(.caption).foregroundStyle(.secondary)
                     Spacer()
                     Button("Edit") { editing = (q.id, a.text); editText = a.text }
+                    Button("Make It a Snippet\u{2026}") { snippetForm = SnippetForm(settings: settings, newWithText: a.text) }
+                        .help("Adds this answer to Macros \u{2192} Snippets, so you can type it by name anywhere. The learned reply stays.")
                     Button(role: .destructive) {
                         apply { try $0.deleteAnswer(questionID: q.id, text: a.text) }
                     } label: { Image(systemName: "trash") }

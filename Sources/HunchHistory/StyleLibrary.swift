@@ -11,17 +11,21 @@ public struct StyleSnippet: Codable, Sendable, Equatable, Identifiable {
     /// Where it was written: the site's host in a browser, else the app's bundle ID (see `AppKey`).
     /// Data saved before this existed falls back to `appBundleID`.
     public var appKey: String?
+    /// The conversation it was written in (hashed `ConversationKey`), when window titles were allowed
+    /// as context. Sentences saved before this existed have none.
+    public var conversation: String?
 
     public init(id: String = UUID().uuidString, text: String, createdAt: Date, appBundleID: String? = nil,
-                appKey: String? = nil) {
+                appKey: String? = nil, conversation: String? = nil) {
         self.id = id
         self.text = text
         self.createdAt = createdAt
         self.appBundleID = appBundleID
         self.appKey = appKey ?? appBundleID
+        self.conversation = conversation
     }
 
-    private enum CodingKeys: String, CodingKey { case id, text, createdAt, appBundleID, appKey }
+    private enum CodingKeys: String, CodingKey { case id, text, createdAt, appBundleID, appKey, conversation }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -30,6 +34,7 @@ public struct StyleSnippet: Codable, Sendable, Equatable, Identifiable {
         createdAt = try c.decode(Date.self, forKey: .createdAt)
         appBundleID = try c.decodeIfPresent(String.self, forKey: .appBundleID)
         appKey = try c.decodeIfPresent(String.self, forKey: .appKey) ?? appBundleID
+        conversation = try c.decodeIfPresent(String.self, forKey: .conversation)
     }
 }
 
@@ -72,12 +77,12 @@ public struct StyleLibrary: Codable, Sendable, Equatable {
     /// category that grew past the cap after apps were moved is trimmed on its next save.
     /// Returns whether it was added.
     @discardableResult
-    public mutating func add(text: String, at date: Date, appKey: String? = nil,
+    public mutating func add(text: String, at date: Date, appKey: String? = nil, conversation: String? = nil,
                              categoryOf: (String) -> String? = { _ in nil }) -> Bool {
         let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
         let k = VocabularyModel.key(t)
         guard !k.isEmpty, keys[k] == nil else { return false }
-        snippets.append(StyleSnippet(text: t, createdAt: date, appKey: appKey))
+        snippets.append(StyleSnippet(text: t, createdAt: date, appKey: appKey, conversation: conversation))
         keys[k] = 1
         let buckets = snippets.map { Self.bucket($0.appKey.flatMap(categoryOf)) }
         let mine = buckets[buckets.count - 1]
@@ -239,6 +244,7 @@ struct StyleFieldState {
     var baseline: String
     var latest: String
     var appKey: String?
+    var conversation: String?
     var typedTail = ""
     var closedRuns: [String] = []
 
@@ -246,10 +252,11 @@ struct StyleFieldState {
     static let typedChunkLimitCJK = 12
     static let maxClosedRuns = 20
 
-    init(baseline: String, latest: String, appKey: String?) {
+    init(baseline: String, latest: String, appKey: String?, conversation: String? = nil) {
         self.baseline = baseline
         self.latest = latest
         self.appKey = appKey
+        self.conversation = conversation
     }
 
     /// Folds in a new observed text. `accepted` is the not-yet-consumed rest of a just-accepted

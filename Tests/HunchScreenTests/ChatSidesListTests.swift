@@ -160,7 +160,8 @@ private struct ListScreen {
 
     @Test func headerRemnants() {
         for t in ["V0 PM", "v 2:2 PM", "a 12:2 am", "x0PM"] { #expect(ChatSides.isHeaderRemnant(t), "\(t)") }
-        for t in ["see you at the pier", "PM me", "lets meet at 5 PM tomorrow", "Pam", "ok"] {
+        for t in ["see you at the pier", "PM me", "lets meet at 5 PM tomorrow", "Pam", "ok",
+                  "I am", "see you at 5 pm", "see you at 5pm", "ok 5 pm"] {
             #expect(!ChatSides.isHeaderRemnant(t), "\(t)")
         }
     }

@@ -1,4 +1,5 @@
 import Foundation
+import HunchCore
 
 /// One row of the pick list under the caret (`:` emoji search, `/` macro names).
 public struct PickRow: Sendable, Equatable {
@@ -26,6 +27,23 @@ public enum PickListRules {
         guard count > 0 else { return 0 }
         return ((selected + (forward ? 1 : -1)) % count + count) % count
     }
+
+    /// An arrow in a grid of `columns` over all `count` results: Left/Right step along (row to row,
+    /// stopping at the first and last), Up/Down move a row and stay put where there is none. The grid
+    /// shows pages of a few rows (`page(of:)`), so Down on a page's last row turns to the next page.
+    public static func move(_ selected: Int, count: Int, columns: Int, step: PickStep) -> Int {
+        guard count > 0 else { return 0 }
+        let columns = max(1, columns)
+        switch step {
+        case .left: return max(0, selected - 1)
+        case .right: return min(count - 1, selected + 1)
+        case .up: return selected - columns >= 0 ? selected - columns : selected
+        case .down: return selected + columns < count ? selected + columns : selected
+        }
+    }
+
+    /// The page (of `perPage` results) that holds `selected`.
+    public static func page(of selected: Int, perPage: Int) -> Int { max(0, selected) / max(1, perPage) }
 
     /// Apps and sites that show their own `:` or `/` list under the caret. Hunch's list steps aside
     /// there (the single ghost stays as before), or both would answer the arrows and Tab.

@@ -4,6 +4,7 @@ import os
 
 /// Attribute names used by HunchFocus (string literals, to avoid depending on CFSTR macro imports).
 enum AXName {
+    static let windowMoved = "AXWindowMoved"
     static let role = "AXRole"
     static let subrole = "AXSubrole"
     static let roleDescription = "AXRoleDescription"

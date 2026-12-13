@@ -46,9 +46,10 @@ public struct RuntimeOptions: Codable, Sendable, Equatable {
     public var fullSlidingWindowCache: Bool
     public var maxSequences: Int
     public var idleReleaseAfterSeconds: Double?
-    /// Whether this load may reserve room for kept field prompts (`PromptCacheSwitches.fieldCache`).
-    /// Off while Dynamic Power Mode is in Efficiency mode. Set per load, never saved.
-    public var keepsFieldPrompts = true
+    /// Cache memory this load may reserve for kept field prompts (`PromptCacheSwitches.fieldCache`):
+    /// the Mac's memory tier's budget, 0 under 16 GB or while Dynamic Power Mode is in Efficiency
+    /// mode. Set per load, never saved.
+    public var fieldPromptCacheBytes = PromptCacheSwitches.fieldCacheLargeBytes
 
     private enum CodingKeys: String, CodingKey {
         case contextTokens, batchTokens, gpuLayers, loadMode, fullSlidingWindowCache, maxSequences,

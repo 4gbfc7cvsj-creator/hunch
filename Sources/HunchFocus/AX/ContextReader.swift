@@ -109,6 +109,7 @@ public final class ContextReader: ContextReading {
     private var fontCache: (field: FieldID, caret: Int, font: FontHint?)?
     private var appCache: [pid_t: AppIdentity] = [:]
     private var catalystCache: [pid_t: CGFloat] = [:]
+    private var discordBuildCache: [pid_t: DiscordBuild] = [:]
     /// Opt-in terminal screen dump for fixtures (`HUNCH_DEBUG_TERMINAL_DUMP`); nil by default.
     private let terminalDump = TerminalScreenDump.fromEnvironment()
 
@@ -585,7 +586,8 @@ public final class ContextReader: ContextReading {
         }
         // 4. Estimate from the field frame.
         if let frame, frame.width > 0, frame.height > 0 {
-            return log.done(result(CaretMath.estimatedCaret(fieldFrame: frame), .estimated))
+            let centered = snapshot.bundleID == DiscordBuild.bundleID && discordBuild(pid: field.pid) == .chromiumEmbedded
+            return log.done(result(CaretMath.estimatedCaret(fieldFrame: frame, centered: centered), .estimated))
         }
         return log.done(none)
     }
@@ -709,6 +711,15 @@ public final class ContextReader: ContextReading {
         if appCache.count > 64 { appCache.removeAll() }
         appCache[pid] = identity
         return identity
+    }
+
+    /// Which Discord build a process is (`DiscordBuild`), read once per pid.
+    func discordBuild(pid: pid_t) -> DiscordBuild {
+        if let known = discordBuildCache[pid] { return known }
+        let build = DiscordBuild.detect(bundleURL: NSRunningApplication(processIdentifier: pid)?.bundleURL)
+        if discordBuildCache.count > 16 { discordBuildCache.removeAll() }
+        discordBuildCache[pid] = build
+        return build
     }
 
     /// Reported-to-screen font size factor for the app (`CatalystScale`), read once per pid.

@@ -89,4 +89,15 @@ import Testing
         #expect(profile.displayName == "thing")
         #expect(profile.contextLength == 4096)
     }
+
+    @Test func parameterSizeFromLabelOrName() {
+        #expect(DefaultModelProfileDetector.parameterBillions(sizeLabel: "1.7B", fileStem: "x") == 1.7)
+        #expect(DefaultModelProfileDetector.parameterBillions(sizeLabel: "270M", fileStem: "x") == 0.27)
+        #expect(DefaultModelProfileDetector.parameterBillions(sizeLabel: "4.6B", fileStem: "gemma-4-E2B-it") == 4.6)
+        #expect(DefaultModelProfileDetector.parameterBillions(sizeLabel: nil, fileStem: "gemma-3-1b-it.i1-Q4_K_M") == 1)
+        #expect(DefaultModelProfileDetector.parameterBillions(sizeLabel: nil, fileStem: "gemma-4-E2B-it.i1-Q4_K_M") == nil)
+        let qwen = detector.detect(GGUFSummary(version: 3, architecture: "qwen3", sizeLabel: "1.7B"),
+                                   fileName: "Qwen3-1.7B.i1-Q4_K_M.gguf")
+        #expect(qwen.parameterBillions == 1.7)
+    }
 }

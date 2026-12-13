@@ -384,6 +384,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             },
             readWider: { field, limits in await focus.read(field: field, limits: limits) })
 
+        // GIF search's first-use question: Tab allows it from now on; Esc turns GIF search off (its
+        // switch in Settings → Macros → Online macros turns it back on). The other online macros stay.
+        coordinator.onGIFConsent = { [weak self] allowed in
+            self?.update { $0.macros.gifsAllowed = allowed }
+        }
+        // The same for currency rates and word lookups.
+        coordinator.onLookupConsent = { [weak self] lookup, allowed in
+            self?.update { s in
+                switch lookup {
+                case .currency: s.macros.currencyAllowed = allowed
+                case .synonyms: s.macros.synonymsAllowed = allowed
+                }
+            }
+        }
+
         if let writeForMe {
             // Both panels open their own text boxes to typing help the same way; only one is ever open.
             let prompts = DirectPromptController(coordinator: coordinator, models: models, writeForMe: writeForMe,
@@ -438,6 +453,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     case .panel: return writeForMe.refineByVoice(text)
                     case .field: return await writeForMe.startVoice(instruction: text)
                     }
+                },
+                ask: { [weak self] ask in self?.directPrompts?.start(ask) },
+                canAsk: { [weak self] in
+                    guard let self, let prompts = self.directPrompts, let write = self.writeForMe else { return false }
+                    return !prompts.isOpen && !write.isOpen && !write.isBusy
                 }))
         dictation?.apply(settings)
         DictationPaneState.shared.shortcutRefused = dictation?.isShortcutRefused ?? false
@@ -530,6 +550,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        settingsWindow?.settingsModel.flushTyped()  // text typed in Settings just before quitting
         DiagnosticConsoleController.shared.appWillTerminate()
         keyboard.stop()
         inserter.restorePendingClipboard()
@@ -737,6 +758,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         case .notConfigured:
             if waitingForDefaultFolder != nil {
                 waitingForDefaultFolder?.append(work)
+                return
+            }
+            // A folder was chosen before but can't be opened now (its bookmark is gone, or the drive was
+            // offline when the path was saved): never swap in the default folder over it.
+            if let saved = store.current().modelsFolderPath, !saved.isEmpty {
+                modelsPane.folderStateText = "The models folder \((saved as NSString).abbreviatingWithTildeInPath) "
+                    + "can\u{2019}t be opened. Connect its drive, or choose it again with Choose Folder\u{2026}"
                 return
             }
             let url = Self.defaultModelsFolder
@@ -1192,6 +1220,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             coordinator.undoFixStep()
         case .cycleAlternative(let forward):
             coordinator.cycleAlternative(forward: forward)
+        case .movePick(let step):
+            coordinator.movePick(step)
         case .switchStyle(let forward):
             coordinator.switchStyle(forward: forward)
         case .reply(let key):
@@ -1214,6 +1244,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         hooks.setCatchUpWaiting = { keyboard.setCatchUpWaiting($0) }
         hooks.armBackspaceUndo = { keyboard.armBackspaceUndo($0, doubleTapMilliseconds: $1, followUps: $2) }
         hooks.armCommandZUndo = { keyboard.armCommandZUndo($0) }
+        hooks.giveBackCommandZ = { keyboard.giveBackCommandZ() }
         hooks.holdKeys = { keyboard.holdKeys() }
         hooks.releaseHeldKeys = { keyboard.releaseHeldKeys() }
         hooks.isHoldingKeys = { keyboard.isHoldingKeys }
@@ -1754,9 +1785,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var applyingURLs = false
 
     func application(_ application: NSApplication, open urls: [URL]) {
-        pendingURLs.append(contentsOf: urls)
+        // A page can't stack confirmations: links past the first few waiting are dropped.
+        let room = max(0, Self.maxPendingURLs - pendingURLs.count)
+        if urls.count > room { urlNotice("Hunch ignored some links", "Too many hunch:// links arrived at once.") }
+        pendingURLs.append(contentsOf: urls.prefix(room))
         runPendingURLs()
     }
+
+    /// Most `hunch://` links waiting at once.
+    static let maxPendingURLs = 5
 
     /// Applies queued links once each, in order. A link arriving while a confirmation is up only
     /// queues; the running loop picks it up next.
@@ -1885,6 +1922,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 urlNotice("Hunch ignored a link", "No usable model with that name is in the models folder.")
                 return
             }
+            guard settings.activeModel != entry.id else { return }
+            // Any web page can open the scheme: switching the model (loading gigabytes, changing every
+            // suggestion) is confirmed like the other changes a link asks for.
+            let name = (entry.id.relativePath as NSString).lastPathComponent
+            guard confirmURL("Switch the language model to \(name)?",
+                             "Hunch will load it and use it for suggestions.") else { return }
             selectModel(entry.id)
         }
     }

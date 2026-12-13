@@ -185,6 +185,24 @@ public final class UnicodeEventInserter: TextInserting {
         return await insert(text, into: app, mode: mode, chunkSize: chunkSize, workarounds: workarounds)
     }
 
+    public func replaceHoldingClipboard(deletingBackward count: Int,
+                                        withPasteboard entries: [(type: String, data: Data)],
+                                        into app: AppIdentity) async -> InsertionOutcome {
+        for _ in 0..<max(0, count) {
+            if let reason = blockReason(for: app) { return .failed(reason) }
+            guard poster.postDeleteBackward() else { return .failed("could not post Backspace") }
+        }
+        if let reason = blockReason(for: app) { return .failed(reason) }
+        guard clipboard.stage(entries: entries.map { PasteboardSnapshot.Entry(type: $0.type, data: $0.data) }) else {
+            return .failed("could not write the clipboard")
+        }
+        guard poster.postPaste(matchStyle: false) else {
+            clipboard.restoreNow()
+            return .failed("could not post Cmd+V")
+        }
+        return .inserted
+    }
+
     public func pressKey(_ keyCode: UInt16, into app: AppIdentity) -> Bool {
         guard blockReason(for: app) == nil else { return false }
         return poster.postKey(keyCode: keyCode)

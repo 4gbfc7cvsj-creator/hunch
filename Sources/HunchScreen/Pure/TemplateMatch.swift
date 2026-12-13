@@ -203,12 +203,26 @@ public enum TemplateMatch {
 
     static func locateOne(size: CGFloat, font f: CTFont, text: String, ink: [Float], inkRows: [Float],
                           inkColumns: [Float], width: Int, height: Int, scale: CGFloat) -> TextLocation? {
+        locateOneAll(size: size, font: f, text: text, ink: ink, inkRows: inkRows, inkColumns: inkColumns,
+                     width: width, height: height, scale: scale, columnPeaks: 3, rowPeaks: 3)
+            .max { $0.score < $1.score }
+    }
+
+    /// Every placement `locateOne` scores (the best few column and row peaks, each refined), not
+    /// only the best: the same words can show on more than one line of a field.
+    /// - Parameter perLine: columns are searched line by line (the ink's column sums over the rows
+    ///   the text would cover at each row candidate), not over the whole capture: on a field holding
+    ///   several lines the whole capture's columns mix them all up.
+    static func locateOneAll(size: CGFloat, font f: CTFont, text: String, ink: [Float], inkRows: [Float],
+                             inkColumns: [Float], width: Int, height: Int, scale: CGFloat,
+                             columnPeaks columnCount: Int, rowPeaks rowCount: Int,
+                             perLine: Bool = false) -> [TextLocation] {
         let advance = lineWidth(text, font: f) * Double(scale)
         let referenceBaseline = Double(height) * 0.5
         guard advance > 0, locatePad + advance < Double(width) - 1,
               let drawn = render(text, font: f, width: width, height: height, scale: scale,
                                  rightEdge: locatePad + advance, baselineRow: referenceBaseline),
-              let tight = Box(tight: drawn, width: width, height: height) else { return nil }
+              let tight = Box(tight: drawn, width: width, height: height) else { return [] }
         // Scored columns: the text plus a gap after it about half an em wide.
         let trail = max(4, Int((Double(size) * 0.5 * Double(scale)).rounded()))
         let margin = max(2, (tight.maxY - tight.minY) / 3)
@@ -218,16 +232,26 @@ public enum TemplateMatch {
         // The whole box must stay inside the capture: a fit that pushes text off either side
         // can't have matched all of it.
         let maxShift = width - 1 - box.maxX, minShift = -box.minX
-        guard maxShift >= minShift else { return nil }
+        guard maxShift >= minShift else { return [] }
 
         let drawnRows = rowSums(drawn, width: width, height: height)
         let drawnColumns = columnSums(drawn, width: width, height: height)
-        let columnPeaks = columnShiftPeaks(drawnColumns, inkColumns, lo: box.minX, hi: box.maxX,
-                                           shifts: minShift...maxShift, count: 3)
-        let rowPeaks = shiftPeaks(drawnRows, inkRows, range: height / 2, count: 3)
-        var bestScore = -Double.infinity, bestDX = 0, bestDY = 0, bestFraction = 0.0
-        for column in columnPeaks {
-            for row in rowPeaks {
+        let rowPeaks = shiftPeaks(drawnRows, inkRows, range: height / 2, count: rowCount)
+        let wholeColumns = perLine ? [] : columnShiftPeaks(drawnColumns, inkColumns, lo: box.minX, hi: box.maxX,
+                                                           shifts: minShift...maxShift, count: columnCount)
+        var out: [TextLocation] = []
+        for row in rowPeaks {
+            var columnPeaks = wholeColumns
+            if perLine {
+                var lineColumns = [Float](repeating: 0, count: width)
+                let r0 = max(0, tight.minY + row.shift), r1 = min(height - 1, tight.maxY + row.shift)
+                if r0 <= r1 {
+                    for y in r0...r1 { let base = y * width; for x in 0..<width { lineColumns[x] += ink[base + x] } }
+                }
+                columnPeaks = columnShiftPeaks(drawnColumns, lineColumns, lo: box.minX, hi: box.maxX,
+                                               shifts: minShift...maxShift, count: columnCount)
+            }
+            for column in columnPeaks {
                 var dx = column, dy = row.shift, fraction = row.fraction
                 var score = correlation(drawn, ink, width: width, height: height, box: box, dx: dx, dy: dy)
                 for (cx, cy) in [(column - 1, row.shift), (column + 1, row.shift),
@@ -236,22 +260,99 @@ public enum TemplateMatch {
                     let s = correlation(drawn, ink, width: width, height: height, box: box, dx: cx, dy: cy)
                     if s > score { score = s; dx = cx; dy = cy; fraction = cy == row.shift ? row.fraction : 0 }
                 }
-                if score > bestScore { bestScore = score; bestDX = dx; bestDY = dy; bestFraction = fraction }
+                let start = locatePad + Double(dx)
+                // Mean ink over the text's own pixels vs the gap after it (skipping the host's caret,
+                // a pixel or two right of the text).
+                let rows = max(0, tight.minY + dy)...min(height - 1, tight.maxY + dy)
+                let textInk = meanInk(ink, width: width, rows: rows, columns: (tight.minX + dx)...(tight.maxX + dx))
+                let gapStart = penEnd + dx + Int((1.5 * Double(scale)).rounded()) + 1
+                let gapEnd = min(width - 1, penEnd + dx + trail * 2)
+                let trailing = gapStart <= gapEnd && textInk > 0
+                    ? meanInk(ink, width: width, rows: rows, columns: gapStart...gapEnd) / textInk : 0
+                let found = TextLocation(pointSize: size, startColumn: start, endColumn: start + advance,
+                                         baselineRow: referenceBaseline + Double(dy) + fraction, score: max(0, score),
+                                         trailingInk: trailing)
+                // The same spot reached from two peaks: keep the better.
+                if let i = out.firstIndex(where: { abs($0.startColumn - start) < 1 && abs($0.baselineRow - found.baselineRow) < 1 }) {
+                    if out[i].score < found.score { out[i] = found }
+                } else {
+                    out.append(found)
+                }
             }
         }
-        guard bestScore > -Double.infinity else { return nil }
-        let start = locatePad + Double(bestDX)
-        // Mean ink over the text's own pixels vs the gap after it (skipping the host's caret,
-        // a pixel or two right of the text).
-        let rows = max(0, tight.minY + bestDY)...min(height - 1, tight.maxY + bestDY)
-        let textInk = meanInk(ink, width: width, rows: rows, columns: (tight.minX + bestDX)...(tight.maxX + bestDX))
-        let gapStart = penEnd + bestDX + Int((1.5 * Double(scale)).rounded()) + 1
-        let gapEnd = min(width - 1, penEnd + bestDX + trail * 2)
-        let trailing = gapStart <= gapEnd && textInk > 0
-            ? meanInk(ink, width: width, rows: rows, columns: gapStart...gapEnd) / textInk : 0
-        return TextLocation(pointSize: size, startColumn: start, endColumn: start + advance,
-                            baselineRow: referenceBaseline + Double(bestDY) + bestFraction, score: max(0, bestScore),
-                            trailingInk: trailing)
+        return out
+    }
+
+    /// Every confident-looking placement of `text` across the capture at the size that fits it
+    /// best (sizes swept as in `locate`): one per line where the text shows. Ink is measured once
+    /// per capture (`Ink`), so several texts can be looked for in the same one.
+    public static func locateAll(_ ink: Ink, scale: CGFloat, text: String, sizes: [CGFloat],
+                                 font: (CGFloat) -> CTFont) -> [TextLocation] {
+        let visible = text.replacingOccurrences(of: "\t", with: " ")
+        guard visible.contains(where: { !$0.isWhitespace }), !visible.contains(where: \.isNewline) else { return [] }
+        var bestSize: CGFloat?, bestScore = -Double.infinity
+        func consider(_ size: CGFloat) {
+            guard size > 3, let found = locateOneAll(size: size, font: font(size), text: visible, ink: ink.values,
+                                                     inkRows: ink.rows, inkColumns: ink.columns, width: ink.width,
+                                                     height: ink.height, scale: scale, columnPeaks: 3, rowPeaks: 5,
+                                                     perLine: true).max(by: { $0.score < $1.score })
+            else { return }
+            if found.score > bestScore { bestScore = found.score; bestSize = size }
+        }
+        let coarse = stride(from: 0, to: sizes.count, by: 2).map { sizes[$0] }
+        coarse.forEach(consider)
+        if let b = bestSize, let i = sizes.firstIndex(of: b) {
+            for j in [i - 1, i + 1] where j >= 0 && j < sizes.count { consider(sizes[j]) }
+        }
+        guard let size = bestSize else { return [] }
+        return locateOneAll(size: size, font: font(size), text: visible, ink: ink.values, inkRows: ink.rows,
+                            inkColumns: ink.columns, width: ink.width, height: ink.height, scale: scale,
+                            columnPeaks: 4, rowPeaks: 5, perLine: true)
+    }
+
+    /// A capture's ink map (distance from the background, so dark and light themes look alike) and
+    /// its row and column sums.
+    public struct Ink: Sendable {
+        public let gray: [UInt8]
+        public let values: [Float]
+        public let rows: [Float]
+        public let columns: [Float]
+        public let width: Int, height: Int
+        public let background: Int
+
+        /// - Parameter rowColumns: the columns the row sums cover (the field's): what lies beside the
+        ///   field (a desktop picture next to the host's window) can outweigh its text lines.
+        public init?(gray: [UInt8], width: Int, height: Int, rowColumns: ClosedRange<Int>? = nil) {
+            guard width > 8, height > 8, gray.count == width * height else { return nil }
+            let background = Int(InkBaseline.median(gray))
+            var values = [Float](repeating: 0, count: width * height)
+            for i in 0..<values.count { values[i] = Float(abs(Int(gray[i]) - background)) }
+            self.gray = gray
+            self.values = values
+            if let span = rowColumns.map({ max(0, $0.lowerBound)...min(width - 1, $0.upperBound) }), span.count >= 8 {
+                self.rows = (0..<height).map { row in
+                    var s: Float = 0
+                    for col in span { s += values[row * width + col] }
+                    return s
+                }
+            } else {
+                self.rows = TemplateMatch.rowSums(values, width: width, height: height)
+            }
+            self.columns = TemplateMatch.columnSums(values, width: width, height: height)
+            self.width = width
+            self.height = height
+            self.background = background
+        }
+    }
+
+    /// Width of `text`'s ink in points, from its pen start to the right edge of its last glyph
+    /// (a little short of the advance, for most letters).
+    public static func inkWidth(_ text: String, font: CTFont) -> Double {
+        let attributed = NSAttributedString(string: text, attributes: [
+            NSAttributedString.Key(kCTFontAttributeName as String): font,
+        ])
+        let bounds = CTLineGetBoundsWithOptions(CTLineCreateWithAttributedString(attributed), .useGlyphPathBounds)
+        return bounds.isNull ? 0 : Double(bounds.maxX)
     }
 
     static func meanInk(_ ink: [Float], width: Int, rows: ClosedRange<Int>, columns: ClosedRange<Int>) -> Double {
@@ -263,7 +364,7 @@ public enum TemplateMatch {
     }
 
     /// Typographic width of `text` in points.
-    static func lineWidth(_ text: String, font: CTFont) -> Double {
+    public static func lineWidth(_ text: String, font: CTFont) -> Double {
         let attributed = NSAttributedString(string: text, attributes: [
             NSAttributedString.Key(kCTFontAttributeName as String): font,
         ])

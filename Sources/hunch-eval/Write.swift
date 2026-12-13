@@ -94,9 +94,23 @@ func runWriteCommand(_ args: [String]) async -> Int32 {
         printErr("no cases at \(casesPath)")
         return ExitCode.failure
     }
+    // Every non-empty line that isn't a `#` comment must be a case: a malformed one stops the run
+    // rather than shrinking it quietly.
     let decoder = JSONDecoder()
-    let cases = String(decoding: data, as: UTF8.self).split(separator: "\n").compactMap { line -> WriteCase? in
-        try? decoder.decode(WriteCase.self, from: Data(line.utf8))
+    var cases: [WriteCase] = []
+    for (number, raw) in String(decoding: data, as: UTF8.self).split(separator: "\n", omittingEmptySubsequences: false).enumerated() {
+        let line = raw.trimmingCharacters(in: .whitespaces)
+        guard !line.isEmpty, !line.hasPrefix("#") else { continue }
+        do {
+            cases.append(try decoder.decode(WriteCase.self, from: Data(line.utf8)))
+        } catch {
+            printErr("\(casesPath):\(number + 1): not a case (\(error.localizedDescription))")
+            return ExitCode.failure
+        }
+    }
+    guard !cases.isEmpty else {
+        printErr("no cases in \(casesPath)")
+        return ExitCode.failure
     }
     let entry = makeEntry(path: model)
     guard entry.validity == .valid, entry.summary != nil else {
@@ -184,7 +198,7 @@ func runWriteCommand(_ args: [String]) async -> Int32 {
                 missing.append("starts with \(start)")
             }
         }
-        let present = c.mustExclude.filter { text.contains($0) }
+        let present = c.mustExclude.filter { text.localizedCaseInsensitiveContains($0) }
         let share = hanShare(text)
         if c.script == "han", share < 0.5 { missing.append("script han (\(Int(share * 100))%)") }
         if c.script == "latin", share > 0.1 { missing.append("script latin (\(Int(share * 100))% han)") }
@@ -206,10 +220,16 @@ func runWriteCommand(_ args: [String]) async -> Int32 {
             details += scores.joined(separator: "\n") + "\n"
         }
     }
-    try? FileManager.default.createDirectory(atPath: out, withIntermediateDirectories: true)
     let path = (out as NSString).appendingPathComponent("write-report.md")
-    try? (md + details).write(toFile: path, atomically: true, encoding: .utf8)
-    printOut("wrote \(path)")
+    do {
+        try FileManager.default.createDirectory(atPath: out, withIntermediateDirectories: true)
+        try (md + details).write(toFile: path, atomically: true, encoding: .utf8)
+        printOut("wrote \(path)")
+    } catch {
+        printErr("couldn't write \(path): \(error.localizedDescription)")
+        await host.unload()
+        return ExitCode.failure
+    }
     await host.unload()
     return allPass ? ExitCode.ok : ExitCode.failure
 }

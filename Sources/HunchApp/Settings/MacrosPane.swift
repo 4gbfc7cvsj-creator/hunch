@@ -51,6 +51,7 @@ struct MacrosPane: View {
             case "macros.snippets": setOpen(.snippets, true)
             case "macros.commands": setOpen(.commands, true)
             case "macros.ask": setOpen(.ask, true)
+            case "macros.online": setOpen(.online, true)
             default: break
             }
         }
@@ -69,6 +70,7 @@ struct MacrosPane: View {
                 case .snippets: listRow(.snippets).searchAnchor("macros.snippets")
                 case .commands: listRow(.commands).searchAnchor("macros.commands")
                 case .ask: listRow(.ask).searchAnchor("macros.ask")
+                case .online: listRow(.online).searchAnchor("macros.online")
                 }
             }
         } header: {
@@ -99,21 +101,37 @@ struct MacrosPane: View {
     }
 
     /// A kind with a list (snippets, commands, Ask models): its controls, and the list when open.
+    /// Its own chevron rather than a DisclosureGroup, whose label row is inset on the right, so the
+    /// switches line up with the plain kinds' ones.
     private func listRow(_ kind: MacroKind) -> some View {
-        DisclosureGroup(isExpanded: openBinding(kind)) {
-            Group {
-                switch kind {
-                case .snippets: snippetRows
-                case .commands: commandRows
-                default: DirectPromptsRows(settings: model)
+        VStack(alignment: .leading, spacing: 0) {
+            LabeledContent {
+                controls(kind)
+            } label: {
+                HStack(spacing: 6) {
+                    Button { withAnimation(.easeInOut(duration: 0.15)) { setOpen(kind, !isOpen(kind)) } } label: {
+                        Image(systemName: "chevron.right")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(.secondary)
+                            .rotationEffect(.degrees(isOpen(kind) ? 90 : 0))
+                            .frame(width: 12, height: 16)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(isOpen(kind) ? "Collapse" : "Expand")
+                    kindLabel(kind)
                 }
             }
-            .disabled(!macros.isOn(kind))
-        } label: {
-            HStack {
-                kindLabel(kind)
-                Spacer()
-                controls(kind)
+            if isOpen(kind) {
+                Group {
+                    switch kind {
+                    case .snippets: snippetRows
+                    case .commands: commandRows
+                    case .online: OnlineMacroRows(settings: model)
+                    default: DirectPromptsRows(settings: model)
+                    }
+                }
+                .disabled(!macros.isOn(kind))
             }
         }
     }
@@ -130,6 +148,7 @@ struct MacrosPane: View {
                          + "\(macros.trigger(for: .commands))fix corrects the paragraph before it. Tab puts the "
                          + "result in, or first shows it in a panel for commands set to Show the result first.")
         case .ask: SettingLabel(kind.title, info: DirectPromptsRows.info(trigger: macros.trigger(for: .ask)))
+        case .online: SettingLabel(kind.title, info: OnlineMacroRows.categoryInfo(trigger: macros.trigger(for: .online)))
         default: Text(kind.title)
         }
     }
@@ -177,10 +196,6 @@ struct MacrosPane: View {
         var kinds = Set(openRaw.split(separator: ",").map(String.init))
         if open { kinds.insert(kind.rawValue) } else { kinds.remove(kind.rawValue) }
         openRaw = kinds.sorted().joined(separator: ",")
-    }
-
-    private func openBinding(_ kind: MacroKind) -> Binding<Bool> {
-        Binding(get: { isOpen(kind) }, set: { setOpen(kind, $0) })
     }
 
     // MARK: Snippets
@@ -273,6 +288,7 @@ struct MacrosPane: View {
             (.units, "10km to mi"), (.units, "72f to c"), (.units, "2 cups in ml"),
             (.dates, "today"), (.dates, "tmrw"), (.dates, "next fri"), (.dates, "+2w"), (.dates, "now"),
             (.dates, "today iso"), (.dates, "today mmdd"), (.dates, "next fri mmmd h:mm"),
+            (.online, "map taipei 101"),
         ]
         var out: [(String, String)] = []
         for (kind, query) in queries {
@@ -303,6 +319,18 @@ final class SnippetForm: Identifiable {
         isNew = existing == nil
         name = existing?.name ?? ""
         text = existing?.text ?? ""
+    }
+
+    /// A new snippet holding `text` (a learned reply), with a name made from it that no other macro on
+    /// the snippet trigger uses.
+    init(settings: SettingsModel, newWithText text: String) {
+        self.settings = settings
+        id = UUID()
+        isNew = true
+        self.text = text
+        let macros = settings.settings.macros
+        let taken = MacroNames.names(on: macros.trigger(for: .snippets), in: macros, asks: settings.settings.directPrompts)
+        name = MacroNames.suggestedName(for: text, taken: taken)
     }
 
     private var taken: [String] {

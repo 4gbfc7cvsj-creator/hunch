@@ -264,7 +264,8 @@ final class ModelController {
         dynamic = next
         // With kept field prompts on, entering or leaving Efficiency mode reloads even the same model,
         // so the room they reserve is given back (or taken again).
-        let keptRoomChanges = PromptCacheSwitches.fieldCache && wasEfficient != inEfficiencyMode && engine != nil
+        let keptRoomChanges = Self.fieldPromptCacheBytes(efficiency: false) > 0 && wasEfficient != inEfficiencyMode
+            && engine != nil
         guard preferredEntry()?.id != before || keptRoomChanges else {
             onChange?()
             return
@@ -370,7 +371,14 @@ final class ModelController {
             onChange?()
             return
         case .reportFailure(let message):
+            // Also after a gentle swap, which kept the old engine while loading: no engine is left, and the
+            // host forgets the failing file, so requests fail at once instead of each one loading it again,
+            // until the next load (the same as any other failed load).
+            engine = nil
             activeEntry = nil
+            loadedOptions = nil
+            await host.unload()
+            onChange?()
             return setStatus(.failed(message))
         case .commit:
             break
@@ -402,18 +410,25 @@ final class ModelController {
     var inEfficiencyMode: Bool { dynamic?.mode == .efficiency }
 
     /// Runtime options for a load: at least `RuntimeOptions.defaultContextTokens` of context (older
-    /// settings files saved 2048), but never more than the model was trained on. In Efficiency mode
-    /// the context keeps no room for kept field prompts: the small model there gains least from them
-    /// and the memory matters most.
-    static func loadOptions(_ saved: RuntimeOptions, trainedContext: Int?, efficiency: Bool = false) -> RuntimeOptions {
+    /// settings files saved 2048), but never more than the model was trained on. Kept field prompts
+    /// get the Mac's memory tier's budget; in Efficiency mode none: the small model there gains least
+    /// from them and the memory matters most.
+    static func loadOptions(_ saved: RuntimeOptions, trainedContext: Int?, efficiency: Bool = false,
+                            ramBytes: UInt64 = MachineFacts.physicalMemory) -> RuntimeOptions {
         var options = saved
-        options.keepsFieldPrompts = !(efficiency && PromptCacheSwitches.fieldCache)
+        options.fieldPromptCacheBytes = fieldPromptCacheBytes(efficiency: efficiency, ramBytes: ramBytes)
         let wanted = max(saved.contextTokens, RuntimeOptions.defaultContextTokens)
         options.contextTokens = trainedContext.map { min(wanted, max($0, 512)) } ?? wanted
         return options
     }
 
     /// The framer's token budget: the context minus room for the suggestion and its branches.
+    /// Kept field prompts' budget for this Mac: 0 when switched off or in Efficiency mode.
+    static func fieldPromptCacheBytes(efficiency: Bool, ramBytes: UInt64 = MachineFacts.physicalMemory) -> Int {
+        guard PromptCacheSwitches.fieldCache, !efficiency else { return 0 }
+        return ModelRecommender.tier(ramBytes: ramBytes).fieldPromptCacheBytes
+    }
+
     static func promptBudget(contextTokens: Int) -> Int {
         max(256, contextTokens - RuntimeOptions.decodeHeadroom)
     }

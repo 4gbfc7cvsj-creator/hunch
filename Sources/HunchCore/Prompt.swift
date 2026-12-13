@@ -32,8 +32,10 @@ public struct ModelProfile: Sendable, Equatable {
     public var slidingWindow: Int?
     public var architecture: String
     public var displayName: String
+    /// Total parameters in billions, from the file's size label or name ("1.7B"); nil when neither says.
+    public var parameterBillions: Double?
     public init(family: ModelFamily, isInstruct: Bool, markers: ChatMarkers?, addsBOS: Bool, contextLength: Int,
-                slidingWindow: Int?, architecture: String, displayName: String) {
+                slidingWindow: Int?, architecture: String, displayName: String, parameterBillions: Double? = nil) {
         self.family = family
         self.isInstruct = isInstruct
         self.markers = markers
@@ -42,6 +44,7 @@ public struct ModelProfile: Sendable, Equatable {
         self.slidingWindow = slidingWindow
         self.architecture = architecture
         self.displayName = displayName
+        self.parameterBillions = parameterBillions
     }
 }
 

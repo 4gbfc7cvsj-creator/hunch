@@ -36,7 +36,7 @@ private let gib: UInt64 = 1 << 30
         #expect(ModelCatalog.entries(for: .writing).allSatisfy { $0.isInstruct })
         #expect(ModelCatalog.entries(for: .autocomplete) == ModelCatalog.entries(for: .writing))
         // The development model is in the catalog.
-        #expect(ModelCatalog.entry(forFileName: "gemma-4-E4B.i1-Q5_K_M.gguf")?.recommendedTier == .standard)
+        #expect(ModelCatalog.entry(forFileName: "gemma-4-E4B.i1-Q5_K_M.gguf")?.recommendedTier == .large)
     }
 
     @Test func fileNameMatching() {
@@ -58,10 +58,22 @@ private let gib: UInt64 = 1 << 30
 @Suite struct ModelRecommenderTests {
     @Test func tiers() {
         #expect(ModelRecommender.tier(ramBytes: 8 * gib) == .small)
+        #expect(ModelRecommender.tier(ramBytes: 12 * gib) == .small)
         #expect(ModelRecommender.tier(ramBytes: 16 * gib) == .standard)
-        #expect(ModelRecommender.tier(ramBytes: 24 * gib) == .standard)
+        #expect(ModelRecommender.tier(ramBytes: 18 * gib) == .standard)
+        #expect(ModelRecommender.tier(ramBytes: 24 * gib) == .large)
         #expect(ModelRecommender.tier(ramBytes: 32 * gib) == .large)
         #expect(ModelRecommender.tier(ramBytes: 128 * gib) == .large)
+    }
+
+    /// Kept field prompts follow the same tiers: none under 16 GB, 64 MB to 23 GB, 200 MB from 24 GB.
+    @Test func fieldPromptCacheBudgetPerTier() {
+        #expect(ModelRecommender.tier(ramBytes: 8 * gib).fieldPromptCacheBytes == 0)
+        #expect(ModelRecommender.tier(ramBytes: 12 * gib).fieldPromptCacheBytes == 0)
+        #expect(ModelRecommender.tier(ramBytes: 16 * gib).fieldPromptCacheBytes == 64 << 20)
+        #expect(ModelRecommender.tier(ramBytes: 18 * gib).fieldPromptCacheBytes == 64 << 20)
+        #expect(ModelRecommender.tier(ramBytes: 24 * gib).fieldPromptCacheBytes == 200 << 20)
+        #expect(ModelRecommender.tier(ramBytes: 64 * gib).fieldPromptCacheBytes == 200 << 20)
     }
 
     @Test func recommendsPerTier() {
@@ -72,12 +84,12 @@ private let gib: UInt64 = 1 << 30
         #expect(r8.reason == "Fits comfortably in 8 GB")
 
         let r16 = ModelRecommender.recommend(ramBytes: 16 * gib, chipBrand: "Apple M2 Pro", freeDiskBytes: lots)!
-        #expect(r16.model.fileName == "gemma-4-E4B-it.i1-Q5_K_M.gguf")
+        #expect(r16.model.fileName == "gemma-4-E2B-it.i1-Q4_K_M.gguf")
         #expect(r16.reason == "Fits comfortably in 16 GB")
         #expect(r16.warnings.isEmpty)
 
         let r32 = ModelRecommender.recommend(ramBytes: 32 * gib, chipBrand: "Apple M3 Max", freeDiskBytes: lots)!
-        #expect(r32.model.parameterLabel == "8B" && r32.model.quantization == "Q4_K_M")
+        #expect(r32.model.fileName == "gemma-4-E4B-it.i1-Q5_K_M.gguf")
         // The Language Model is an instruct model.
         #expect(r32.model.isInstruct)
     }
@@ -89,17 +101,19 @@ private let gib: UInt64 = 1 << 30
                 .model.fileName
         }
         #expect(pick(8 * gib) == "Qwen3-1.7B.i1-Q4_K_M.gguf")
-        #expect(pick(16 * gib) == "gemma-4-E4B-it.i1-Q5_K_M.gguf")
-        #expect(pick(64 * gib) == "Qwen3-8B.i1-Q4_K_M.gguf")
+        #expect(pick(12 * gib) == "Qwen3-1.7B.i1-Q4_K_M.gguf")
+        #expect(pick(16 * gib) == "gemma-4-E2B-it.i1-Q4_K_M.gguf")
+        #expect(pick(24 * gib) == "gemma-4-E4B-it.i1-Q5_K_M.gguf")
+        #expect(pick(64 * gib) == "gemma-4-E4B-it.i1-Q5_K_M.gguf")
     }
 
     @Test func diskWarningBelowSizePlusTenPercent() {
-        let model = ModelCatalog.entry(forFileName: "gemma-4-E4B-it.i1-Q5_K_M.gguf")!
+        let model = ModelCatalog.entry(forFileName: "gemma-4-E2B-it.i1-Q4_K_M.gguf")!
         let required = ModelRecommender.requiredDiskBytes(for: model)
         #expect(required == model.byteSize + model.byteSize / 10)
         let short = ModelRecommender.recommend(ramBytes: 16 * gib, chipBrand: "Apple M4", freeDiskBytes: required - 1)!
         #expect(short.warnings == [.disk(requiredBytes: required, freeBytes: required - 1)])
-        #expect(short.warnings[0].message.hasPrefix("Needs 6.3 GB of free disk space"))
+        #expect(short.warnings[0].message.hasPrefix("Needs 3.8 GB of free disk space"))
         let enough = ModelRecommender.recommend(ramBytes: 16 * gib, chipBrand: "Apple M4", freeDiskBytes: required)!
         #expect(enough.warnings.isEmpty)
         let unknown = ModelRecommender.recommend(ramBytes: 16 * gib, chipBrand: "Apple M4", freeDiskBytes: nil)!

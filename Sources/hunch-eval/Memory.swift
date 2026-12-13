@@ -16,14 +16,36 @@ func runMemoryCommand(_ args: [String]) async -> Int32 {
     var relief = false
     var i = 0
     func value() -> String? { i += 1; return i < args.count ? args[i] : nil }
+    /// A whole number of at least `minimum` after the flag, or nil (the caller prints the usage).
+    func count(_ flag: String, minimum: Int) -> Int? {
+        guard let text = value(), let n = Int(text), n >= minimum else {
+            printErr("\(flag) needs a whole number of at least \(minimum)")
+            return nil
+        }
+        return n
+    }
     while i < args.count {
         switch args[i] {
         case "--model": model = value() ?? ""
-        case "--cycles": cycles = value().flatMap(Int.init) ?? cycles
-        case "--completions": completions = value().flatMap(Int.init) ?? completions
-        case "--idle": idleSeconds = value().flatMap(Double.init) ?? idleSeconds
+        case "--cycles":
+            guard let n = count("--cycles", minimum: 1) else { return ExitCode.usage }
+            cycles = n
+        case "--completions":
+            guard let n = count("--completions", minimum: 0) else { return ExitCode.usage }
+            completions = n
+        case "--idle":
+            guard let text = value(), let s = Double(text), s >= 0 else {
+                printErr("--idle needs a number of seconds (0 or more)")
+                return ExitCode.usage
+            }
+            idleSeconds = s
         case "--relief": relief = true
-        case "--mode": modes = value().flatMap(ModelLoadMode.init(rawValue:)).map { [$0] } ?? modes
+        case "--mode":
+            guard let text = value(), let mode = ModelLoadMode(rawValue: text) else {
+                printErr("--mode needs mmap or memory")
+                return ExitCode.usage
+            }
+            modes = [mode]
         default:
             printErr("unknown option \(args[i])")
             return ExitCode.usage

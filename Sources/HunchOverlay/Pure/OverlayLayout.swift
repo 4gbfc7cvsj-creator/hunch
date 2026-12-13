@@ -143,6 +143,62 @@ public enum OverlayLayout {
         return words.contains(where: { !$0.isWhitespace }) ? words : prefix
     }
 
+    /// `fitWholeWords`, ending at a phrase rather than any word (Discord, 2026-12-12: "so i might
+    /// need to", "yeah, i got my speaker, no" read like broken suggestions). When the words don't all
+    /// fit: the cut moves back to the last clause break (after `,;:` or a dash, dropped; after
+    /// `.!?`, kept) when that keeps at least half the words, else trailing words that can't end a
+    /// phrase ("to", "the", "my", "and", "i") come off. Empty when nothing is left (only a stub
+    /// would show; the whole suggestion shows once the line wraps). A cut with no word break
+    /// (Chinese, Japanese, one long word) is kept as `fitWholeWords` makes it.
+    public static func fitPhrase(_ text: String, maxWidth: CGFloat, measure: (String) -> CGFloat) -> String {
+        phraseCut(fitWholeWords(text, maxWidth: maxWidth, measure: measure), of: text)
+    }
+
+    /// `fitPhrase` on a cut already made by `fitWholeWords`.
+    static func phraseCut(_ plain: String, of text: String) -> String {
+        guard plain.count < text.count else { return plain }
+        let chars = Array(text)
+        // A character cut (no word break fitted): nothing to move back to.
+        guard chars[plain.count].isWhitespace || plain.last?.isWhitespace == true else { return plain }
+        let cut = Array(plain)
+        func words(_ s: [Character]) -> [Substring] { String(s).split(whereSeparator: \.isWhitespace) }
+        func trimmedEnd(_ s: [Character]) -> [Character] {
+            var end = s.count
+            while end > 0, s[end - 1].isWhitespace { end -= 1 }
+            return Array(s[0..<end])
+        }
+        // Trailing words that can't end a phrase.
+        var wordCut = trimmedEnd(cut)
+        while let last = words(wordCut).last, danglingWords.contains(last.lowercased()) {
+            wordCut = trimmedEnd(Array(wordCut[0..<(wordCut.count - last.count)]))
+        }
+        // The last clause break: a mark followed by a space (or the cut's end).
+        var clauseCut: [Character]?
+        for i in stride(from: cut.count - 1, through: 0, by: -1)
+        where clauseMarks.contains(cut[i]) && (i + 1 == cut.count || cut[i + 1].isWhitespace) {
+            let keeps = sentenceMarks.contains(cut[i])
+            let clause = trimmedEnd(Array(cut[0..<(keeps ? i + 1 : i)]))
+            if !words(clause).isEmpty { clauseCut = clause }
+            break
+        }
+        if let clauseCut, words(clauseCut).count * 2 >= words(wordCut).count { return String(clauseCut) }
+        return words(wordCut).isEmpty ? "" : String(wordCut)
+    }
+
+    static let clauseMarks: Set<Character> = [",", ";", ":", ".", "!", "?", "\u{2014}", "\u{2013}", "\u{2026}",
+                                              "\u{FF0C}", "\u{3002}", "\u{FF1B}", "\u{FF1A}", "\u{FF01}", "\u{FF1F}"]
+    static let sentenceMarks: Set<Character> = [".", "!", "?", "\u{2026}", "\u{3002}", "\u{FF01}", "\u{FF1F}"]
+    /// English words that leave a phrase hanging when it stops on them.
+    static let danglingWords: Set<String> = [
+        "a", "an", "the", "to", "of", "for", "with", "at", "by", "from", "into", "onto", "about", "as",
+        "and", "but", "or", "nor", "so", "because", "if", "than", "that",
+        "my", "your", "his", "our", "their", "its", "i", "we", "they", "he", "she",
+        "i'm", "i'll", "i'd", "we're", "they're", "you're", "it's", "there's", "i\u{2019}m", "it\u{2019}s",
+        "is", "are", "was", "were", "be", "been", "am", "will", "would", "can", "could", "should",
+        "shall", "may", "might", "must", "do", "does", "did", "have", "has", "had", "not", "very", "just",
+        "this", "these", "those", "some", "any", "every", "gonna", "wanna", "gotta",
+    ]
+
     /// What an inline ghost shows at the field's right edge (crunch job 34). `text` is drawn plain;
     /// `chip` = true draws it on an opaque chip over whatever lies past the field's edge (the host's
     /// send and mic buttons), `shiftLeft` points to the left of the caret so it stays on screen.
@@ -173,16 +229,17 @@ public enum OverlayLayout {
     public static func fitAtEdge(_ text: String, maxWidth: CGFloat, screenWidth: CGFloat,
                                  chipEnabled: Bool = true, measure: (String) -> CGFloat) -> EdgeFit {
         let plain = fitWholeWords(text, maxWidth: maxWidth, measure: measure)
-        guard chipEnabled, plain.count < text.count else { return EdgeFit(text: plain) }
+        let phrase = phraseCut(plain, of: text)
+        guard chipEnabled, plain.count < text.count else { return EdgeFit(text: phrase) }
         let chars = Array(text)
         // Leading spaces, then the first word.
         var start = 0
         while start < chars.count, chars[start].isWhitespace { start += 1 }
         var end = start
         while end < chars.count, !chars[end].isWhitespace { end += 1 }
-        guard end > start else { return EdgeFit(text: plain) }
-        // The first word fit: the cut is at a word break, the rest shows once the line wraps.
-        if plain.count >= end { return EdgeFit(text: plain) }
+        guard end > start else { return EdgeFit(text: phrase) }
+        // The first word fit: the cut is at a phrase, the rest shows once the line wraps.
+        if plain.count >= end { return EdgeFit(text: phrase) }
         let word = chars[start..<end]
         let spaceless = word.contains(where: isSpacelessScript) || word.count > chipMaxWordCharacters
         let chipText: String

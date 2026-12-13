@@ -96,12 +96,13 @@ final class LlamaRuntime {
         var session = LlamaSession(ctx: ctx, vocab: vocab, table: table, executor: executor, parking: parking,
                                    parkSlots: slots)
         session.reuseCapability = session.probeReuseCapability()
-        // Kept field prompts (off by default): measure this model's cache per token, then make the
-        // context again with room for as many recent fields' prompts as the memory budget allows.
-        if PromptCacheSwitches.fieldCache, options.keepsFieldPrompts, parking,
+        // Kept field prompts: measure this model's cache per token, then make the context again with
+        // room for as many recent fields' prompts as this load's memory budget allows.
+        if PromptCacheSwitches.fieldCache, options.fieldPromptCacheBytes > 0, parking,
            session.reuseCapability == .trimSuffix || session.reuseCapability == .trimAndShift,
            let perToken = session.measureCacheBytesPerToken() {
-            let sizing = PromptCacheSwitches.fieldCacheSizing(bytesPerToken: perToken)
+            let sizing = PromptCacheSwitches.fieldCacheSizing(bytesPerToken: perToken,
+                                                                  budgetBytes: options.fieldPromptCacheBytes)
             var bigger = cparams
             bigger.n_ctx = cparams.n_ctx + UInt32(sizing.extraTokens)
             bigger.n_seq_max = cparams.n_seq_max + UInt32(sizing.slots)

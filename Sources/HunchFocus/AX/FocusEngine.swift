@@ -112,7 +112,8 @@ final class FocusEngine: @unchecked Sendable {
     }
 
     fileprivate func observerFired(_ notification: String) {
-        if notification != AXName.focusedUIElementChanged { owner.noteActivity() }
+        // A moved window isn't typing activity: it shouldn't speed up polling afterwards.
+        if notification != AXName.focusedUIElementChanged, notification != AXName.windowMoved { owner.noteActivity() }
         tickSoon(after: 0.015)
     }
 
@@ -481,7 +482,10 @@ final class FocusEngine: @unchecked Sendable {
         let app = AXUIElementCreateApplication(pid)
         client.prepare(app)
         let refcon = Unmanaged.passUnretained(self).toOpaque()
-        for name in [AXName.focusedUIElementChanged, AXName.valueChanged, AXName.selectedTextChanged] {
+        // A moved window: read again right away, so the ghost follows the field instead of staying
+        // at the old spot until the next poll.
+        for name in [AXName.focusedUIElementChanged, AXName.valueChanged, AXName.selectedTextChanged,
+                     AXName.windowMoved] {
             _ = AXObserverAddNotification(obs, app, name as CFString, refcon)
         }
         CFRunLoopAddSource(runLoop, AXObserverGetRunLoopSource(obs), .defaultMode)

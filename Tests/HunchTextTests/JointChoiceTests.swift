@@ -366,3 +366,16 @@ struct RivalFindingTests {
         #expect(rivalFinder().finding(before: "so we go ", deferAmbiguous: true) == nil)
     }
 }
+
+@Suite struct UnscoredRunnerUpTests {
+    @Test func noConfidentFixWhenNothingElseWasScored() {
+        // The word as typed never scored (-inf), one candidate: no margin to measure.
+        #expect(TypoChoice.decide(candidates: ["their"], scores: [-.infinity, -2.0], margin: 1) == .unsure("their"))
+        // With the typed word scored, the margin decides as before.
+        #expect(TypoChoice.decide(candidates: ["their"], scores: [-6.0, -2.0], margin: 1) == .fix("their"))
+        #expect(TypoChoice.decide(candidates: ["their"], scores: [-2.5, -2.0], margin: 1) == .unsure("their"))
+        // Another candidate scored: it is the runner-up.
+        #expect(TypoChoice.decide(candidates: ["their", "there"], scores: [-.infinity, -2.0, -5.0], margin: 1)
+                == .fix("their"))
+    }
+}

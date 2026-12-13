@@ -139,6 +139,15 @@ import Testing
         #expect(WriteRange.lookup(context) == .needsWiderRead)
     }
 
+    @Test func aSelectionTooLongToReadIsNothing() {
+        var context = TextContext(app: AppIdentity(bundleID: "x", pid: 1, localizedName: nil),
+                                  field: FieldID(pid: 1, elementHash: 1, generation: 0),
+                                  before: "abc", after: "def", contentSignature: 0)
+        context.selectionLength = 9000   // past the read limit: no selected text comes with it
+        #expect(WriteRange.lookup(context) == .nothing)
+        #expect(WriteRange.lookup(context, dictated: "abc") == .nothing)
+    }
+
     @Test func aWiderRangeStillHoldsInTheUsualWindow() throws {
         // Found by a wider read; the next read is the usual window, cut inside the range on both sides.
         let r = try #require(WriteRange.find(before: "aaaa bbbb", after: " cccc dddd", selected: ""))
@@ -480,4 +489,20 @@ import Testing
     #expect(DraftCleanup.clean(narrated, mode: .write, shape: .message) == "Sounds great, see you Sunday!")
     let email = "Sam, here's the draft agenda for Friday:\n1. Budget\n2. Hiring"
     #expect(DraftCleanup.clean(email, mode: .write, shape: .email) == email)
+}
+
+@Suite struct PiecewiseDeleteTests {
+    @Test func indicAndThaiDeletePiecewise() throws {
+        let hindi = try #require(WriteRange.find(before: "नमस्ते दोस्त", after: "", selected: ""))
+        #expect(hindi.deletesPiecewise)
+        let thai = try #require(WriteRange.find(before: "สวัสดีครับ", after: "", selected: ""))
+        #expect(thai.deletesPiecewise)
+    }
+
+    @Test func latinChineseAndEmojiDont() throws {
+        for text in ["see you soon", "我想訂閱這個頻道", "café 👍🏽 done"] {
+            let r = try #require(WriteRange.find(before: text, after: "", selected: ""))
+            #expect(!r.deletesPiecewise, "\(text)")
+        }
+    }
 }

@@ -114,11 +114,13 @@ public struct TypoNoise: Sendable {
         let words = tokens.map(\.word)
         var slips: [TypoSlip] = []
         var lastSlipped = -2
-        // Token `i` is clean word `i - extra`: a space typed inside a word adds a token.
+        // Token `i` is clean word `i - extra - lead`: a space typed inside a word adds a token, and text
+        // that starts with whitespace has an empty first token that is no word.
+        let lead = tokens.first?.word.isEmpty == true ? 1 : 0
         var extra = 0
         var i = 0
         while i < tokens.count {
-            let c = i - extra
+            let c = i - extra - lead
             let p = min(0.9, rate * (lastSlipped == c - 1 ? burst : 1))
             guard Self.eligible(tokens[i].word), Double.random(in: 0..<1, using: &rng) < p else { i += 1; continue }
             let pairOK = i + 1 < tokens.count && tokens[i].gap == " " && Self.eligible(tokens[i + 1].word)
@@ -142,7 +144,7 @@ public struct TypoNoise: Sendable {
                         .sorted { $0.key.rawValue < $1.key.rawValue }
                     let once = tokens[i].word
                     if let k2 = Self.pick(inner, using: &rng), Self.mutate(k2, at: i, tokens: &tokens, using: &rng) {
-                        if tokens[i].word == words[c] {
+                        if tokens[i].word == words[c + lead] {
                             tokens[i].word = once  // the second slip undid the first ("ab" → "ba" → "ab")
                         } else {
                             slips.append(TypoSlip(kind: k2, words: c..<(c + 1)))

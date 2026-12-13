@@ -46,6 +46,9 @@ usage: hunch-eval <command> [options]
                           real-use numbers from the app's live acceptance log (Save typing samples and
                           suggestion outcomes): acceptance, chars accepted per 100 typed, regret, unseen,
                           acceptance by confidence band, automatic fixes kept / undone
+  memory --model <file.gguf> [--mode mmap|memory] [--cycles 3] [--completions 6] [--idle 3] [--relief]
+                          process footprint across load, completions, idle release, reload and unload,
+                          per load mode and cycle (does the residue after a release grow?)
   kvcheck <model.gguf>    KV append/trim/shift reuse vs cold prefill log-prob equivalence
   selftest                check the harness's own pure helpers
 exit codes: 0 ok, 1 failure (or kvcheck FAIL), 2 usage
@@ -94,6 +97,7 @@ func entry() async -> Int32 {
     case "reply-moments": return runReplyMomentsCommand(rest)
     case "reply-guard": return runReplyGuardCommand(rest)
     case "learned-check": return await runLearnedCheckCommand(rest)
+    case "raw": return await runRawCommand(rest)
     case "selftest": return runSelfTest()
     case "-h", "--help", "help":
         printOut(usageText)

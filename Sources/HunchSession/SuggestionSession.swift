@@ -177,6 +177,8 @@ public struct SuggestionSession: Sendable {
     /// Accepted text the field hasn't shown yet (insert in flight or AX lagging): until it lands, the
     /// field's text before the caret stops short of where the ghost continues.
     public var acceptedTextLanding: Bool { !(track?.accepted.isEmpty ?? true) }
+    /// Accepted text the field hasn't shown yet (empty when none).
+    public var landingText: String { track?.accepted ?? "" }
 
     public mutating func handle(_ event: SessionEvent, now: ContinuousClock.Instant) -> [SessionCommand] {
         switch event {

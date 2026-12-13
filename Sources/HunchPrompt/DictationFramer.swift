@@ -64,17 +64,13 @@ public struct DictationFramer: Sendable {
 
     /// Layout, capitals and punctuation for where the words go. Never adds content: no greeting,
     /// sign-off or request the speaker didn't say.
-    static func shapeRules(_ shape: WriteShape) -> String {
+    static func shapeRules(_ shape: WriteShape, chat: ChatStyle = .casual) -> String {
         switch shape {
         case .email:
             "\n\nThis goes in an email: break it into short paragraphs where the topic changes, even if I "
                 + "didn't say \"new paragraph\". Add no greeting, sign-off or signature I didn't say."
         case .message:
-            "\n\nThis is a chat message, so write it the casual way: all lowercase, names and the first word of a "
-                + "sentence too (unless I say \"capital\"). End every question with a question mark (？ in "
-                + "Chinese) and use commas where they help. Add no periods, colons, semicolons or exclamation "
-                + "marks of your own: put a space between sentences instead. When I say \"period\", "
-                + "\"exclamation mark\" or 句號, write that mark. No line breaks unless I dictate one."
+            messageRules(chat)
         case .aiPrompt:
             "\n\nThis is a prompt I am typing to an AI assistant: keep my words and order, clean up the wording, "
                 + "and when I ask for several separate things, put each one on its own \"- \" line. Don't add "
@@ -82,6 +78,34 @@ public struct DictationFramer: Sendable {
         case .paragraph, .adaptive:
             ""
         }
+    }
+
+    /// The chat message rules, written the way the user writes chats (`ChatStyle`). The casual style
+    /// is the wording from before habits were learned.
+    static func messageRules(_ chat: ChatStyle) -> String {
+        var out = "\n\nThis is a chat message, so write it "
+        out += chat.capitals
+            ? "the way I write my chats: start each sentence with a capital letter and keep names capitalized. "
+            : (chat == .casual ? "the casual way: " : "the way I write my chats: ")
+                + "all lowercase, names and the first word of a sentence too (unless I say \"capital\"). "
+        out += "End every question with a question mark (？ in Chinese) and use commas where they help. "
+        switch (chat.periods, chat.exclamations) {
+        case (false, false):
+            out += "Add no periods, colons, semicolons or exclamation marks of your own: put a space between "
+                + "sentences instead. "
+        case (false, true):
+            out += "Add no periods, colons or semicolons of your own: put a space between sentences instead. "
+                + "An exclamation mark is fine where I sound excited. "
+        case (true, false):
+            out += "End every other sentence with a period, the last one too. Add no colons, semicolons or "
+                + "exclamation marks of your own. "
+        case (true, true):
+            out += "End every other sentence with a period, the last one too, or an exclamation mark where I "
+                + "sound excited. Add no colons or semicolons of your own. "
+        }
+        out += "When I say \"period\", \"exclamation mark\" or 句號, write that mark. No line breaks unless I "
+            + "dictate one."
+        return out
     }
 
     static let examples = """
@@ -139,7 +163,7 @@ public struct DictationFramer: Sendable {
             .fixed(PromptSegment(text: markers.userOpen, kind: .control, stability: .stable)),
             .fixed(PromptSegment(text: Self.job + Self.notForYou + Self.alwaysRules
                                      + Self.presetRules(cleanup.preset) + Self.examples
-                                     + Self.shapeRules(cleanup.shape),
+                                     + Self.shapeRules(cleanup.shape, chat: cleanup.chatStyle),
                                  kind: .control, stability: .stable, label: "task")),
         ]
         appendContext(cleanup.context, to: &layout)

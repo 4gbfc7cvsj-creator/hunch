@@ -232,14 +232,22 @@ public struct ShorthandHabits: Codable, Sendable, Equatable {
 struct ShorthandFieldState {
     var latest: String
     var typed = ""
+    /// The typing began with the field empty, so its first letter starts the message (`ChatHabits`).
+    var fromStart: Bool
+    /// The last change was typed, so the typing's end is the message's (no accepted text or paste after).
+    var endsTyped = true
 
     static let typedChunkLimit = 8
 
-    init(latest: String) { self.latest = latest }
+    init(latest: String) {
+        self.latest = latest
+        fromStart = latest.isEmpty
+    }
 
     /// Folds in a new observed text. `accepted` is the not-yet-consumed rest of a just-accepted suggestion;
-    /// returns what remains of it. Returns `sent` true when the field was cleared or replaced (a message
-    /// went out, or the text was swapped for other text): the typing so far is then a finished message.
+    /// returns what remains of it. Returns `sent` true when the field was cleared or replaced from its start
+    /// (a message went out, or the text was swapped for other text): the typing so far is then a finished
+    /// message. An edit inside the text (Hunch's own fix, say) is not a send.
     mutating func observe(_ text: String, accepted: String?) -> (rest: String?, sent: Bool) {
         var rest = accepted
         defer { latest = text }
@@ -252,7 +260,7 @@ struct ShorthandFieldState {
                 return (rest, false)
             }
             // Typed past the accepted text: what's left of it was not taken.
-            if delta.count <= Self.typedChunkLimit { typed += delta } else { breakRun() }
+            if delta.count <= Self.typedChunkLimit { typed += delta; endsTyped = true } else { breakRun() }
             return (nil, false)
         }
         if latest.hasPrefix(text) {
@@ -261,16 +269,27 @@ struct ShorthandFieldState {
             typed = removed >= typed.count ? "" : String(typed.dropLast(removed))
             return (rest, false)
         }
-        return (rest, true)
+        // Changed inside the text (an autocorrect fix, a caret click and an edit, a pasted word): the same
+        // message, but what follows is no longer one typed run. Only text swapped for something else from
+        // its first character on counts as a message going out.
+        if text.commonPrefix(with: latest).isEmpty { return (rest, true) }
+        breakRun()
+        return (rest, false)
     }
 
     private mutating func breakRun() {
+        endsTyped = false
         if !typed.isEmpty, typed.last != "\n" { typed += "\n" }
     }
 
-    /// Takes the typing so far (and starts over).
-    mutating func take() -> String {
-        defer { typed = "" }
-        return typed
+    /// Takes the typing so far (and starts over from the field as it is now): the text, whether it began
+    /// the message, and whether it ran to its end.
+    mutating func take() -> (text: String, fromStart: Bool, endsTyped: Bool) {
+        defer {
+            typed = ""
+            fromStart = latest.isEmpty
+            endsTyped = true
+        }
+        return (typed, fromStart, endsTyped)
     }
 }

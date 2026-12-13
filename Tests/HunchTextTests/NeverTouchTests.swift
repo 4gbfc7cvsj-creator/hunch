@@ -101,6 +101,19 @@ struct NeverTouchKindTests {
         #expect(!NeverTouch.insideCode("no code here"))
     }
 
+    @Test func insideCodeLinesAndFenceEnds() {
+        // CRLF and other line breaks end a line too: an earlier line's open backtick doesn't count.
+        #expect(!NeverTouch.insideCode("run `git st\r\nsee teh"))
+        #expect(!NeverTouch.insideCode("run `git st\rsee teh"))
+        #expect(!NeverTouch.insideCode("run `git st\u{2028}see teh"))
+        #expect(NeverTouch.insideCode("first line\r\nrun `git st"))
+        // Text after a closing fence on the same line is prose.
+        #expect(!NeverTouch.insideCode("```\nlet x = 1\n``` then teh"))
+        #expect(!NeverTouch.insideCode("```swift\r\nlet x = 1\r\n``` and teh"))
+        // An inline span after the fence still counts.
+        #expect(NeverTouch.insideCode("```\nlet x = 1\n``` then `git st"))
+    }
+
     @Test func lastWordIsJudgedByItsWholeChunk() {
         #expect(NeverTouch.protectsLastWord(in: "see ~/Documents/teh"))
         #expect(NeverTouch.protectsLastWord(in: "mail alex@example.com"))
@@ -187,5 +200,35 @@ struct NeverTouchPathTests {
         untouched("see API ")
         untouched("see NASA ")
         #expect(outcome("see tHIS ") == ["fix:This", "fix:This"])
+    }
+}
+
+@Suite struct SpacingFixNoBreakSpaceTests {
+    private func fix(_ before: String, _ mode: PunctuationFixer.DoubleSpace = .period) -> CorrectionProposal? {
+        PunctuationFixer.spacingFix(before: before, doubleSpace: mode, languages: ["en"], isKnownWord: { _ in true })
+    }
+
+    @Test func plainSpacesUnchanged() {
+        let p = fix("see you soon . ")
+        #expect(p?.misspelled == "soon . ")
+        #expect(p?.replacement == "soon. ")
+        #expect(fix("great  ")?.replacement == "great. ")
+        #expect(fix("the end.Next ")?.replacement == "end. Next ")
+    }
+
+    @Test func noBreakSpacesKeptAsTheFieldHasThem() {
+        let nb = "\u{00A0}"
+        let p = fix("see you soon\(nb).\(nb)")
+        #expect(p?.misspelled == "soon\(nb).\(nb)")
+        #expect(p?.replacement == "soon.\(nb)")
+        #expect(p?.deleteCount == 7)
+        let d = fix("great\(nb)\(nb)")
+        #expect(d?.misspelled == "great\(nb)\(nb)")
+        #expect(d?.replacement == "great.\(nb)")
+        let m = fix("the end.Next\(nb)")
+        #expect(m?.misspelled == "end.Next\(nb)")
+        #expect(m?.replacement == "end.\(nb)Next\(nb)")
+        // A field that mixes them (a plain space before the mark) keeps each where it was.
+        #expect(fix("soon .\(nb)")?.misspelled == "soon .\(nb)")
     }
 }

@@ -79,11 +79,14 @@ public enum PunctuationFixer {
         guard let last = before.last, spaces.contains(last) else { return nil }
         var body = Substring(String(before.suffix(160)))
         body = body.dropLast()
+        // The span is the field's own text and the fix types the field's own space: Chromium and Electron
+        // editors keep typed spaces as no-break spaces (U+00A0), and a fix written with plain spaces
+        // wouldn't match the field afterwards (lost, or no undo).
         if let c = body.last, spaces.contains(c) {
-            return doubledSpace(body: body, mode: doubleSpace)
+            return doubledSpace(body: body, mode: doubleSpace, space: last)
         }
-        if let fix = spaceBeforePunctuation(body: body, languages: languages) { return fix }
-        return missingSpaceAfterStop(body: body, isKnownWord: isKnownWord)
+        if let fix = spaceBeforePunctuation(body: body, languages: languages, space: last) { return fix }
+        return missingSpaceAfterStop(body: body, isKnownWord: isKnownWord, space: last)
     }
 
     private static func whitespaceToken(_ s: Substring) -> Substring {
@@ -99,7 +102,7 @@ public enum PunctuationFixer {
 
     /// "word ." + space → "word. ". Only after a word, never for ":" or ";" (emoticons), never an
     /// ellipsis, and "! ?" are left to French (where the space belongs).
-    private static func spaceBeforePunctuation(body: Substring, languages: [String]) -> CorrectionProposal? {
+    private static func spaceBeforePunctuation(body: Substring, languages: [String], space: Character) -> CorrectionProposal? {
         guard let p = body.last, ".,!?".contains(p) else { return nil }
         let french = languages.contains { $0.lowercased().hasPrefix("fr") }
         if french && (p == "!" || p == "?") { return nil }
@@ -112,14 +115,15 @@ public enum PunctuationFixer {
               end.isLetter || closers.contains(end) else { return nil }
         guard !insideBackticks(String(rest)) else { return nil }
         // The punctuation is one mark ("word . ." and "word .." are not touched).
-        let span = String(token) + String(repeating: " ", count: gap) + String(p) + " "
-        return CorrectionProposal(misspelled: span, replacement: String(token) + String(p) + " ",
+        let span = String(body.suffix(token.count + gap + 1)) + String(space)
+        return CorrectionProposal(misspelled: span, replacement: String(token) + String(p) + String(space),
                                   deleteCount: span.count, trailing: "")
     }
 
     /// "end.Next" + space → "end. Next ". Both sides plain lowercase/Capitalized words that spell
     /// correctly, so "e.g.", "U.S.", "v1.2", "3.5", "site.Com", "file.Txt" and "Node.Js" stay.
-    private static func missingSpaceAfterStop(body: Substring, isKnownWord: (String) -> Bool) -> CorrectionProposal? {
+    private static func missingSpaceAfterStop(body: Substring, isKnownWord: (String) -> Bool,
+                                              space: Character) -> CorrectionProposal? {
         let token = whitespaceToken(body)
         guard isCleanToken(token), token.filter({ $0 == "." }).count == 1,
               let dot = token.firstIndex(of: ".") else { return nil }
@@ -131,13 +135,13 @@ public enum PunctuationFixer {
         guard !domainWords.contains(rightLower), !domainWords.contains(String(left)),
               isKnownWord(String(left)), isKnownWord(rightLower),
               !insideBackticks(String(body)) else { return nil }
-        let span = String(token) + " "
-        return CorrectionProposal(misspelled: span, replacement: "\(left). \(right) ",
+        let span = String(token) + String(space)
+        return CorrectionProposal(misspelled: span, replacement: "\(left).\(space)\(right)\(space)",
                                   deleteCount: span.count, trailing: "")
     }
 
     /// Two spaces typed after a word: a full stop and a space (macOS's shortcut) or one space.
-    private static func doubledSpace(body: Substring, mode: DoubleSpace) -> CorrectionProposal? {
+    private static func doubledSpace(body: Substring, mode: DoubleSpace, space: Character) -> CorrectionProposal? {
         guard mode != .off else { return nil }
         var rest = body
         var gap = 0
@@ -148,10 +152,10 @@ public enum PunctuationFixer {
         let endsWord = end.isLetter || end.isNumber || closers.contains(end)
         let sentenceEnd = ".!?".contains(end)
         guard endsWord || sentenceEnd || ",;:".contains(end) else { return nil }
-        let span = String(token) + "  "
+        let span = String(body.suffix(token.count + 1)) + String(space)
         // Period only after a plain word; after punctuation or a closing mark it is just one space.
         let makesPeriod = mode == .period && (end.isLetter || end.isNumber)
-        return CorrectionProposal(misspelled: span, replacement: String(token) + (makesPeriod ? ". " : " "),
+        return CorrectionProposal(misspelled: span, replacement: String(token) + (makesPeriod ? "." : "") + String(space),
                                   deleteCount: span.count, trailing: "")
     }
 }

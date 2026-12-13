@@ -603,3 +603,33 @@ private func timeout(_ b: inout HangBackoff) -> Duration { b.recordTimeout() }
 @Test func noDisplayListTreatsEveryCaretAsOnScreen() {
     #expect(CaretMath.isOnAnyDisplay(CGRect(x: 0, y: -9880, width: 1, height: 16), displays: []))
 }
+
+@Test func centeredEstimateForPaddedOneLineBox() {
+    // The new Discord's 56 pt message box draws its one line in the middle.
+    let box = CGRect(x: 0, y: 100, width: 700, height: 56)
+    #expect(CaretMath.estimatedCaret(fieldFrame: box).minY == 104)
+    let c = CaretMath.estimatedCaret(fieldFrame: box, centered: true)
+    #expect(abs(c.midY - box.midY) < 0.01)
+    let tall = CGRect(x: 0, y: 0, width: 500, height: 400)
+    #expect(CaretMath.estimatedCaret(fieldFrame: tall, centered: true).minY == 4)
+}
+
+/// Discord, 2026-12-13: with the line's anchor forgotten near the line end, the estimate put a
+/// card at the 56 pt box's top-left over the typed words. A field taller than one line with text
+/// in it gets no ghost from an estimate; a one-line field's card goes below it, clear of the text.
+@Test func estimateCoversTextInTallFields() {
+    let discord = CGRect(x: 0, y: 100, width: 769, height: 56)
+    #expect(CaretMath.estimateCoversText(fieldFrame: discord, hasText: true))
+    #expect(!CaretMath.estimateCoversText(fieldFrame: discord, hasText: false))
+    let wrapped = CGRect(x: 0, y: 100, width: 769, height: 78)
+    #expect(CaretMath.estimateCoversText(fieldFrame: wrapped, hasText: true))
+    let oneLine = CGRect(x: 0, y: 100, width: 300, height: 24)
+    #expect(!CaretMath.estimateCoversText(fieldFrame: oneLine, hasText: true))
+    #expect(!CaretMath.estimateCoversText(fieldFrame: CGRect(x: 0, y: 0, width: 300, height: 40), hasText: true))
+}
+
+@Test func discordBuildFromFrameworks() {
+    #expect(DiscordBuild.classify(frameworks: ["Electron Framework.framework", "Squirrel.framework"]) == .electron)
+    #expect(DiscordBuild.classify(frameworks: ["Chromium Embedded Framework.framework", "Discord Helper.app"]) == .chromiumEmbedded)
+    #expect(DiscordBuild.classify(frameworks: ["Mantle.framework", "Squirrel.framework"]) == .unknown)
+}

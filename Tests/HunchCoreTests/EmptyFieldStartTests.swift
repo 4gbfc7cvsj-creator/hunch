@@ -29,3 +29,21 @@ import Testing
         #expect(EmptyFieldStart.learn(caret: caret, field: field, lineWidth: 50) == nil)
     }
 }
+
+@Suite struct EmptyFieldStartShapeTests {
+    @Test func sizeClassSeparatesFieldShapes() {
+        let composer = CGRect(x: 0, y: 0, width: 600, height: 44)
+        let search = CGRect(x: 0, y: 0, width: 220, height: 28)
+        #expect(EmptyFieldStart.sizeClass(of: composer) != EmptyFieldStart.sizeClass(of: search))
+        // A few points of difference is the same field.
+        #expect(EmptyFieldStart.sizeClass(of: composer)
+                == EmptyFieldStart.sizeClass(of: CGRect(x: 10, y: 5, width: 606, height: 46)))
+    }
+
+    @Test func startOutsideTheFieldDoesntFit() {
+        let start = EmptyFieldStart(left: 16, top: 12, caretHeight: 20)
+        #expect(start.fits(in: CGRect(x: 0, y: 0, width: 600, height: 44)))
+        #expect(!start.fits(in: CGRect(x: 0, y: 0, width: 600, height: 24)))
+        #expect(!start.fits(in: CGRect(x: 0, y: 0, width: 24, height: 44)))
+    }
+}

@@ -13,11 +13,12 @@ public enum PromptCacheSwitches {
     }()
 
     /// Recent fields keep their prompts in the cache, so switching back to one reuses its prompt
-    /// instead of rebuilding it. On with `defaults write <bundle id> HunchFieldPromptCache -bool YES`
-    /// or `HUNCH_FIELD_PROMPT_CACHE=1`. Read at model load (the context grows by `fieldCacheBytes`).
+    /// instead of rebuilding it. On by default (2026-12-11), with a budget by the Mac's memory tier
+    /// (`fieldCacheBudget(standardOrLarger:large:)`; none under 16 GB); off with `defaults write
+    /// <bundle id> HunchFieldPromptCache -bool NO` or `HUNCH_FIELD_PROMPT_CACHE=0`. Read at model load.
     public static let fieldCache: Bool = {
-        if let env = ProcessInfo.processInfo.environment["HUNCH_FIELD_PROMPT_CACHE"] { return env == "1" }
-        return UserDefaults.standard.bool(forKey: "HunchFieldPromptCache")
+        if let env = ProcessInfo.processInfo.environment["HUNCH_FIELD_PROMPT_CACHE"] { return env != "0" }
+        return UserDefaults.standard.object(forKey: "HunchFieldPromptCache") as? Bool ?? true
     }()
 
     /// Screen text cut at whole lines, its start kept per field while the text from there fits
@@ -73,17 +74,28 @@ public enum PromptCacheSwitches {
         return UserDefaults.standard.object(forKey: "HunchLearnedFooterCounts") as? Bool ?? true
     }()
 
-    /// Cache memory the kept field prompts may reserve (E4B: 3 prompts, E2B ~9, Qwen3 1.7B ~1–2).
-    public static let fieldCacheBytes = 200 << 20
+    /// Cache memory the kept field prompts may reserve on a 24 GB or larger Mac (E4B: 3 prompts,
+    /// E2B 8, Qwen3 1.7B 1).
+    public static let fieldCacheLargeBytes = 200 << 20
+    /// The same on a 16–23 GB Mac (E2B: 3 prompts, E4B 1, Qwen3 1.7B none).
+    public static let fieldCacheStandardBytes = 64 << 20
     /// Prompt length a kept slot is sized for (live prompts: p50 ~800, p90 ~1,600 tokens).
     public static let fieldCacheTokensPerPrompt = 1_100
     /// Most kept slots, whatever the budget allows.
     public static let fieldCacheMaxSlots = 8
 
-    /// Kept slots and extra context cells for a model whose cache takes `bytesPerToken` per token.
-    public static func fieldCacheSizing(bytesPerToken: Int) -> (slots: Int, extraTokens: Int) {
-        guard bytesPerToken > 0 else { return (0, 0) }
-        let tokens = fieldCacheBytes / bytesPerToken
+    /// The budget for a Mac's memory tier: none under 16 GB, `fieldCacheStandardBytes` for 16–23 GB,
+    /// `fieldCacheLargeBytes` for 24 GB or more (the tiers of `ModelRecommender.tier(ramBytes:)`).
+    public static func fieldCacheBudget(standardOrLarger: Bool, large: Bool) -> Int {
+        guard standardOrLarger else { return 0 }
+        return large ? fieldCacheLargeBytes : fieldCacheStandardBytes
+    }
+
+    /// Kept slots and extra context cells for a model whose cache takes `bytesPerToken` per token,
+    /// within `budgetBytes`.
+    public static func fieldCacheSizing(bytesPerToken: Int, budgetBytes: Int) -> (slots: Int, extraTokens: Int) {
+        guard bytesPerToken > 0, budgetBytes > 0 else { return (0, 0) }
+        let tokens = budgetBytes / bytesPerToken
         let slots = min(fieldCacheMaxSlots, tokens / fieldCacheTokensPerPrompt)
         guard slots > 0 else { return (0, 0) }
         return (slots, min(tokens, slots * fieldCacheTokensPerPrompt * 3 / 2))

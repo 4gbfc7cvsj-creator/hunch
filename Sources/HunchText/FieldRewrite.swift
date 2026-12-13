@@ -191,10 +191,17 @@ public enum FieldRewrite {
     /// ranges (UTF-16, in the field's text before the caret) the user set by hand, never changed.
     public static func edits(target: RewriteTarget, revised raw: String, options: RewriteOptions = .init(),
                              locked: [Range<Int>] = []) -> Result {
-        guard let revised = cleanOutput(raw, target: target.text,
+        guard let cleaned = cleanOutput(raw, target: target.text,
                                         maxRatio: options.leavesShorthand ? 2.2 : 1.5) else {
             return Result(edits: [], rejected: [RejectedRewrite(original: target.text, replacement: raw, reason: .rephrased)])
         }
+        // Apostrophes, quotes and dashes in the field's own style (`FieldMarks`): the host may have
+        // turned what was typed into typographic marks, and a word that differs only there is the
+        // same word. Real fixes go in with the field's marks, so the host has nothing to turn back.
+        let paragraphStyle = FieldMarks.of(
+            (target.before.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline).last.map(String.init) ?? "")
+                + target.text)
+        let revised = FieldMarks.matched(cleaned, typed: target.text, style: paragraphStyle)
         let a = Token.split(target.text), b = Token.split(revised)
         var options = options
         options.writesLowercaseI = a.contains { core($0.text) == "i" } && !a.contains { core($0.text) == "I" }
@@ -210,15 +217,20 @@ public enum FieldRewrite {
         // Differences the app's switches don't allow are not differences: the model's capitals or
         // punctuation never decide how the words line up.
         func key(_ t: Token) -> String {
-            var k = options.fixesCapitals ? t.text : t.text.lowercased()
+            let text = FieldMarks.plain(t.text)
+            var k = options.fixesCapitals ? text : text.lowercased()
             if !options.fixesPunctuation { k = k.filter { $0.isLetter || $0.isNumber } }
             return k
         }
         // Quotes are literal (Fix quotes off, the default; the user, 2026-12-04): words inside double
         // quotes stay as typed, however many, and so does everything after a quote still open at the
-        // caret, and no word is added or dropped there. Read over the text before the target too, so a
-        // quote opened there counts. With Fix quotes on, quoted text is fixed like any other.
-        let context = Token.split(target.before) + a
+        // caret, and no word is added or dropped there. Read over the text before the target in its
+        // paragraph too, so a quote opened there counts; not further back: a quote left open in an earlier
+        // paragraph (dialogue, a stray mark) must not make the rest of the field "quoted" (and it keeps
+        // this work to one paragraph on long fields). With Fix quotes on, quoted text is fixed like any other.
+        let paragraphBefore = target.before.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline).last
+            .map(String.init) ?? ""
+        let context = Token.split(paragraphBefore) + a
         let lead = context.count - a.count
         let quotedAll = options.leavesQuotes ? quotedTokens(context, maxWords: nil, openToEnd: true) : []
         let quoted = Set(quotedAll.filter { $0 >= lead }.map { $0 - lead })
@@ -286,7 +298,7 @@ public enum FieldRewrite {
                 case let .change(ra, rb, kind, text):
                     let typed = orig[ra].map(\.text).joined(separator: " ")
                     // A word the stretch lines up unchanged (it joined two stretches) is no edit.
-                    if kind != .added, kind != .dropped, text == typed { continue }
+                    if kind != .added, kind != .dropped, FieldMarks.sameButStyle(text, typed) { continue }
                     if ra.contains(where: { quoted.contains(hunk.a.lowerBound + $0)
                         || quotedWords.contains(core(orig[$0].text).lowercased()) })
                         || (ra.isEmpty && insideQuote(at: hunk.a.lowerBound + ra.lowerBound)) {
@@ -368,6 +380,12 @@ public enum FieldRewrite {
                 if fixed.replacement != e.replacement, fixed.kind == .punctuation { fixed.kind = .word }
                 return fixed
             }
+        }
+        // A change of mark style alone (`’` for `'`, `—` for `--`) is no change.
+        limited = limited.filter { e in
+            guard FieldMarks.sameButStyle(e.original, e.replacement) else { return true }
+            rejected.append(RejectedRewrite(original: e.original, replacement: e.replacement, reason: .punctuation))
+            return false
         }
         if Double(rejectedWords) > options.maxRejectedShare * Double(max(a.count, 1)) {
             return Result(edits: [], rejected: rejected + limited.map {
@@ -721,8 +739,9 @@ public enum FieldRewrite {
     /// Whether `typed`, not a real word, may become the real word `model`: the keyboard-slip cost
     /// (`SlipCost`) within about one slip per three letters (at least 1.8, so a two- or three-letter
     /// garble like "fh" or "dha" can be fixed), and not much shorter or longer. Never for a word that
-    /// looks like a name or term (digits, capitals inside, all capitals) or chat shorthand: those
-    /// keep the strict rules. Needs `options.isKnownWord`.
+    /// looks like a name or term (digits, capitals inside, all capitals) or clear chat shorthand
+    /// (`ChatShorthand.isClear`, reaching here only where shorthand isn't allowed): those keep the strict
+    /// rules. Needs `options.isKnownWord`.
     static func slipFix(typed: String, model: String, options: RewriteOptions) -> Bool {
         guard let known = options.isKnownWord else { return false }
         let x = typed.lowercased().filter(\.isLetter), y = model.lowercased().filter(\.isLetter)
@@ -994,22 +1013,9 @@ public enum FieldRewrite {
     }
 
     /// Optimal string alignment distance (adjacent swaps count as one edit).
-    static func editDistance(_ a: String, _ b: String) -> Int {
-        let x = Array(a), y = Array(b)
-        if x.isEmpty { return y.count }
-        if y.isEmpty { return x.count }
-        var d = [[Int]](repeating: [Int](repeating: 0, count: y.count + 1), count: x.count + 1)
-        for i in 0...x.count { d[i][0] = i }
-        for j in 0...y.count { d[0][j] = j }
-        for i in 1...x.count {
-            for j in 1...y.count {
-                let cost = x[i - 1] == y[j - 1] ? 0 : 1
-                d[i][j] = min(d[i - 1][j] + 1, d[i][j - 1] + 1, d[i - 1][j - 1] + cost)
-                if i > 1, j > 1, x[i - 1] == y[j - 2], x[i - 2] == y[j - 1] { d[i][j] = min(d[i][j], d[i - 2][j - 2] + 1) }
-            }
-        }
-        return d[x.count][y.count]
-    }
+    /// Optimal-string-alignment distance (one adjacent swap counts as one edit): the same as
+    /// autocorrect's (`EditDistance.osa`).
+    static func editDistance(_ a: String, _ b: String) -> Int { EditDistance.osa(a, b) }
 
     /// A token the never-touch guard protects: a link, path, identifier, code, etc.
     static func protects(_ token: Token, in text: String) -> Bool {

@@ -290,7 +290,7 @@ struct ModelsPane: View {
                             FooterText("Choose a folder in \(SettingsLinks.md("Models folder", "model.folder")) to download a speech model into.")
                         }
                         if isLast {
-                            FooterText("Models download from \(ModelCatalog.host), only when you press Download.")
+                            FooterText("Models download from \(ModelCatalog.host), only when you press Download. Hugging Face search asks it only while you search.")
                         }
                     }
                 }

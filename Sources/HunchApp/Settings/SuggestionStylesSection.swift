@@ -14,14 +14,15 @@ struct SuggestionStylesSection: View {
 
     private var styles: [SuggestionStyle] { model.settings.suggestionStyles }
 
-    private func update(_ change: (inout [SuggestionStyle]) -> Void) {
+    /// `typed`: text typed in a box, saved once typing pauses (`SettingsModel.setTyped`).
+    private func update(typed: Bool = false, _ change: (inout [SuggestionStyle]) -> Void) {
         var list = styles
         change(&list)
-        model.set(\.suggestionStyles, to: list)
+        if typed { model.setTyped(\.suggestionStyles, to: list) } else { model.set(\.suggestionStyles, to: list) }
     }
 
-    private func update(_ id: String, _ change: (inout SuggestionStyle) -> Void) {
-        update { list in
+    private func update(_ id: String, typed: Bool = false, _ change: (inout SuggestionStyle) -> Void) {
+        update(typed: typed) { list in
             if let i = list.firstIndex(where: { $0.id == id }) { change(&list[i]) }
         }
     }
@@ -125,12 +126,12 @@ struct SuggestionStylesSection: View {
     private func editor(_ style: SuggestionStyle) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack {
-                TextField("Name", text: Binding(get: { style.name }, set: { name in update(style.id) { $0.name = name } }))
+                TextField("Name", text: Binding(get: { style.name }, set: { name in update(style.id, typed: true) { $0.name = name } }))
                 Toggle("On", isOn: Binding(get: { style.enabled }, set: { on in update(style.id) { $0.enabled = on } }))
                     .help("Off: the keys skip this style.")
             }
             TextEditor(text: Binding(get: { style.instructions },
-                                     set: { text in update(style.id) { $0.instructions = text } }))
+                                     set: { text in update(style.id, typed: true) { $0.instructions = text } }))
                 .settingsTextBox(minHeight: 80)
                 .settingsPlaceholder("How suggestions should sound in this style. Be strong and specific: a suggestion is only a few words.",
                                      shown: style.instructions.isEmpty)

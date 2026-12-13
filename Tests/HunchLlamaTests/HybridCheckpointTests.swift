@@ -202,6 +202,67 @@ final class HybridCheckpointTests {
         }
     }
 
+    /// A failed re-read while settling a draft (not a cancel) leaves sequence 0 at the checkpoint it
+    /// restored, so the next request reuses it instead of a cold prefill (review area 1 #2).
+    @Test func failedSettleKeepsTheCheckpoint() async throws {
+        try await withHybrid { s in
+            let prompt = try longPrompt(s, tokens: 120)
+            let path = try Self.greedyPath(s, from: prompt, count: 5)
+            let reference = try Self.steppedReference(s, prompt, [path[0]])
+            s.discard([.primary])
+            _ = try s.syncPrompt(prompt, plan: cold, speculating: path)
+            s.failNextDecode = -1
+            s.settleSpeculation(keeping: 2)
+            #expect(s.failNextDecode == nil, "the settle never decoded")
+            #expect(s.cachedTokens(.primary) == prompt)
+            #expect(s.memoryPosMax(.primary) == Int32(prompt.count - 1))
+            let report = try s.syncPrompt(prompt + [path[0]],
+                                          plan: ReusePlan(action: .appendOnly(keep: prompt.count), tokensToDecode: 1))
+            #expect(report.reusedTokens == prompt.count)
+            var got: [Float] = []
+            try s.logProbs(.primary, into: &got)
+            #expect(maxAbsDiff(got, reference) < Self.tolerance, "diff \(maxAbsDiff(got, reference))")
+        }
+    }
+
+    /// The rest of a draft fails to decode on the logit-memo path (a keystroke cancels it) while the
+    /// nearest checkpoint is before the prompt end: sequence 0 keeps that checkpoint (review area 1 #1).
+    @Test func failedMemoDraftKeepsAnEarlierCheckpoint() async throws {
+        try await withHybrid { s in
+            let base = try longPrompt(s, tokens: 120)
+            let path = try Self.greedyPath(s, from: base, count: 4)
+            // Prompt = base + one generated token: no checkpoint at its end (steps don't save one). The
+            // cache also holds the next token, which the draft starts with, so the memo serves the prompt
+            // and the draft's first token, and only the rest is decoded.
+            let prompt = base + [path[0]]
+            let reference = try Self.steppedReference(s, base, [path[0], path[1]])
+            s.discard([.primary])
+            _ = try s.syncPrompt(base, plan: cold)
+            var row: [Float] = []
+            try s.step([(.primary, path[0])])
+            try s.logProbs(.primary, into: &row)   // the memo keeps the row after `prompt`
+            try s.step([(.primary, path[1])])
+            try s.logProbs(.primary, into: &row)   // and the one after the draft's first token
+            let memoBefore = s.profile.memoRows
+            s.failNextDecode = 2                   // aborted, as a cancel does
+            #expect(throws: CancellationError.self) {
+                _ = try s.syncPrompt(prompt, plan: ReusePlan(action: .appendOnly(keep: prompt.count), tokensToDecode: 0),
+                                     speculating: Array(path.dropFirst()))
+            }
+            #expect(s.profile.memoRows == memoBefore + 1, "took the memo path")
+            #expect(s.failNextDecode == nil)
+            // Back at the checkpoint at the base's end, not dropped.
+            #expect(s.cachedTokens(.primary) == base)
+            #expect(s.memoryPosMax(.primary) == Int32(base.count - 1))
+            let next = prompt + [path[1]]
+            let report = try s.syncPrompt(next, plan: ReusePlan(action: .appendOnly(keep: base.count), tokensToDecode: 2))
+            #expect(report.reusedTokens == base.count)
+            var got: [Float] = []
+            try s.logProbs(.primary, into: &got)
+            #expect(maxAbsDiff(got, reference) < Self.tolerance, "diff \(maxAbsDiff(got, reference))")
+        }
+    }
+
     /// Not a pass/fail check of the engine: how far a one-token step after a prefill is from a
     /// single prefill of the same tokens on this model (the float gap the other tests avoid).
     @Test func stepVersusPrefillGap() async throws {

@@ -355,3 +355,26 @@ private func noGhostDecision(_ chord: KeyChord, bindings: AcceptBindings = legac
     #expect(decide(.tab, picker: true) == .accept(.word))
     #expect(decide(KeyChord(keyCode: 36), picker: true) == .passThrough)
 }
+
+@Test func gridPickerOwnsAllFourArrows() {
+    func decide(_ chord: KeyChord, columns: Int) -> InputVerdict {
+        var snap = ArbiterSnapshot(field: field, hasGhost: true, publishedAt: 1_000, tabAllowed: true,
+                                   alternativesAvailable: false)
+        snap.pickerActive = true
+        snap.pickerColumns = columns
+        return ArbiterRules.decide(chord: chord, snapshot: snap, bindings: legacyBindings, now: 1_000, maxAgeTicks: 1_500)
+    }
+    #expect(decide(.leftArrow, columns: 4) == .movePick(.left))
+    #expect(decide(.rightArrow, columns: 4) == .movePick(.right))
+    #expect(decide(.upArrow, columns: 4) == .movePick(.up))
+    #expect(decide(.downArrow, columns: 4) == .movePick(.down))
+    // The list keeps Up/Down as before and leaves Left/Right to the app.
+    #expect(decide(.leftArrow, columns: 1) == .passThrough)
+    #expect(decide(.downArrow, columns: 1) == .cycleAlternative(forward: true))
+    #expect(decide(KeyChord(keyCode: 123, modifiers: 0x20000), columns: 4) == .passThrough)
+    // Return and keypad Enter insert on the grid; the list leaves Return to the app; Shift+Return stays the app's.
+    #expect(decide(KeyChord(keyCode: 36), columns: 4) == .accept(.word))
+    #expect(decide(KeyChord(keyCode: 76), columns: 4) == .accept(.word))
+    #expect(decide(KeyChord(keyCode: 36), columns: 1) == .passThrough)
+    #expect(decide(KeyChord(keyCode: 36, modifiers: 0x20000), columns: 4) == .passThrough)
+}

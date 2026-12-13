@@ -10,7 +10,14 @@ private struct TableSuggester: CorrectionSuggesting {
         "autocrereect": CorrectionOptions(confident: nil, guesses: []),
         "thebcat": CorrectionOptions(confident: nil, guesses: []),
         "ofc": CorrectionOptions(confident: "of", guesses: ["of"]),
-    ]
+        "thks": CorrectionOptions(confident: "thanks", guesses: ["thanks"]),
+        // What the system checker makes of clear shorthand (macOS, 2026-12-12).
+        "ngl": CorrectionOptions(confident: nil, guesses: ["nil"]),
+        "rn": CorrectionOptions(confident: nil, guesses: ["run", "ran"]),
+        "srry": CorrectionOptions(confident: "sorry", guesses: ["sorry", "spry"]),
+        "bcs": CorrectionOptions(confident: "bus", guesses: ["bus"]),
+        "idrc": CorrectionOptions(confident: "idc", guesses: ["idc", "iirc"]),
+    ].merging(manglings.map { ($0.0, CorrectionOptions(confident: $0.1, guesses: [$0.1])) }) { a, _ in a }
     func correction(for word: String, context: String, languages: [String]) -> String? {
         table[word]?.confident ?? table[word]?.guesses.first
     }
@@ -19,18 +26,29 @@ private struct TableSuggester: CorrectionSuggesting {
     }
 }
 
-private let spell = FakeSpell([
+/// Clear shorthand and the word the system checker fixes it to (macOS, 2026-12-12).
+private let manglings: [(String, String)] = [
+    ("hmu", "hmm"), ("tbr", "tar"), ("bby", "baby"), ("ong", "one"), ("pov", "pop"), ("sus", "sis"),
+    ("smol", "smog"), ("dms", "dis"), ("ftw", "few"), ("hyd", "had"), ("mfw", "mow"), ("nps", "ops"),
+    ("tbf", "tbs"), ("ykw", "yew"), ("whatev", "what"), ("highkey", "highly"), ("gnight", "night"),
+    ("deffo", "defy"), ("bbg", "big"), ("cyl", "cal"), ("ggs", "gas"), ("hafta", "hasta"), ("iktr", "intro"),
+    ("ikyk", "icky"), ("ilyt", "islet"), ("kthx", "kith"), ("lysm", "lyse"), ("ntm", "nam"), ("smn", "son"),
+    ("wsg", "wag"), ("afaict", "affect"), ("ttyt", "tty"), ("ofc", "of"),
+]
+
+private let spell = FakeSpell(manglings.map(\.1) + ["nil", "run", "ran", "sorry", "spry", "bus", "because"] + [
     // everyday
     "the", "they", "when", "switch", "with", "work", "for", "an", "so", "is", "it", "be", "off", "i", "i'll", "cat",
-    "from", "form", "see", "you", "if", "of", "stage",
+    "from", "form", "see", "you", "if", "of", "stage", "thanks", "sorry", "run", "ran", "hmm", "hum",
     // common, not everyday
-    "thee", "thy", "december", "autocorrect", "fits",
+    "thee", "thy", "december", "autocorrect", "fits", "nil", "spry", "tar",
     // accepted by the checker, not common
     "wrk", "wth", "na", "iff", "mp",
 ])
 private let everyday: Set<String> = ["the", "they", "when", "switch", "with", "work", "for", "an", "so", "is", "it",
-                                     "be", "off", "i", "i'll", "cat", "from", "form", "see", "you", "if", "of"]
-private let common = everyday.union(["thee", "thy", "december", "autocorrect", "fits", "stage"])
+                                     "be", "off", "i", "i'll", "cat", "from", "form", "see", "you", "if", "of",
+                                     "thanks", "sorry", "run", "ran", "hmm"]
+private let common = everyday.union(["thee", "thy", "december", "autocorrect", "fits", "stage", "nil", "spry", "tar", "hum"])
 
 private func finder(realWords: Bool = true) -> CorrectionFinder {
     let isEveryday: (@Sendable (String) -> Bool)? = realWords ? { @Sendable w in everyday.contains(w) } : nil
@@ -89,6 +107,79 @@ struct RealWordSlipTests {
 }
 
 struct ChatShorthandTests {
+    // "Allow chat shorthand" off still means "fix shorthand here", but clear shorthand ("ngl", "rn") is
+    // never fixed right away to the nearest word: "ngl" became "nil" at every strength in TextEdit
+    // (2026-12-12 hand test, W1). The model chooses in context, strictly, and the word stays when it isn't
+    // sure; without the model (Light, the Tab path) it stays as typed.
+    @Test func clearShorthandWaitsForTheModelWhereNotAllowed() throws {
+        for (typed, mangled) in manglings + [("ngl", "nil"), ("rn", "run")] {
+            #expect(ChatShorthand.isClear(typed), "\(typed)")
+            let finding = finder().finding(before: "ok \(typed) ", deferAmbiguous: true)
+            guard case .ambiguous(let typo)? = finding else {
+                Issue.record("\(typed): \(String(describing: finding))"); continue
+            }
+            #expect(typo.candidates.contains(mangled), "\(typed)")
+            #expect(typo.margin >= CorrectionFinder.strictMargin, "\(typed)")
+            #expect(typo.fallback == nil && typo.preferred == nil, "\(typed)")
+        }
+        // A capital at the start of a sentence, and punctuation after it, change nothing.
+        for typed in ["Ngl ", "ok ngl, "] {
+            guard case .ambiguous(let typo)? = finder().finding(before: typed, deferAmbiguous: true) else {
+                Issue.record("\(typed)"); continue
+            }
+            #expect(typo.fallback == nil)
+        }
+    }
+
+    @Test func clearShorthandStaysWithoutTheModelOrWhereAllowed() {
+        var light = finder()
+        light.modelFree = true
+        var chat = finder()
+        chat.leavesShorthand = true
+        for (typed, _) in manglings + [("ngl", "nil"), ("rn", "run"), ("srry", "sorry")] {
+            #expect(light.finding(before: "ok \(typed) ", deferAmbiguous: true) == nil, "\(typed)")
+            #expect(finder().proposal(before: "ok \(typed) ") == nil, "\(typed)")
+            #expect(chat.finding(before: "ok \(typed) ", deferAmbiguous: true) == nil, "\(typed)")
+        }
+    }
+
+    @Test func spelledOutFormLeadsTheCandidates() throws {
+        // "srry" → "sorry", "bcs" → "because" (its own long form, though the checker says "bus").
+        let srry = try #require(ambiguous("oh srry "))
+        #expect(srry.candidates.first == "sorry" && srry.fallback == nil)
+        let bcs = try #require(ambiguous("ok bcs "))
+        #expect(bcs.candidates.first == "because" && bcs.candidates.contains("bus"))
+        // Typed with a capital, the long form gets one too.
+        #expect(try #require(ambiguous("Srry ")).candidates.first == "Sorry")
+    }
+
+    @Test func otherShorthandIsNoCandidate() {
+        // E4B took "idrc" to "idc" in the eval (2026-12-12): shorthand for shorthand is never a fix.
+        #expect(finder().finding(before: "ok idrc ", deferAmbiguous: true) == nil)
+    }
+
+    @Test func theModelDecidesEachReadingInContext() throws {
+        // Scores stand in for the model: in "ok ngl that was fun" the typed word reads best and stays; in
+        // "i need to rn to the store" "run" clearly beats it and goes in; a close call is only offered.
+        let ngl = try #require(ambiguous("ok ngl "))
+        #expect(TypoChoice.decide(candidates: ngl.candidates, scores: [-3.0, -7.5], margin: ngl.margin) == .keep)
+        let rn = try #require(ambiguous("i need to rn "))
+        let run = rn.candidates.firstIndex(of: "run")! + 1
+        var sure = [Float](repeating: -12, count: rn.candidates.count + 1)
+        sure[0] = -9; sure[run] = -2
+        #expect(TypoChoice.decide(candidates: rn.candidates, scores: sure, margin: rn.margin) == .fix("run"))
+        // What clears the ordinary margin but not the strict one stays an offer, never an instant change.
+        var close = sure
+        close[0] = -4.5
+        #expect(TypoChoice.decide(candidates: rn.candidates, scores: close, margin: rn.margin) == .unsure("run"))
+    }
+
+    @Test func clearShorthandIsNoPartOfAFixOverTwoWords() {
+        // "ngl" next to a garbled word is never merged or split with it.
+        #expect(finder().finding(before: "ngl thebcat ", deferAmbiguous: true)?.misspelled != "ngl thebcat")
+        #expect(finder().finding(before: "ok ngl ", deferAmbiguous: true)?.misspelled == "ngl")
+    }
+
     @Test func shorthandIsLeftAloneOnlyWhenAsked() throws {
         // "na" stands in for shorthand the checker accepts; "tbh" for shorthand it doesn't.
         #expect(ambiguous("lots of wrk ") != nil)
@@ -105,10 +196,11 @@ struct ChatShorthandTests {
         var chat = base
         chat.leavesShorthand = true
         #expect(!base.leavesShorthand && chat.leavesShorthand)
-        // The Tab (struck-through) path honors it, and ordinary slips are still fixed in chat.
-        #expect(base.proposal(before: "ok ofc ") != nil)
-        #expect(chat.proposal(before: "ok ofc ") == nil)
-        #expect(chat.finding(before: "ok ofc ", deferAmbiguous: true) == nil)
+        // The Tab (struck-through) path honors it, and ordinary slips are still fixed in chat. Shorthand
+        // that is also a slip of a common word ("thks") is fixed only where shorthand isn't allowed.
+        #expect(base.proposal(before: "ok thks ") != nil)
+        #expect(chat.proposal(before: "ok thks ") == nil)
+        #expect(chat.finding(before: "ok thks ", deferAmbiguous: true) == nil)
         #expect(chat.proposal(before: "in deember ") != nil)
     }
 

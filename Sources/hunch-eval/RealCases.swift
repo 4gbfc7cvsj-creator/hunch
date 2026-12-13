@@ -16,6 +16,8 @@ func runRealCasesCommand(_ args: [String]) async -> Int32 {
     let perBucket = parsed.value("--per-bucket").flatMap(Int.init) ?? 40
     let seed = parsed.value("--seed").flatMap(UInt64.init) ?? 7
     let refreeze = parsed.flags.contains("--refreeze")
+    // --newest: take the most recent personal moments first (the current set), not a seeded sample.
+    let newest = parsed.flags.contains("--newest")
     guard out.hasPrefix("eval/local/") else {
         printErr("real-cases writes personal text: --out must be under eval/local/ (git-ignored)")
         return ExitCode.usage
@@ -148,7 +150,11 @@ func runRealCasesCommand(_ args: [String]) async -> Int32 {
             var keys = Set<String>()
             for c in pool where keys.insert(dedupKey(c.text)).inserted { unique.append(c) }
             pool = unique.sorted { $0.id < $1.id }
-            rng.shuffle(&pool)
+            if newest && source != "repo" {
+                pool.sort { ($0.capturedAt ?? "") > ($1.capturedAt ?? "") }
+            } else {
+                rng.shuffle(&pool)
+            }
             for c in pool where taken < perBucket {
                 guard seen.insert(dedupKey(c.text)).inserted else {
                     dropped[source + ":nearDuplicate", default: 0] += 1
@@ -213,6 +219,32 @@ func runRealCasesCommand(_ args: [String]) async -> Int32 {
         printErr("real-cases: \(error)")
         return ExitCode.failure
     }
+}
+
+// MARK: - Current case set
+
+/// The frozen set (comparable across runs, but it ages) and the current one (rebuilt from the newest data).
+let frozenCasesDir = "eval/local/real-world"
+let currentCasesDir = "eval/local/real-world/current"
+
+/// The case set an eval command should use: an explicit --cases-dir; the frozen set with --historical;
+/// otherwise the current set, rebuilt first when any personal log changed after it was built.
+func resolveCasesDir(_ parsed: ParsedArgs, command: String) async -> String? {
+    if let dir = parsed.value("--cases-dir") { return dir }
+    if parsed.flags.contains("--historical") { return frozenCasesDir }
+    let logs = NSHomeDirectory() + "/Library/Logs/Hunch/"
+    let fm = FileManager.default
+    let newestLog = ["typing-samples.jsonl", "eval-captures.jsonl", "live-outcomes.jsonl"]
+        .compactMap { try? fm.attributesOfItem(atPath: logs + $0)[.modificationDate] as? Date }.max()
+    let manifest = currentCasesDir + "/manifest.json"
+    let built = (try? fm.attributesOfItem(atPath: manifest)[.modificationDate] as? Date) ?? nil
+    if let built, let newestLog, newestLog <= built {
+        printErr("\(command): using the current case set \(currentCasesDir) (built \(ISO8601DateFormatter().string(from: built)))")
+        return currentCasesDir
+    }
+    printErr("\(command): rebuilding the current case set from the newest data (pass --historical for the frozen set)")
+    guard await runRealCasesCommand(["--out", currentCasesDir, "--refreeze", "--newest"]) == ExitCode.ok else { return nil }
+    return currentCasesDir
 }
 
 // MARK: - Typing samples

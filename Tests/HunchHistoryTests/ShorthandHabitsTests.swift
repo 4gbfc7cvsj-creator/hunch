@@ -78,13 +78,13 @@ private let t0 = Date(timeIntervalSince1970: 1_800_000_000)
         _ = st.observe("ok rn I'll be there right now t", accepted: nil)
         let sent = st.observe("", accepted: nil)
         #expect(sent.sent)
-        #expect(st.take() == "ok rn\n t")
+        #expect(st.take().text == "ok rn\n t")
     }
 
     @Test func backspaceRemovesTyping() {
         var st = ShorthandFieldState(latest: "")
         for t in ["r", "rn", "r", "ri"] { _ = st.observe(t, accepted: nil) }
-        #expect(st.take() == "ri")
+        #expect(st.take().text == "ri")
     }
 
     @Test func serviceCountsTypedChatShorthandNotAccepted() async {

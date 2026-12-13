@@ -79,3 +79,15 @@ import Testing
         }
     }
 }
+
+@Suite struct TypoNoiseLeadingSpaceTests {
+    @Test func leadingWhitespaceKeepsWordIndices() {
+        let text = "please send the quarterly report before friday so we can review it together"
+        let noise = TypoNoise(rate: 0.6)
+        for seed in UInt64(1)...20 {
+            let plain = noise.apply(to: text, seed: seed)
+            let led = noise.apply(to: "  " + text, seed: seed)
+            #expect(plain.slips.map(\.words) == led.slips.map(\.words), "seed \(seed)")
+        }
+    }
+}

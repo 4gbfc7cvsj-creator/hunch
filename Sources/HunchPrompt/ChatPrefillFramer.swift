@@ -42,6 +42,12 @@ public struct ChatPrefillFramer: PromptFramer {
         /// Put the vocabulary block last, just before the turn closes, for a list that can change
         /// from keystroke to keystroke (gated notes): only that block and the caret text are reprocessed.
         var vocabularyLast = false
+        /// A short line after all the context, just before the turn closes, so the task is the last thing a
+        /// small model reads (lean experiments); nil adds nothing.
+        var closingLine: String? = nil
+        /// Keep only the screen text's last this many non-empty lines (the ones nearest the field); nil keeps all
+        /// (lean experiments: Gemma 3 1B did as well with the last 6 chat lines as with the whole screen).
+        var screenMaxLines: Int? = nil
 
         /// Wording v1.
         public static let v1 = Wording(
@@ -253,6 +259,56 @@ public struct ChatPrefillFramer: PromptFramer {
             return w
         }()
         public static let dynamicLength: [Wording] = [i1g1nf]
+
+        // MARK: Lean wording for small models (2026-12-12, Gemma 3 1B). Built from the Gemma 3 vs Qwen examples
+        // (docs/features/small-models-g3-results-20261211.md): the AI line got echoed ("a digital echo of my own
+        // thoughts", "I am not an AI"), "write as me / match my voice" drifted into flowery filler, the screen
+        // went unused, and "Stay consistent with it" was hard to follow. Tested whole first, split only if needed.
+
+        /// l1: a short, positive instruction asking for the most likely next words in plain words (no AI line,
+        /// no "background only" / "stay consistent" sentences); samples and learned words above the screen, the
+        /// screen labeled newest-last and nearest the text; a closing reminder before the turn closes.
+        public static let l1: Wording = {
+            var w = i1g1
+            w.id = "chat-prefill-l1"
+            w.instruction = """
+                Continue my text from where it stops with the words I would most likely type next. \
+                Keep my language, tone, and point of view, in plain everyday words. \
+                Write only those words.
+                """
+            w.screen = screenNewestLast
+            w.samplesBeforeScreen = true
+            w.vocabularyLast = false
+            w.closingLine = "\n\nContinue my text:"
+            return w
+        }()
+        /// l2: l1 without the closing line and with the screen back in i1g1's place and label (screen before the
+        /// samples, learned words last). l1 echoed its wording ("I'd most likely type:") and copied interface
+        /// text from the screen sitting nearest the caret; l2 keeps only the instruction change.
+        public static let l2: Wording = {
+            var w = i1g1
+            w.id = "chat-prefill-l2"
+            w.instruction = l1.instruction
+            return w
+        }()
+        /// l3: from talking to Gemma 3 directly (2026-12-12, results doc "Talking to Gemma 3 directly"): v1's three
+        /// sentences (as me, voice, write only the continuation) without the AI line or the "background only /
+        /// stay consistent" sentences, which kept it out of assistant mode as well as anything tried; the screen cut
+        /// to its last 6 lines, labeled newest-last. Everything else as i1g1.
+        public static let l3: Wording = {
+            var w = i1g1
+            w.id = "chat-prefill-l3"
+            w.instruction = """
+                Continue my text from the exact point where it stops, writing the next few words as me. \
+                Match my voice, tone, and language, and keep my point of view. \
+                Write only the continuation itself; never reply to me, explain, or add quotation marks.
+                """
+            w.screen = "\n\nThe conversation or page on my screen, oldest first; its last lines are the newest, "
+                + "just above where I am typing:\n"
+            w.screenMaxLines = 6
+            return w
+        }()
+        public static let lean: [Wording] = [l1, l2, l3]
     }
 
     /// v1 instruction paragraph (kept for tests and comparison).
@@ -323,7 +379,7 @@ public struct ChatPrefillFramer: PromptFramer {
                                    stability: .perField, keep: .whole))
         }
         if w.samplesBeforeScreen, let styleBlock { layout.append(styleBlock) }
-        if let screen = cleaned(input.screenContext) {
+        if let screen = cleaned(input.screenContext).flatMap({ lastLines($0, w.screenMaxLines) }) {
             layout.append(.block(Block(prefix: w.screen,
                                        content: screen, suffix: "", priority: .screen,
                                        stability: .perField,
@@ -349,6 +405,10 @@ public struct ChatPrefillFramer: PromptFramer {
             layout.append(.block(Block(prefix: label, content: words, suffix: "", priority: .writer,
                                        stability: .perKeystroke, keep: .start)))
         }
+        if let closing = w.closingLine {
+            layout.append(.block(Block(prefix: closing, content: "", suffix: "", priority: .instruction,
+                                       stability: .perField, keep: .whole)))
+        }
         layout.append(.fixed(PromptSegment(text: markers.turnClose, kind: .control, stability: .perField)))
         layout.append(.fixed(PromptSegment(text: markers.assistantOpen, kind: .control, stability: .perField)))
         if let off = markers.reasoningOff {
@@ -361,6 +421,14 @@ public struct ChatPrefillFramer: PromptFramer {
         return FramedPrompt(segments: assembled.segments, requiredPrefix: healed.requiredPrefix, framerID: id,
                             style: style, budgetNotes: assembled.notes)
     }
+}
+
+/// The text's last `count` non-empty lines (all of it when `count` is nil); nil when none are left.
+func lastLines(_ text: String, _ count: Int?) -> String? {
+    guard let count else { return text }
+    let lines = text.split(separator: "\n", omittingEmptySubsequences: true)
+        .filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty }
+    return lines.isEmpty ? nil : lines.suffix(count).joined(separator: "\n")
 }
 
 /// Heading of the suggestion style block (instruct framers): the style overrides tone and length.
@@ -393,7 +461,7 @@ public struct DefaultFramerRegistry: FramerRegistry {
     ] + (ChatPrefillFramer.Wording.v6Screening.filter { $0.id != ChatPrefillFramer.Wording.v6b3.id }
         + ChatPrefillFramer.Wording.v7Combinations + ChatPrefillFramer.Wording.instructionFraming.filter { $0.id != ChatPrefillFramer.Wording.i1.id }
         + ChatPrefillFramer.Wording.vocabularyNotes.filter { $0.id != ChatPrefillFramer.Wording.i1g1.id }
-        + ChatPrefillFramer.Wording.dynamicLength).map { ChatPrefillFramer($0) }
+        + ChatPrefillFramer.Wording.dynamicLength + ChatPrefillFramer.Wording.lean).map { ChatPrefillFramer($0) }
         + (DocumentFramer.Wording.v3Screening + DocumentFramer.Wording.v4Combinations).map { DocumentFramer($0) }
 
     public init(framers: [any PromptFramer] = DefaultFramerRegistry.standardFramers) {

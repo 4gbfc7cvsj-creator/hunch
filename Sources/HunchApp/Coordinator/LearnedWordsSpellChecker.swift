@@ -17,14 +17,30 @@ final class LearnedWordsSpellChecker: UncertainSpellChecking {
     func setLearnedWords(_ places: LearnedWordPlaces) {
         words.withLock { $0 = places.words }
         wordPlaces.withLock { $0 = places }
+        hereCache.withLock { $0 = nil }
     }
+
+    /// The last `learnedWords(here:)` answer: autocorrect asks on every keystroke, and the answer only
+    /// changes with the app, the categories or the learned words (about once a minute).
+    private let hereCache = OSAllocatedUnfairLock<(appKey: String, categories: AppCategories, words: Set<String>)?>(
+        initialState: nil)
 
     var learnedWords: Set<String> { words.withLock { $0 } }
 
     /// The learned words used in this app or its category (`LearnedWordPlaces.here`): offered as
     /// fixes first. Nil without an app key.
     func learnedWords(here appKey: String?, categories: AppCategories) -> Set<String>? {
-        wordPlaces.withLock { $0 }.here(appKey: appKey, categories: categories)
+        guard let appKey else { return nil }
+        if let cached = hereCache.withLock({ $0 }), cached.appKey == appKey, cached.categories == categories {
+            return cached.words
+        }
+        let places = wordPlaces.withLock { $0 }
+        let words = places.here(appKey: appKey, categories: categories) ?? []
+        // Only kept if the learned words didn't change meanwhile (`setLearnedWords` clears the cache).
+        hereCache.withLock { cache in
+            if wordPlaces.withLock({ $0 }) == places { cache = (appKey, categories, words) }
+        }
+        return words
     }
 
     private let profile = OSAllocatedUnfairLock<SlipProfile?>(initialState: nil)

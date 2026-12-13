@@ -48,6 +48,9 @@ public struct WriteRange: Sendable, Equatable {
     /// The range for a read of the field (see `find`), or `.needsWiderRead` when the paragraph
     /// reaches a side the read cut short. With `dictated`, the paragraphs a dictation touched.
     public static func lookup(_ context: TextContext, dictated: String? = nil) -> Lookup {
+        // A selection too long to read comes with no text (`TextWindow.selectionTextLimit`): it is far over
+        // `maxCharacters`, so nothing, never the paragraph around the selection's start.
+        if context.selectionLength > 0, context.selectedText.isEmpty { return .nothing }
         if let dictated {
             return lookup(before: context.before, after: context.after, selected: context.selectedText,
                           dictated: dictated, beforeIsCut: context.beforeIsCut, afterIsCut: context.afterIsCut)
@@ -214,6 +217,20 @@ public struct WriteRange: Sendable, Equatable {
         let tailGone = tail.isEmpty || !a.hasPrefix(String(tail.prefix(probe)))
         return headGone && tailGone
     }
+
+    /// The text Backspace deletes holds letters of a script whose clusters Backspace takes apart one
+    /// piece at a time (Indic scripts, Thai, Lao, Tibetan, Myanmar, Khmer): a count of Characters then
+    /// deletes less than the range, so only `isCleared` may confirm the deletes, never `isGoneFromCaret`.
+    public var deletesPiecewise: Bool {
+        String(source.prefix(deleteBackward)).unicodeScalars.contains { s in Self.piecewiseScripts.contains { $0.contains(s.value) } }
+    }
+
+    static let piecewiseScripts: [ClosedRange<UInt32>] = [
+        0x0900...0x0DFF,  // Devanagari through Sinhala
+        0x0E00...0x0FFF,  // Thai, Lao, Tibetan
+        0x1000...0x109F,  // Myanmar
+        0x1780...0x17FF,  // Khmer
+    ]
 
     /// Non-breaking spaces as spaces, whitespace runs as one space, ends trimmed.
     static func loose(_ s: String) -> String {

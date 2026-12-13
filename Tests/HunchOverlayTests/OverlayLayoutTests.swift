@@ -102,6 +102,30 @@ final class OverlayLayoutTests: XCTestCase {
         XCTAssertEqual(OverlayLayout.fitWholeWords("我們明天見面吧", maxWidth: 30, measure: m), "我們明")
         XCTAssertEqual(OverlayLayout.fitWholeWords("hi there", maxWidth: 0, measure: m), "")
     }
+    func testFitPhrase() {
+        let m: (String) -> CGFloat = { CGFloat($0.count) * 10 }
+        // The Discord cases: a dangling last word comes off; a clause break wins when it keeps enough.
+        XCTAssertEqual(OverlayLayout.fitPhrase(" so i might need to get more", maxWidth: 190, measure: m), " so i might need")
+        XCTAssertEqual(OverlayLayout.fitPhrase(" then. yeah, i got my speaker, no worries", maxWidth: 330, measure: m),
+                       " then. yeah, i got my speaker")
+        // Discord, 2026-12-13: "gonna" left hanging at the line end.
+        XCTAssertEqual(OverlayLayout.fitPhrase(" the office is gonna be packed", maxWidth: 190, measure: m), " the office")
+        // A sentence end keeps its mark.
+        XCTAssertEqual(OverlayLayout.fitPhrase(" sounds good. see you there", maxWidth: 170, measure: m), " sounds good.")
+        // A clause break that would drop most of the words loses to the word cut.
+        XCTAssertEqual(OverlayLayout.fitPhrase(" yeah, i think we should go to the beach", maxWidth: 320, measure: m),
+                       " yeah, i think we should go")
+        // Only a stub left: nothing.
+        XCTAssertEqual(OverlayLayout.fitPhrase(" so i might", maxWidth: 50, measure: m), "")
+        // Fits whole, or a character cut: unchanged.
+        XCTAssertEqual(OverlayLayout.fitPhrase(" it just cuts off", maxWidth: 1000, measure: m), " it just cuts off")
+        XCTAssertEqual(OverlayLayout.fitPhrase(" it was cut off", maxWidth: 110, measure: m), " it was cut")
+        XCTAssertEqual(OverlayLayout.fitPhrase("ffff, which", maxWidth: 30, measure: m), "fff")
+        XCTAssertEqual(OverlayLayout.fitPhrase("我們明天見面吧", maxWidth: 30, measure: m), "我們明")
+        // At the edge: plain text gets the phrase cut too.
+        let edge = OverlayLayout.fitAtEdge(" so i might need to get more", maxWidth: 190, screenWidth: 1000, measure: m)
+        XCTAssertEqual(edge, .init(text: " so i might need"))
+    }
     func testFitAtEdge() {
         let m: (String) -> CGFloat = { CGFloat($0.count) * 10 }
         typealias Fit = OverlayLayout.EdgeFit
