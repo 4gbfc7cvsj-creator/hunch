@@ -25,8 +25,9 @@ public struct GhostState: Sendable, Equatable {
 /// Inputs to the session. Time is passed in so the machine stays pure.
 public enum SessionEvent: Sendable {
     /// A gated focus context. `midLineEnabled` comes from the resolved app policy; no suggestion is
-    /// requested or shown until the caret's line has `minWords` words.
-    case context(TextContext, CaretGeometry, midLineEnabled: Bool, minWords: Int = 0)
+    /// requested or shown until the caret's line has `minWords` words. `atToken`: the caret is at a link,
+    /// path, identifier or code (`NeverTouch.suggestionsWait`): nothing new is asked.
+    case context(TextContext, CaretGeometry, midLineEnabled: Bool, minWords: Int = 0, atToken: Bool = false)
     case blocked
     case focusLost
     /// An engine result for request `id`, made from `requestContext`. `text` is nil when suppressed.
@@ -50,6 +51,10 @@ public enum SessionEvent: Sendable {
     /// before it no longer belong to the next suggestion.
     case characterTyped
     case forceActivate
+    /// The conversation on screen changed (a new message from someone else, read through
+    /// Accessibility): a new suggestion for the current field when none is showing, unless an Escape
+    /// pause, a hold, an insert or composing text is under way. A visible ghost is never replaced.
+    case conversationChanged
     case mouseDown
     case secureInputChanged(Bool)
     /// Periodic tick while a ghost is visible; answers whether the arbiter snapshot needs refreshing.
@@ -126,6 +131,9 @@ public struct SuggestionSession: Sendable {
     private var track: Track?
     private var presented = false
     private var live: (context: TextContext, geometry: CaretGeometry)?
+    /// `live` passed every gate on asking for a suggestion (word count, spreadsheet formula, the host's
+    /// own suggestion), so a change on screen may ask again.
+    private var liveAsks = false
     private var nextRequest: UInt64 = 0
     public private(set) var latestRequestID = RequestID(0)
     /// The newest id this session has handed out, alternatives requests included. Work that borrows
@@ -182,8 +190,14 @@ public struct SuggestionSession: Sendable {
 
     public mutating func handle(_ event: SessionEvent, now: ContinuousClock.Instant) -> [SessionCommand] {
         switch event {
-        case let .context(context, geometry, midLineEnabled, minWords):
-            return handleContext(context, geometry, midLineEnabled: midLineEnabled, minWords: minWords, now: now)
+        case let .context(context, geometry, midLineEnabled, minWords, atToken):
+            let commands = handleContext(context, geometry, midLineEnabled: midLineEnabled, minWords: minWords, now: now)
+            guard atToken else { return commands }
+            // At a link, path, identifier or code: nothing new is asked (a ghost being typed through
+            // stays), and no older answer lands here late.
+            liveAsks = false
+            let kept = commands.filter { if case .request = $0 { false } else { true } }
+            return kept.count == commands.count ? kept : kept + [cancelRequest()]
         case .blocked, .focusLost:
             live = nil
             return [cancelRequest()] + reset()
@@ -234,6 +248,14 @@ public struct SuggestionSession: Sendable {
             pausedUntil = nil
             guard let live, !live.context.hasMarkedText else { return [] }
             return dropGhost() + [request(live.context, refill: false)]
+        case .conversationChanged:
+            if let pausedUntil, now < pausedUntil { return [] }
+            // A ghost on screen stays as it is: the writer may be about to take it, and it vanishing
+            // under them looks broken (the user, 2026-12-20). Only typing past it or leaving it ends it.
+            guard visibleGhost == nil else { return [] }
+            guard let live, liveAsks, !live.context.hasMarkedText, hold == nil, !hasPendingInsert,
+                  track?.accepted.isEmpty ?? true else { return [] }
+            return dropGhost() + [request(live.context, refill: false)]
         case .mouseDown:
             clearHold()
             return dropGhost()
@@ -274,6 +296,7 @@ public struct SuggestionSession: Sendable {
             return commands + [cancelRequest()] + dropGhost()
         }
         live = (context, geometry)
+        liveAsks = false
 
         if let pausedUntil {
             if now < pausedUntil { return commands + dropGhost() }
@@ -298,6 +321,7 @@ public struct SuggestionSession: Sendable {
             return commands + [cancelRequest()] + dropGhost()
         }
 
+        liveAsks = true
         guard var current = track else {
             return commands + [request(context, refill: false)]
         }

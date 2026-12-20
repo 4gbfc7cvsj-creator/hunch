@@ -151,7 +151,7 @@ struct PersonalizationPane: View {
                     }
                     .searchAnchor("personalization.clipboard")
                     Toggle(isOn: screen.enabled) {
-                        SettingLabel("Screen Awareness", info: "Use text near the cursor to improve suggestions.")
+                        SettingLabel("Screen Awareness", info: "Use text near the cursor to improve suggestions, read the conversation for quick replies, and find where you're typing in apps that don't report it. With this off, apps and sites set to On in \(SettingsLinks.md("Apps & Sites", "apps.screenContext")) still use it.")
                     }
                     .searchAnchor("personalization.screenAwareness")
                     Toggle(isOn: model.bind(\.learning.enabled)) {
@@ -179,7 +179,7 @@ struct PersonalizationPane: View {
                 }
             }
             if model.settings.dictation.enabled {
-                DictationContextSection(model: model)
+                DictationLearningSection(model: model)
             }
             Section {
                 LabeledContent {

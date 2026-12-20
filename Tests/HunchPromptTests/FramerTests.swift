@@ -254,7 +254,7 @@ private func isOrdered(_ prompt: FramedPrompt) -> Bool {
         #expect(registry.framer(for: unknownBase, override: "chat-prefill-v1").id == "document-v1")
         #expect(registry.framer(for: gemmaInstruct, override: "nope").id == "chat-prefill-i1g1")
         #expect(Set(registry.all.map(\.id)) == Set(["document-v1", "chat-prefill-v1", "document-v2", "chat-prefill-v2", "chat-prefill-v5"]).union((ChatPrefillFramer.Wording.v6Screening + ChatPrefillFramer.Wording.v7Combinations
-            + ChatPrefillFramer.Wording.instructionFraming + ChatPrefillFramer.Wording.vocabularyNotes + ChatPrefillFramer.Wording.dynamicLength + ChatPrefillFramer.Wording.lean).map(\.id)).union((DocumentFramer.Wording.v3Screening + DocumentFramer.Wording.v4Combinations).map(\.id)))
+            + ChatPrefillFramer.Wording.instructionFraming + ChatPrefillFramer.Wording.vocabularyNotes + ChatPrefillFramer.Wording.dynamicLength + ChatPrefillFramer.Wording.lean + ChatPrefillFramer.Wording.tagged).map(\.id)).union((DocumentFramer.Wording.v3Screening + DocumentFramer.Wording.v4Combinations).map(\.id)))
         #expect(registry.framer(for: gemmaInstruct, override: "chat-prefill-v2").id == "chat-prefill-v2")
         #expect(registry.framer(for: gemmaInstruct, override: "chat-prefill-i1g1nf").id == "chat-prefill-i1g1nf")
         #expect(ChatPrefillFramer.Wording.i1g1nf.instruction != ChatPrefillFramer.Wording.i1g1.instruction)
@@ -385,5 +385,21 @@ private func isOrdered(_ prompt: FramedPrompt) -> Bool {
         #expect(!text.contains("AI") && !text.contains("background only") && !text.contains("Stay consistent"))
         #expect(text.contains("Write only the continuation itself"))
         #expect(lastLines("a\n\nb", 6) == "a\nb" && lastLines("x", nil) == "x" && lastLines(" \n", 2) == nil)
+    }
+}
+
+@Suite struct TaggedWordingTests {
+    @Test func t1WrapsOnlyTheReferenceBlocks() {
+        var input = fullInput
+        input.styleExamples = ["See you at noon."]
+        let tagged = joined(ChatPrefillFramer(.t1).frame(input, profile: gemmaInstruct, budget: 2048, counter: ScalarCounter()))
+        let plain = joined(ChatPrefillFramer(.i1g1).frame(input, profile: gemmaInstruct, budget: 2048, counter: ScalarCounter()))
+        #expect(tagged.contains("(reference only):\n<screen>\nRe: launch plan\n</screen>"))
+        #expect(tagged.contains("<samples>\n") && tagged.contains("\n</samples>"))
+        #expect(!plain.contains("<screen>") && !plain.contains("<samples>"))
+        // Removing the tag lines gives the i1g1 prompt back word for word.
+        let stripped = ["<screen>\n", "\n</screen>", "<samples>\n", "\n</samples>"]
+            .reduce(tagged) { $0.replacingOccurrences(of: $1, with: "") }
+        #expect(stripped == plain)
     }
 }

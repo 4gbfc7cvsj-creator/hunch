@@ -341,4 +341,19 @@ private func cfg(minWords: Int = 1, maxWords: Int = 10, maxTokens: Int = 24, com
         #expect(TextRules.sentenceState("written by J.") == .none)
         #expect(TextRules.sentenceState("(no.") == .tentative)
     }
+
+    @Test func periodEndsSentenceDirectly() {
+        // "no." ends a sentence; "No." only where it starts one ("No." on its own), not "see No. 5".
+        #expect(TextRules.periodEndsSentence(after: "no", startsSentence: false))
+        #expect(TextRules.periodEndsSentence(after: "no", startsSentence: true))
+        #expect(TextRules.periodEndsSentence(after: "No", startsSentence: true))
+        #expect(!TextRules.periodEndsSentence(after: "No", startsSentence: false))
+        // A lowercase letter ends one ("plan b."); a capital initial doesn't ("J.").
+        #expect(TextRules.periodEndsSentence(after: "b", startsSentence: false))
+        #expect(!TextRules.periodEndsSentence(after: "B", startsSentence: false))
+        // Abbreviations don't, also after an opening quote or bracket.
+        #expect(!TextRules.periodEndsSentence(after: "Dr", startsSentence: false))
+        #expect(!TextRules.periodEndsSentence(after: "\"e.g", startsSentence: false))
+        #expect(TextRules.periodEndsSentence(after: "(plan", startsSentence: false))
+    }
 }

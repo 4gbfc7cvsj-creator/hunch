@@ -66,8 +66,12 @@ public final class KeyboardMonitor: KeyboardMonitoring, @unchecked Sendable {
     /// typed on by a few characters: `CommandZWindow`). A typed character keeps it (the coordinator
     /// ends it once the fix is out of reach); any other key reaching the app ends it.
     private var commandZUndoArmed = false
-    /// The Command+Z press last taken for an undo, to give back to the app when the undo can't run.
-    private var takenCommandZ: CGEvent?
+    /// Command+Z presses taken for an undo and not answered yet, oldest first, each with its place in
+    /// typing order (`KeyHoldQueue.reserveOrder`). Each is answered once, in order: given back to the
+    /// app (`giveBackCommandZ`) or used (`commandZUsed`), so none lingers.
+    private var takenCommandZ: [(order: Int, event: CGEvent)] = []
+    /// More unanswered presses than this: the oldest is dropped (never expected).
+    static let maxTakenCommandZ = 8
     /// The user's recent key presses with their timing, for autocorrect's keyboard prior
     /// (`KeyTimingLog`): memory only, a few dozen keys, cleared on clicks and Secure Input.
     private var keyTiming = KeyTimingLog()
@@ -252,17 +256,29 @@ public final class KeyboardMonitor: KeyboardMonitoring, @unchecked Sendable {
 
     /// The undo the last taken Command+Z asked for couldn't run: Command+Z is disarmed and the same key
     /// press (down and up, the user's own layout and flags) goes to the app, which undoes as usual.
+    /// While keys are held it goes back among them in the place it was typed, ahead of keys typed after
+    /// it (posted on release); unheld, it is posted at once.
     public func giveBackCommandZ() {
         let event: CGEvent? = lock.withLock {
             commandZUndoArmed = false
-            applyTapStateLocked()
-            defer { takenCommandZ = nil }
-            return takenCommandZ
+            defer { applyTapStateLocked() }
+            guard !takenCommandZ.isEmpty else { return nil }
+            let taken = takenCommandZ.removeFirst()
+            if holdQueue.insert(order: taken.order, event: taken.event) { return nil }
+            return taken.event
         }
         guard let down = event, let up = down.copy() else { return }
         up.type = .keyUp
         down.post(tap: .cgSessionEventTap)
         up.post(tap: .cgSessionEventTap)
+    }
+
+    /// The undo the oldest unanswered Command+Z asked for ran (or began changing the text): the press
+    /// is Hunch's for good and is forgotten.
+    public func commandZUsed() {
+        lock.withLock {
+            if !takenCommandZ.isEmpty { takenCommandZ.removeFirst() }
+        }
     }
 
     /// Starts holding the user's key presses (at most `KeyHoldQueue.maxHoldNanoseconds`). The
@@ -509,14 +525,16 @@ public final class KeyboardMonitor: KeyboardMonitoring, @unchecked Sendable {
         let takeCommandZ: Bool = lock.withLock {
             guard commandZUndoArmed else { return false }
             if typedCharacter { return false }
-            guard commandZ, !IsSecureEventInputEnabled() else {
+            // No copy to give back later: the app gets this one now.
+            guard commandZ, !IsSecureEventInputEnabled(), let copy = event.copy() else {
                 commandZUndoArmed = false
                 applyTapStateLocked()
                 return false
             }
             // Keys typed from here on wait until the fix is put back (the coordinator releases them).
-            takenCommandZ = event.copy()
             holdQueue.begin(now: Self.uptimeNanoseconds())
+            if takenCommandZ.count >= Self.maxTakenCommandZ { takenCommandZ.removeFirst() }
+            takenCommandZ.append((holdQueue.reserveOrder(), copy))
             applyTapStateLocked()
             return true
         }

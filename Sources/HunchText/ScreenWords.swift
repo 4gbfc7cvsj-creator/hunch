@@ -94,6 +94,31 @@ public struct ScreenWords: Sendable, Equatable {
         self.words = out
     }
 
+    /// Words of names seen beside the text (a window title, the senders of the messages on screen) that
+    /// the dictionary doesn't know or that are shaped like a name or term ("Saoirse", "McKenna", "Q3"):
+    /// one sighting is enough, unlike `init(text:)`'s plain words, since a name there is a name.
+    public init(names: [String], isMisspelled: (String) -> Bool) {
+        var out = Set<String>()
+        for name in names {
+            for piece in name.split(whereSeparator: { !($0.isLetter || $0.isNumber || $0 == "'" || $0 == "’") }) {
+                var token = String(piece)
+                while let l = token.last, l == "'" || l == "’" { token.removeLast() }
+                let letters = token.filter(\.isLetter)
+                guard letters.count >= 2, token.count >= 3 else { continue }
+                let lower = token.lowercased()
+                let shaped = token.contains(where: \.isNumber)
+                    || (token.dropFirst().contains(where: \.isUppercase) && letters.contains(where: \.isLowercase))
+                if shaped || isMisspelled(lower) { out.insert(lower) }
+            }
+        }
+        self.words = out
+    }
+
+    /// Both sets of words.
+    public func merging(_ other: ScreenWords) -> ScreenWords {
+        other.isEmpty ? self : ScreenWords(words: words.union(other.words))
+    }
+
     /// Screen words a garbled `word` is close to (same first letter, at most 2 edits, 3 from 8
     /// letters), nearest first, at most 3.
     public func candidates(for word: String) -> [String] {

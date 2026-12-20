@@ -109,6 +109,23 @@ private func type(_ svc: HistoryService, _ f: FieldID, _ text: String, from star
         #expect(await svc.emojiUsage(now: t0 + 1)[EmojiKey.key("😂")] == 1)
     }
 
+    @Test func hunchsOwnRetypeDoesntCountAgain() async {
+        // "hte 😂" typed, then autocorrect deletes back to "hte" and types "the 😂" again: the emoji
+        // came back by Hunch's hand, not the user's (review 5 U6).
+        let svc = service()
+        await svc.record(.textChanged(field: f, before: "ok hte ", appKey: "chat", after: ""), at: t0)
+        await svc.record(.textChanged(field: f, before: "ok hte 😂", appKey: "chat", after: ""), at: t0 + 1)
+        await svc.record(.textChanged(field: f, before: "ok ", appKey: "chat", after: "", ownEdit: true), at: t0 + 2)
+        await svc.record(.textChanged(field: f, before: "ok the", appKey: "chat", after: "", ownEdit: true), at: t0 + 2)
+        await svc.record(.textChanged(field: f, before: "ok the 😂", appKey: "chat", after: "", ownEdit: true),
+                         at: t0 + 2)
+        await svc.record(.textChanged(field: f, before: "ok the 😂", appKey: "chat", after: ""), at: t0 + 3)
+        #expect(abs((await svc.emojiUsage(now: t0 + 3)[EmojiKey.key("😂")] ?? 0) - 1) < 0.01)
+        // The user's next emoji still counts.
+        await svc.record(.textChanged(field: f, before: "ok the 😂😂", appKey: "chat", after: ""), at: t0 + 4)
+        #expect(abs((await svc.emojiUsage(now: t0 + 4)[EmojiKey.key("😂")] ?? 0) - 2) < 0.01)
+    }
+
     @Test func caretMovesDontCount() async {
         let svc = service()
         // The caret steps right over an emoji already in the text: what follows the caret changes.

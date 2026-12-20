@@ -112,7 +112,8 @@ public enum PrivacySummary {
         + "90 days; and what you dictated, with the cleaned text. Also logs timings, sizes and details about the "
         + "fields you type in. Files are in ~/Library/Logs/Hunch and ~/Library/Application Support/Hunch. "
         + "While Settings is open, Hunch also shows a Dock icon so testing tools can find it. "
-        + "Turning this off stops logging; saved logs stay until you delete them in Saved logs."
+        + "Turning this off stops logging; saved logs stay until you delete them in Saved logs. "
+        + "Screen strips saved for caret debugging are deleted when you turn it off."
 
     /// `logsSaved`: whether any saved log is on disk (they stay after Debug logging is turned off).
     public static func kept(settings: HunchSettings, logsSaved: Bool = false) -> [String] {
@@ -133,10 +134,11 @@ public enum PrivacySummary {
             out.append("When you correct a word you dictated, the word heard and the word you wrote are saved as a "
                        + "dictation fix (not encrypted)"
                        + (settings.learning.enabled ? ", and the word is added to your learned words" : "")
-                       + ". Turn this off with Personalization \u{2192} Dictation Cleanup Context \u{2192} Learn from fixes.")
+                       + ". Turn this off with Personalization \u{2192} Dictation Learning \u{2192} Learn from fixes.")
         }
-        if settings.screenContextEnabled && settings.learning.enabled {
-            out.append("In Discord, a small color sample of your own avatar and the name read beside it are saved "
+        // Screen context can be on in Discord by its own setting with Screen Awareness off.
+        if settings.learning.enabled {
+            out.append("In Discord with screen context on, a small color sample of your own avatar and the name read beside it are saved "
                        + "(not encrypted) to tell your messages apart on screen: never the picture or your messages. "
                        + "Review or delete them in Personalization \u{2192} Learned data.")
         }

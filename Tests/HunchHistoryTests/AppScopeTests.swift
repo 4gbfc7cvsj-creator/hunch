@@ -174,3 +174,22 @@ private func record(_ m: inout VocabularyModel, _ word: String, app: String?, i:
     #expect(places.here(appKey: "mail")?.contains("kubernetes") == true)
     #expect(places.here(appKey: "mail")?.contains("zorblax") == false)
 }
+
+@Test func acceptedWordsCountForTheConversationTheyWereTypedIn() async {
+    // One compose box, two chats: a word accepted in chat "a" settles after the user switched to chat
+    // "b" (the first read there comes after the settle time). It belongs to "a" (review 5 U5).
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent("scope-\(UUID().uuidString).bin")
+    let svc = HistoryService(store: EncryptedHistoryStore(url: dir, keys: InMemoryKeyProvider()),
+                             saveDelay: .seconds(60))
+    let f = FieldID(pid: 5, elementHash: 1, generation: 1)
+    let base = "We use "
+    await svc.record(.textChanged(field: f, before: base, appKey: "discord", conversation: "a"), at: t0)
+    await svc.record(.suggestionShown(field: f, before: base, suggestion: "Zorblax",
+                                      scores: [WordScore(text: "Zorblax", logProb: -8)]), at: t0 + 1)
+    await svc.record(.accepted(field: f, text: "Zorblax"), at: t0 + 2)
+    // The first read after the switch comes once the accept has settled: it confirms the word.
+    await svc.record(.textChanged(field: f, before: "", appKey: "discord", conversation: "b"), at: t0 + 30)
+    let conversations = await svc.conversationsForTesting(of: "zorblax")
+    #expect(conversations["a"] ?? 0 > 0)
+    #expect(conversations["b"] == nil)
+}

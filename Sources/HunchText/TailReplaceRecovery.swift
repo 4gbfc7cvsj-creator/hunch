@@ -26,4 +26,23 @@ public enum TailReplaceRecovery {
         }
         return nil
     }
+
+    /// What one fresh read decides when the field didn't show an edit in time.
+    public enum Timeout: Sendable, Equatable {
+        /// The edit is there after all (a slow host): carry on as if it had been seen.
+        case landed
+        /// Half done: these Backspaces and this text put `original` back.
+        case putBack(deleteCount: Int, text: String)
+        /// Nothing to do: the field shows `original`, or changed some other way.
+        case leave
+    }
+
+    /// After waiting for `expected` before the caret timed out, `now` is one more read: the edit landed
+    /// late (the field ends with `expected`), it stopped partway (`restore`), or it's left alone.
+    public static func afterTimeout(original: String, deleted: String, typed: String, expected: String,
+                                    now: String) -> Timeout {
+        if CatchUpPlan.unchanged(before: now, originalBefore: expected) { return .landed }
+        guard let fix = restore(original: original, deleted: deleted, typed: typed, now: now) else { return .leave }
+        return .putBack(deleteCount: fix.deleteCount, text: fix.text)
+    }
 }

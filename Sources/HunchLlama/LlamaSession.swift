@@ -30,6 +30,8 @@ public final class LlamaSession: LanguageModelSession {
     public var contextCells: Int { nCtxSeq }
     private var batch: llama_batch
     private var closed = false
+    /// The model this session runs (set by `LlamaRuntime.load`).
+    public internal(set) var modelEntryID: ModelEntryID?
 
     private var seqTokens: [Int32: [TokenID]] = [:]
     private var logits: [Int32: LogitsSource] = [:]

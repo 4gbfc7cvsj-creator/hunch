@@ -120,8 +120,14 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         showWhatsNewIfNeeded()
     }
 
-    func windowWillClose(_ notification: Notification) {
+    /// Writes text typed in Settings (general and per-app boxes) that is still waiting for a pause.
+    func flushTyped() {
         settingsModel.flushTyped()
+        appsModel.flushTyped()
+    }
+
+    func windowWillClose(_ notification: Notification) {
+        flushTyped()
         updateDockIcon(closing: true)
     }
 

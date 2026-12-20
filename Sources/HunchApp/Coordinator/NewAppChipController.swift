@@ -44,7 +44,7 @@ final class NewAppChipController {
         if s.field != context.field {
             shown?.field = context.field
             panel.place(field: Self.usableFrame(geometry.fieldFrame),
-                        window: SuggestionCoordinator.frontWindowFrame(pid: context.field.pid))
+                        window: CaretLocator.frontWindowFrame(pid: context.field.pid))
         }
     }
 
@@ -77,7 +77,7 @@ final class NewAppChipController {
         original = nil
         panel.show(.init(placeName: name, suggestions: suggestions, autocorrect: autocorrect, icon: settings.menuBarIcon),
                    field: Self.usableFrame(geometry.fieldFrame),
-                   window: SuggestionCoordinator.frontWindowFrame(pid: context.field.pid)) { [weak self] action in
+                   window: CaretLocator.frontWindowFrame(pid: context.field.pid)) { [weak self] action in
             self?.handle(action, key: key)
         }
         SuggestionCoordinator.perf("new-app chip shown")

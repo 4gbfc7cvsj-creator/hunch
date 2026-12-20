@@ -1,7 +1,8 @@
 import AppKit
 import HunchCore
 
-private final class ChipPanel: NSPanel {
+/// A borderless floating card panel that never takes focus (new-app chip, Screen card).
+final class ChipPanel: NSPanel {
     override var canBecomeKey: Bool { false }
     override var canBecomeMain: Bool { false }
 }
@@ -44,7 +45,7 @@ public final class NewAppChipPanel: NSObject {
     /// Shows the chip next to `field` (AppKit global; nil: the window's corner).
     public func show(_ content: Content, field: CGRect?, window: CGRect?, onAction: @escaping (Action) -> Void) {
         self.onAction = onAction
-        let panel = self.panel ?? makePanel()
+        let panel = self.panel ?? Self.makePanel()
         self.panel = panel
         panel.contentView = makeContent(content)
         place(field: field, window: window)
@@ -142,7 +143,7 @@ public final class NewAppChipPanel: NSObject {
         return background
     }
 
-    private static func iconButton(_ symbol: String, help: String, target: AnyObject, action: Selector) -> NSButton {
+    static func iconButton(_ symbol: String, help: String, target: AnyObject, action: Selector) -> NSButton {
         let image = NSImage(systemSymbolName: symbol, accessibilityDescription: help) ?? NSImage()
         let b = NSButton(image: image, target: target, action: action)
         b.isBordered = false
@@ -158,7 +159,7 @@ public final class NewAppChipPanel: NSObject {
         return b
     }
 
-    private static func switchRow(_ label: String, on: Bool, target: AnyObject, action: Selector) -> (NSView, ChipSwitch) {
+    static func switchRow(_ label: String, on: Bool, target: AnyObject, action: Selector) -> (NSView, ChipSwitch) {
         let sw = ChipSwitch()
         sw.isOn = on
         sw.target = target
@@ -173,7 +174,7 @@ public final class NewAppChipPanel: NSObject {
         return (row, sw)
     }
 
-    private func makePanel() -> ChipPanel {
+    static func makePanel() -> ChipPanel {
         let p = ChipPanel(contentRect: CGRect(x: 0, y: 0, width: 280, height: 60),
                           styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: true)
         p.isFloatingPanel = true

@@ -75,3 +75,86 @@ import Testing
         #expect(entries.map(\.type) == ["public.file-url", "com.compuserve.gif"])
     }
 }
+
+/// A canned response for download tests.
+final class FakeGIFProtocol: URLProtocol, @unchecked Sendable {
+    nonisolated(unsafe) static var status = 200
+    nonisolated(unsafe) static var body = Data()
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func startLoading() {
+        let r = HTTPURLResponse(url: request.url!, statusCode: Self.status, httpVersion: nil, headerFields: nil)!
+        client?.urlProtocol(self, didReceive: r, cacheStoragePolicy: .notAllowed)
+        var i = 0
+        while i < Self.body.count {
+            let end = min(i + 16_384, Self.body.count)
+            client?.urlProtocol(self, didLoad: Self.body[i..<end])
+            i = end
+        }
+        client?.urlProtocolDidFinishLoading(self)
+    }
+    override func stopLoading() {}
+}
+
+@Suite(.serialized) struct KlipyDownloadAndPickTests {
+    static func fakeSession() -> URLSession {
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [FakeGIFProtocol.self]
+        return URLSession(configuration: config)
+    }
+    let url = URL(string: "https://static.klipy.com/a.gif")!
+
+    @Test func downloadReturnsBytesWithinCap() async throws {
+        FakeGIFProtocol.status = 200; FakeGIFProtocol.body = Data(repeating: 7, count: 100_000)
+        let data = try await KlipyClient.download(url, maxBytes: 200_000, session: Self.fakeSession())
+        #expect(data.count == 100_000)
+    }
+
+    @Test func downloadRefusesOverTheCap() async {
+        FakeGIFProtocol.status = 200; FakeGIFProtocol.body = Data(repeating: 7, count: 300_000)
+        await #expect(throws: KlipyError.self) {
+            _ = try await KlipyClient.download(url, maxBytes: 100_000, session: Self.fakeSession())
+        }
+    }
+
+    @Test func downloadRefusesErrorStatus() async {
+        FakeGIFProtocol.status = 404; FakeGIFProtocol.body = Data("<html>no</html>".utf8)
+        await #expect(throws: KlipyError.self) {
+            _ = try await KlipyClient.download(url, maxBytes: 100_000, session: Self.fakeSession())
+        }
+    }
+
+    @Test func unsizedFullAndOversizedMediumFallsToTiny() throws {
+        let json = """
+        {"results":[{"id":"1","media_formats":{
+          "gif":{"url":"https://s.example/f.gif"},
+          "mediumgif":{"url":"https://s.example/m.gif","size":9000000},
+          "tinygif":{"url":"https://s.example/t.gif","size":90000}}}]}
+        """
+        let r = try #require(try KlipyClient.parse(Data(json.utf8)).first)
+        #expect(r.gifURL.lastPathComponent == "t.gif")
+    }
+
+    /// As before review 5: no sizes at all still pastes the medium GIF (the download cap guards it).
+    @Test func unsizedMediumIsStillUsed() throws {
+        let json = """
+        {"results":[{"id":"1","media_formats":{
+          "gif":{"url":"https://s.example/f.gif"},
+          "mediumgif":{"url":"https://s.example/m.gif"},
+          "tinygif":{"url":"https://s.example/t.gif"}}}]}
+        """
+        let r = try #require(try KlipyClient.parse(Data(json.utf8)).first)
+        #expect(r.gifURL.lastPathComponent == "m.gif")
+    }
+
+    @Test func fittingMediumIsPickedWhenFullIsTooBig() throws {
+        let json = """
+        {"results":[{"id":"1","media_formats":{
+          "gif":{"url":"https://s.example/f.gif","size":9000000},
+          "mediumgif":{"url":"https://s.example/m.gif","size":2000000},
+          "tinygif":{"url":"https://s.example/t.gif","size":90000}}}]}
+        """
+        let r = try #require(try KlipyClient.parse(Data(json.utf8)).first)
+        #expect(r.gifURL.lastPathComponent == "m.gif")
+    }
+}

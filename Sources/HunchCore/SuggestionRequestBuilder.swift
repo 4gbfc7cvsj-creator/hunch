@@ -14,6 +14,8 @@ public struct RequestEnvironment: Sendable {
     public var screenContext: String?
     /// Interface lines dropped from that excerpt (diagnostics).
     public var screenInterfaceDropped: Int
+    /// That excerpt was read through Accessibility (diagnostics).
+    public var screenReadByAccessibility = false
     /// The clipboard excerpt the app's clipboard rules allow here.
     public var clipboard: String?
     /// The writer's languages for the prompt (keyboard and system languages).
@@ -141,6 +143,7 @@ public enum SuggestionRequestBuilder {
         let screenRange = HunchSettings.screenContextTokenRange
         input.screenTokenLimit = min(max(settings.screenContextTokenLimit, screenRange.lowerBound), screenRange.upperBound)
         input.screenInterfaceDropped = env.screenInterfaceDropped
+        input.screenReadByAccessibility = env.screenReadByAccessibility
         return CompletionRequest(id: id, context: context, input: input, decode: decode)
     }
 }

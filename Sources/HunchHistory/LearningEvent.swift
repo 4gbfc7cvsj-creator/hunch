@@ -33,9 +33,24 @@ public struct LearningEvent: Sendable, Equatable {
     /// Words of this event written with a capital mid-sentence (`WordText.namesMidSentence`), as
     /// written. They are names, so they can be learned even when their lowercase form is ordinary.
     public var names: Set<String>
+    /// The conversation (hashed) the words were typed in, when it was taken at typing time
+    /// (`conversationCaptured`): accepted text settles seconds later, maybe after the user switched
+    /// chats in the same compose box. Otherwise the field's conversation when the event is applied.
+    public var conversation: String?
+    public var conversationCaptured: Bool
     public init(field: FieldID, kind: Kind, names: Set<String> = []) {
         self.field = field
         self.kind = kind
         self.names = names
+        conversation = nil
+        conversationCaptured = false
+    }
+
+    /// The same event, credited to `conversation` (taken when the words were typed).
+    func typed(in conversation: String?) -> LearningEvent {
+        var e = self
+        e.conversation = conversation
+        e.conversationCaptured = true
+        return e
     }
 }

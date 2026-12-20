@@ -135,12 +135,49 @@ public enum DictationText {
 
     /// `text` as it should go in after `before`: a space in front when both sides are words written
     /// with spaces (not Chinese or Japanese, not after a space, a line break or an opening bracket).
-    public static func fitted(_ text: String, after before: String) -> String {
-        guard let last = before.last, let first = text.first else { return text }
-        if last.isWhitespace || "([{“‘\"'/-".contains(last) { return text }
-        if isCJK(last) || isCJK(first) { return text }
-        if first.isLetter || first.isNumber || "(“\"'".contains(first) { return " " + text }
-        return text
+    ///
+    /// Mid-sentence (the caret before a word, `following`): a space after it too, and no sentence
+    /// period at its end when the sentence carries on in lowercase. `raw` (the transcript, not the
+    /// cleanup's text): after an unfinished sentence, Whisper's sentence-start capital comes off the
+    /// first word, unless it's "I", an acronym, a name in `names` or a word with inner capitals.
+    public static func fitted(_ text: String, after before: String, following: String = "", raw: Bool = false,
+                              names: Set<String> = []) -> String {
+        guard let first = text.first else { return text }
+        var body = text
+        if raw, continuesSentence(before), !isCJK(first) { body = lowercasedStart(body, names: names) }
+        if let next = following.first, next.isLetter || next.isNumber, !isCJK(next),
+           let end = body.last, !end.isWhitespace, !isCJK(end) {
+            if next.isLowercase, body.hasSuffix("."), !body.hasSuffix("..") { body.removeLast() }
+            body += " "
+        } else if let next = following.drop(while: { $0 == " " }).first, next.isLowercase,
+                  body.hasSuffix("."), !body.hasSuffix("..") {
+            body.removeLast()
+        }
+        guard let last = before.last, let head = body.first else { return body }
+        if last.isWhitespace || "([{“‘\"'/-".contains(last) { return body }
+        if isCJK(last) || isCJK(head) { return body }
+        if head.isLetter || head.isNumber || "(“\"'".contains(head) { return " " + body }
+        return body
+    }
+
+    /// The text before the caret stops inside a sentence: its last mark is a word or a comma-like
+    /// mark, not a sentence end or a line break.
+    static func continuesSentence(_ before: String) -> Bool {
+        guard let last = before.last(where: { $0 != " " && $0 != "\t" }) else { return false }
+        if isCJK(last) { return false }
+        return last.isLetter || last.isNumber || ",;:".contains(last)
+    }
+
+    /// `text` with its first word lowercased when that word only carries a sentence-start capital.
+    static func lowercasedStart(_ text: String, names: Set<String>) -> String {
+        let word = text.prefix(while: { $0.isLetter || $0 == "'" || $0 == "’" })
+        guard let head = word.first, head.isUppercase, word.count > 1 else { return text }
+        let letters = word.dropFirst().filter(\.isLetter)
+        guard !letters.isEmpty, letters.allSatisfy(\.isLowercase) else { return text }  // "iOS", "NASA"
+        if word.hasPrefix("I'") || word.hasPrefix("I’") { return text }               // "I'm", "I'll"
+        let bare = String(word).trimmingCharacters(in: CharacterSet(charactersIn: "'’"))
+        if names.contains(bare) || names.contains(where: { $0.hasPrefix(bare + " ") }) { return text }
+        return head.lowercased() + text.dropFirst()
     }
 
     static func isCJK(_ c: Character) -> Bool {
@@ -193,6 +230,33 @@ public enum DictationText {
             let (ca, cb) = (counts[a.element]!, counts[b.element]!)
             return ca != cb ? ca > cb : a.offset < b.offset
         }.prefix(limit).map(\.element)
+    }
+
+    /// Lowercase terms on screen that `names(in:)` can't see ("kubectl", "csv", "nginx"): the screen's
+    /// distinctive words (`ScreenWords`) written in lowercase there, that no name already covers. In the
+    /// order they first appear, at most `limit`.
+    public static func screenTerms(in screen: String, words: ScreenWords, names: [String], limit: Int = 20) -> [String] {
+        guard !words.isEmpty else { return [] }
+        let covered = Set(names.flatMap { $0.lowercased().split(separator: " ").map(String.init) })
+        var out: [String] = []
+        var seen = Set<String>()
+        let pattern = #"[\p{Ll}\p{N}][\p{Ll}\p{N}'’_\-]*"#
+        guard let regex = try? NSRegularExpression(pattern: pattern) else { return [] }
+        let ns = screen as NSString
+        for match in regex.matches(in: screen, range: NSRange(location: 0, length: ns.length)) {
+            // A whole word only: not the tail of a capitalized one ("ubernetes" in "Kubernetes").
+            if match.range.location > 0 {
+                let previous = ns.substring(with: NSRange(location: match.range.location - 1, length: 1))
+                if previous.first.map({ $0.isLetter || $0.isNumber }) == true { continue }
+            }
+            var word = ns.substring(with: match.range)
+            while let tail = word.last, "-_'’".contains(tail) { word.removeLast() }
+            guard word.contains(where: \.isLetter), words.contains(word), !covered.contains(word),
+                  seen.insert(word).inserted else { continue }
+            out.append(word)
+            if out.count >= limit { break }
+        }
+        return out
     }
 
     static func isNameLike(_ word: String, sentenceStart: Bool) -> Bool {

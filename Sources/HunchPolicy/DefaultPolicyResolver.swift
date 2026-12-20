@@ -63,6 +63,11 @@ extension AppPolicy {
 /// Layers base < seed < app's category (or the all-off layer for an app Hunch added under No
 /// category, `UncategorizedApps`) < user app patch < site's category < user domain patch
 /// < temporary override. Thread-safe.
+///
+/// A site in a category (automatic or the user's) takes that category in place of its browser's
+/// (the user's rule, 2026-12-18): sites Hunch doesn't know follow the browser (by default the
+/// careful Browsers category), well-known and moved sites get their own category's settings. Only
+/// the browser's Local only carries over (the strict side wins, job 122).
 public final class DefaultPolicyResolver: AppPolicyResolving {
     private struct TempOverride { var enabled: Bool; var until: Date }
     private struct State {
@@ -148,9 +153,12 @@ public final class DefaultPolicyResolver: AppPolicyResolving {
         var sources: [PolicyKey] = []
         var instructionsSource: PolicyKey?
         // Apply a layer, noting it when it changes the instructions in effect.
-        func apply(_ patch: AppPolicyPatch, from key: PolicyKey) {
+        // `own`: the user's own settings for this app or site (an On there works with the global
+        // Screen switch off); a category or built-in layer that sets screen context undoes that.
+        func apply(_ patch: AppPolicyPatch, from key: PolicyKey, own: Bool = false) {
             let before = policy.customInstructions
             policy = policy.applying(patch)
+            if let screen = patch.screenContextAllowed { policy.screenContextSetOnHere = own && screen }
             guard policy.customInstructions != before else { return }
             let text = policy.customInstructions?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             instructionsSource = text.isEmpty ? nil : key
@@ -160,9 +168,16 @@ public final class DefaultPolicyResolver: AppPolicyResolving {
         if let seed = seeds[appKey] { apply(seed, from: appKey); sources.append(appKey) }
         let user = userPatches()
         let categories = AppCategories(patches: user, automatic: automaticCategories)
-        if let (key, patch) = Self.categoryLayer(categories.category(ofApp: bundleID), in: user) {
-            apply(patch, from: key)
-            sources.append(key)
+        let appCategory = categories.category(ofApp: bundleID)
+        let siteCategory = urlHost.flatMap { categories.category(ofSite: $0) }
+        var browserLocalOnly = false
+        if let (key, patch) = Self.categoryLayer(appCategory, in: user) {
+            if let siteCategory, !AppCategories.same(siteCategory, appCategory ?? "") {
+                browserLocalOnly = LocalOnly.isOn(layer: patch)
+            } else {
+                apply(patch, from: key)
+                sources.append(key)
+            }
         }
         var dormant = false
         if let placeOrigin {
@@ -174,7 +189,7 @@ public final class DefaultPolicyResolver: AppPolicyResolving {
             }
         }
         if let patch = user[appKey] {
-            apply(patch, from: appKey)
+            apply(patch, from: appKey, own: true)
             if !sources.contains(appKey) { sources.append(appKey) }
         }
         if let host = urlHost {
@@ -183,10 +198,11 @@ public final class DefaultPolicyResolver: AppPolicyResolving {
                 sources.append(key)
             }
             if let (key, patch) = Self.bestDomainMatch(host: host, in: user) {
-                apply(patch, from: key)
+                apply(patch, from: key, own: true)
                 sources.append(key)
             }
         }
+        if browserLocalOnly { policy.engineOverride = LocalOnly.patchValue(on: true) }
         if let temp {
             policy.enabled = temp.enabled
             if !sources.contains(appKey) { sources.append(appKey) }

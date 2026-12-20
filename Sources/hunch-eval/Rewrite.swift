@@ -822,10 +822,7 @@ func runRewriteCommand(_ args: [String]) async -> Int32 {
             printErr("passes replayed \(replayedPasses), run \(ranPasses), left out \(unansweredPasses)")
         }
         if arbiterOn {
-            func pct(_ v: [Double], _ p: Double) -> Double {
-                let s = v.sorted()
-                return s.isEmpty ? 0 : s[min(s.count - 1, Int(Double(s.count) * p))]
-            }
+            func pct(_ v: [Double], _ p: Double) -> Double { percentile(v, p) ?? 0 }  // nearest-rank, as elsewhere
             let verdicts = records.flatMap { $0.passes.flatMap { $0.disputes ?? [] } }
             let line = "Own-fix arbiter (margin \(arbiterMargin), slip weight \(arbiterSlipWeight), kinds "
                 + arbiterKinds.map(\.rawValue).sorted().joined(separator: ",") + "): disputes scored live \(scoredDisputes), "

@@ -13,6 +13,14 @@ public enum DrawDebugLog {
             .appendingPathComponent("Library/Application Support/Hunch/debug-geometry").path)
     }
 
+    /// The capture strips caret debugging keeps for a look by eye. They can show typed text, so they go
+    /// as soon as debug logging is off (and at launch with it off).
+    public static let stripImageNames = ["locate-strip.png", "calibration-strip.png"]
+
+    public static func deleteStripImages(in directory: URL = logDirectory) {
+        for name in stripImageNames { try? FileManager.default.removeItem(at: directory.appendingPathComponent(name)) }
+    }
+
     public static func note(_ text: String) {
         guard isEnabled else { return }
         let url = logDirectory.appendingPathComponent("draw.log")

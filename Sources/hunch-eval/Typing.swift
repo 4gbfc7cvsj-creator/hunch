@@ -422,10 +422,9 @@ func typingReport(rows: [TypingRow], cases: [TypingCase], reuse: [String: Int], 
                   options: TypingOptions, model: String, elapsedMs: Double, gpu: (mean: Double, p95: Int, count: Int),
                   idleGPU: (mean: Double, p95: Int, count: Int),
                   memory: (before: UInt64, loaded: UInt64, afterRun: UInt64, unloaded: UInt64)) -> String {
+    // Nearest-rank, the same as every other report (`Support.percentile`).
     func pct(_ values: [Double], _ q: Double) -> String {
-        let v = values.sorted()
-        guard !v.isEmpty else { return "–" }
-        return String(format: "%.0f", v[min(v.count - 1, Int(q * Double(v.count)))])
+        percentile(values, q).map { String(format: "%.0f", $0) } ?? "–"
     }
     func mb(_ bytes: UInt64) -> String { String(format: "%.0f MB", Double(bytes) / 1_048_576) }
     let totalKeys = keystrokes.values.reduce(0, +)

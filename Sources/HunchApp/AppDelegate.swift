@@ -108,6 +108,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var directPrompts: DirectPromptController?
     private var replies: SuggestedRepliesController?
     private var dictation: DictationController?
+    /// EXPERIMENTAL voice conversation mode.
+    private var conversation: ConversationController?
     private let pasteDictationItem = NSMenuItem(title: "Paste Last Dictation", action: nil, keyEquivalent: "")
     private let pasteRawItem = NSMenuItem(title: "Paste Last Raw Transcript", action: nil, keyEquivalent: "")
     private var settingsWindow: SettingsWindowController?
@@ -154,6 +156,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         flags.enabled = settings.enabled
         flags.debug = settings.debugLogging
         PromptDebugLog.isEnabled = settings.debugLogging
+        if !settings.debugLogging { DrawDebugLog.deleteStripImages() }
         AlignmentCheckLog.isEnabled = settings.debugLogging
         Task.detached(priority: .utility) { _ = autocorrectLexicon.count }  // build it off the main thread
         perfSampler = Task.detached(priority: .utility) {
@@ -228,7 +231,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             provider: screenProvider,
             freshPass: { field in await focus.currentPass(for: field) },
             settings: { store.current() }, myAvatars: myAvatars, footers: footers)
-        screen?.isMisspelled = { [models] w in models.spellChecker.isMisspelled(w, languages: Locale.preferredLanguages) }
+        screen?.isMisspelled = { [models] w in models.spellChecker.isMisspelled(w, languages: SpellLanguages.current) }
         let history = HistoryService(store: EncryptedHistoryStore())
         // Ordinary typing never teaches typos: a word the system dictionary rejects AND that has a
         // fix one small edit away ("dont" → "don't"). Names and terms the dictionary lacks
@@ -241,7 +244,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let systemFixes = SystemCorrectionSuggester()
         Task {
             await history.setSpelling { word in
-                let languages = Locale.preferredLanguages
+                let languages = SpellLanguages.current
                 guard let misspelled = systemSpelling.lookupMisspelled(word, languages: languages) else { return nil }
                 guard misspelled else { return false }
                 guard let fix = systemFixes.correction(for: word, context: word, languages: languages) else { return false }
@@ -252,7 +255,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             await history.setLikelyTypo { word in
                 // Chat shorthand ("ur", "cuz") is the writer's style, not a slip.
                 if ChatShorthand.isClear(word) { return false }
-                let languages = Locale.preferredLanguages
+                let languages = SpellLanguages.current
                 guard let misspelled = systemSpelling.lookupMisspelled(word, languages: languages) else { return nil }
                 guard misspelled else { return false }
                 guard let fix = systemFixes.correction(for: word, context: word, languages: languages) else { return false }
@@ -305,7 +308,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             clipboard: ClipboardContextController(settings: { store.current() }, policies: resolver),
             corrections: { [models] in
                 CorrectionFinder(spellChecker: models.spellChecker, suggester: suggester,
-                                 languages: Locale.preferredLanguages, knownWords: models.spellChecker.learnedWords,
+                                 languages: SpellLanguages.current, knownWords: models.spellChecker.learnedWords,
                                  isCommonWord: { CommonEnglish.contains($0) },
                                  isEverydayWord: { CommonEnglish.isEveryday($0) },
                                  lexicon: autocorrectLexicon)
@@ -344,7 +347,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 controller.selectPlace(key)
                 controller.show()
             })
-        coordinator.isMisspelled = { [models] w in models.spellChecker.isMisspelled(w, languages: Locale.preferredLanguages) }
+        coordinator.screenCard.hooks = ScreenCardController.Hooks(
+            settings: { store.current() },
+            ownPatch: { lockedStore.userPatches[$0] ?? AppPolicyPatch() },
+            setOwnPatch: { [places] key, patch in
+                try? lockedStore.setPatch(patch == AppPolicyPatch() ? nil : patch, for: key)
+                // Settings → Apps reloads its lists (and saved settings) on this.
+                NotificationCenter.default.post(name: KnownPlacesStore.didChange, object: places)
+            },
+            otherCardShowing: { [weak coordinator] in coordinator?.newAppChip.isShowing ?? false })
+        coordinator.isMisspelled = { [models] w in models.spellChecker.isMisspelled(w, languages: SpellLanguages.current) }
         let keyboard = self.keyboard
         coordinator.keyTimingSnapshot = { keyboard.keyTimingSnapshot() }
         coordinator.slipProfileSnapshot = { [models] in models.spellChecker.slipProfile }
@@ -382,7 +394,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 case .failure(let why): why.rawValue
                 }
             },
-            readWider: { field, limits in await focus.read(field: field, limits: limits) })
+            readWider: { field, limits in await focus.read(field: field, limits: limits) },
+            dictationBusy: { [weak self] in self?.dictation?.isInserting ?? false })
 
         // GIF search's first-use question: Tab allows it from now on; Esc turns GIF search off (its
         // switch in Settings → Macros → Online macros turns it back on). The other online macros stay.
@@ -427,6 +440,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         screen?.onSent = { [weak learning] text, context, screenText in
             learning?.noteSent(text, context: context, screen: screenText)
         }
+        screen?.onConversationChanged = { [weak coordinator] in coordinator?.conversationChanged() }
 
         let dictationFixes = DictationFixStore(url: FileManager.default
             .urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
@@ -460,8 +474,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     return !prompts.isOpen && !write.isOpen && !write.isBusy
                 }))
         dictation?.apply(settings)
+        coordinator.dictationHolds = { [weak self] in self?.dictation?.holdsField ?? false }
         DictationPaneState.shared.shortcutRefused = dictation?.isShortcutRefused ?? false
         DictationPaneState.shared.voiceShortcutProblem = dictation?.voiceShortcutProblem
+        if let dictation {
+            conversation = ConversationController(coordinator: coordinator, dictation: dictation, inserter: inserter,
+                                                  settings: { store.current() })
+            conversation?.apply(settings)
+            DictationPaneState.shared.conversationShortcutRefused = conversation?.shortcutRefused ?? false
+        }
 
         configureModelsPane()
         buildMenu()
@@ -550,7 +571,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
-        settingsWindow?.settingsModel.flushTyped()  // text typed in Settings just before quitting
+        settingsWindow?.flushTyped()  // text typed in Settings just before quitting
         DiagnosticConsoleController.shared.appWillTerminate()
         keyboard.stop()
         inserter.restorePendingClipboard()
@@ -588,9 +609,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             DictationPaneState.shared.voiceShortcutProblem = dictation?.voiceShortcutProblem
             modelsPane.speechSelected = next.dictation.speechModel
         }
+        // Every setting `shortcutConflicts(for: \.conversation.shortcut)` reads re-applies it.
+        if old.conversation != next.conversation || old.dictation != next.dictation
+            || old.bindings != next.bindings || old.voiceInstruction != next.voiceInstruction
+            || old.experimentalVoiceInstructions != next.experimentalVoiceInstructions {
+            conversation?.apply(next)
+            DictationPaneState.shared.conversationShortcutRefused = conversation?.shortcutRefused ?? false
+        }
         flags.enabled = next.enabled && pausedUntil == nil
         flags.debug = next.debugLogging
         PromptDebugLog.isEnabled = next.debugLogging
+        if old.debugLogging, !next.debugLogging { DrawDebugLog.deleteStripImages() }
         AlignmentCheckLog.isEnabled = next.debugLogging
         flags.windowTitle = next.windowTitleContextEnabled
         if old.bindings != next.bindings {
@@ -1245,6 +1274,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         hooks.armBackspaceUndo = { keyboard.armBackspaceUndo($0, doubleTapMilliseconds: $1, followUps: $2) }
         hooks.armCommandZUndo = { keyboard.armCommandZUndo($0) }
         hooks.giveBackCommandZ = { keyboard.giveBackCommandZ() }
+        hooks.commandZUsed = { keyboard.commandZUsed() }
         hooks.holdKeys = { keyboard.holdKeys() }
         hooks.releaseHeldKeys = { keyboard.releaseHeldKeys() }
         hooks.isHoldingKeys = { keyboard.isHoldingKeys }

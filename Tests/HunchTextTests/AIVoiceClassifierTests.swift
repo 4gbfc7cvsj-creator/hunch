@@ -146,3 +146,19 @@ private func keepsHumanText(_ c: Case) {
     // code-review-3 P2-7: a role name followed by more of the sentence is the writer's own plan.
     #expect(classifier.verdict(before: "Thanks all. ", completion: "I will continue as Treasurer until June") == nil)
 }
+
+// Write for me: a finished draft that makes the writer an AI is not offered.
+@Test func writeForMeDraftsThatSelfIdentify() {
+    #expect(DraftVoiceGuard.selfIdentifies("As an AI language model, I can't attend the meeting.", before: "",
+                                           request: "say I can't make it to the meeting"))
+    #expect(DraftVoiceGuard.selfIdentifies("Hi Alex, I'm just a bot, but here's the plan.", before: "",
+                                           request: "reply to Alex about the plan"))
+    // Ordinary openers are fine in a draft.
+    #expect(!DraftVoiceGuard.selfIdentifies("Sure, here's the plan for Monday.", before: "",
+                                            request: "reply to Alex about the plan"))
+    #expect(!DraftVoiceGuard.selfIdentifies("I'm a research assistant at the lab.", before: "",
+                                            request: "introduce me"))
+    // The writer asked about AI: left alone.
+    #expect(!DraftVoiceGuard.selfIdentifies("I am a chatbot named Pip.", before: "",
+                                            request: "write a line for the chatbot in our demo"))
+}

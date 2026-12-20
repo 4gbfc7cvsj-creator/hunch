@@ -39,6 +39,8 @@ public struct OutcomeTracker: Sendable {
         var boosted: Set<String>
         var at: Date
         var edited = false
+        /// The conversation the words were accepted in (`LearningEvent.conversation`).
+        var conversation: String?
     }
 
     private var anchor: Anchor?
@@ -62,8 +64,10 @@ public struct OutcomeTracker: Sendable {
         return events
     }
 
-    /// A unit of the visible suggestion was inserted via Tab.
-    public mutating func accepted(field: FieldID, text: String, at now: Date) -> [LearningEvent] {
+    /// A unit of the visible suggestion was inserted via Tab. `conversation`: the (hashed) conversation
+    /// it went into; the events it settles into are credited there, not wherever the field is by then.
+    public mutating func accepted(field: FieldID, text: String, conversation: String? = nil,
+                                  at now: Date) -> [LearningEvent] {
         let events = sweep(now)
         let bv: String
         var scoreList: [WordScore] = []
@@ -92,7 +96,8 @@ public struct OutcomeTracker: Sendable {
         knownBefore = newBefore
 
         if let idx = pending.lastIndex(where: { $0.field == field }),
-           pending[idx].expectedBefore == bv, !pending[idx].edited, partial.isEmpty {
+           pending[idx].expectedBefore == bv, !pending[idx].edited, partial.isEmpty,
+           pending[idx].conversation == conversation {
             pending[idx].text += text
             pending[idx].expectedBefore = newBefore
             pending[idx].scores.merge(lookup) { old, _ in old }
@@ -107,7 +112,8 @@ public struct OutcomeTracker: Sendable {
             scoresByWord[Self.norm(partial + firstTok.text)] = lp
         }
         pending.append(Pending(field: field, prior: String(bv.dropLast(partial.count)), text: partial + text,
-                               expectedBefore: newBefore, scores: scoresByWord, boosted: boosted, at: now))
+                               expectedBefore: newBefore, scores: scoresByWord, boosted: boosted, at: now,
+                               conversation: conversation))
         return events
     }
 
@@ -235,7 +241,7 @@ public struct OutcomeTracker: Sendable {
         }
         return LearningEvent(field: p.field, kind: .confirmed(
             words: words, context: WordText.contextWords(of: p.prior), boosted: p.boosted),
-            names: Self.names(after: p.prior, in: p.text))
+            names: Self.names(after: p.prior, in: p.text)).typed(in: p.conversation)
     }
 
     /// First completed word in `tail` that differs from the accepted word at the same position.
@@ -249,7 +255,7 @@ public struct OutcomeTracker: Sendable {
             let ctx = WordText.contextWords(of: ([p.prior] + acc.prefix(i).map(\.text)).joined(separator: " "))
             return LearningEvent(field: p.field, kind: .correctedAfterAccept(
                 context: ctx, accepted: acc[i].text, corrected: t.text),
-                names: Self.names(after: p.prior, in: tail).intersection([t.text]))
+                names: Self.names(after: p.prior, in: tail).intersection([t.text])).typed(in: p.conversation)
         }
         return nil
     }

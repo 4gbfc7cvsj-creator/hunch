@@ -60,6 +60,16 @@ func runCommand(_ args: [String]) async -> Int32 {
             + "[--style-snippets file.jsonl --style-k N [--style-fill]]")
         return ExitCode.usage
     }
+    let knownFlags: Set<String> = ["--quick", "--no-typo-check", "--style-fill"]
+    if let unknown = parsed.flags.subtracting(knownFlags).sorted().first {
+        printErr("unknown option \(unknown) (value options: --models --configs --phrases --subset --repeat --out "
+            + "--style-snippets --style-k; flags: --quick --no-typo-check --style-fill)")
+        return ExitCode.usage
+    }
+    guard let styleK = Int(parsed.value("--style-k") ?? "0"), styleK >= 0 else {
+        printErr("--style-k needs a non-negative integer")
+        return ExitCode.usage
+    }
     guard let repeats = Int(parsed.value("--repeat") ?? "1"), repeats >= 1 else {
         printErr("--repeat needs a positive integer")
         return ExitCode.usage
@@ -70,7 +80,7 @@ func runCommand(_ args: [String]) async -> Int32 {
         quick: parsed.flags.contains("--quick"), repeats: repeats,
         outDir: parsed.value("--out") ?? "eval/reports/\(timestampString())",
         typoCheck: !parsed.flags.contains("--no-typo-check"),
-        styleSnippetsPath: parsed.value("--style-snippets"), styleK: Int(parsed.value("--style-k") ?? "0") ?? 0,
+        styleSnippetsPath: parsed.value("--style-snippets"), styleK: styleK,
         styleFill: parsed.flags.contains("--style-fill"))
     do {
         return try await execute(options)
@@ -88,10 +98,14 @@ private func execute(_ options: RunOptions) async throws -> Int32 {
     }
     guard !phrases.isEmpty else { throw EvalError("no phrases selected") }
 
+    // Every skipped model or config is listed again at the end and makes the run exit non-zero,
+    // so a half-run comparison never looks like a complete one.
+    var skipped: [String] = []
     var configs: [EvalConfig] = []
     for path in options.configPaths {
         guard FileManager.default.fileExists(atPath: path) else {
             printErr("skip: config not found: \(path)")
+            skipped.append("config not found: \(path)")
             continue
         }
         var loaded = try EvalConfig.load(path: path)
@@ -120,11 +134,13 @@ private func execute(_ options: RunOptions) async throws -> Int32 {
     for modelPath in options.models {
         guard FileManager.default.fileExists(atPath: modelPath) else {
             printErr("skip: model file not found: \(modelPath)")
+            skipped.append("model file not found: \(modelPath)")
             continue
         }
         let entry = makeEntry(path: modelPath)
         guard entry.validity == .valid, entry.summary != nil else {
             printErr("skip: not a usable model (\(describe(entry.validity))): \(modelPath)")
+            skipped.append("not a usable model: \(modelPath)")
             continue
         }
         let fileName = entry.url.lastPathComponent
@@ -133,6 +149,7 @@ private func execute(_ options: RunOptions) async throws -> Int32 {
         await host.load(entry, options: evalRuntimeOptions)
         guard case .ready(_, let hostProfile) = await host.state() else {
             printErr("skip: load failed for \(fileName): \(await host.state())")
+            skipped.append("load failed: \(fileName)")
             await host.unload()
             continue
         }
@@ -169,7 +186,11 @@ private func execute(_ options: RunOptions) async throws -> Int32 {
     printOut("report: \(options.outDir)/report.md")
     printOut("csv:    \(options.outDir)/results.csv")
     if errorCount > 0 { printErr("warning: \(errorCount) request(s) failed; see the error column") }
-    return errorCount > 0 ? ExitCode.failure : ExitCode.ok
+    if !skipped.isEmpty {
+        printErr("warning: \(skipped.count) model(s)/config(s) skipped; the report covers only what ran:")
+        for item in skipped { printErr("  - \(item)") }
+    }
+    return errorCount > 0 || !skipped.isEmpty ? ExitCode.failure : ExitCode.ok
 }
 
 private func runCell(engine: LocalCompletionEngine, phrases: [Phrase], config: EvalConfig, instructions: String?,

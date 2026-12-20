@@ -123,6 +123,7 @@ final class LlamaRuntime {
             PromptDebugLog.note("field prompt cache: \(session.keptPromptSlots) slots, \(sizing.extraTokens) extra tokens, "
                                 + "\(perToken / 1024) KiB per token (\((perToken * sizing.extraTokens) >> 20) MB)", file: "perf.log")
         }
+        session.modelEntryID = entry.id
         let reader = ProfileReader(model: model, vocab: vocab, entry: entry)
         var profile = reader.profile()
         if let detector = profileDetector, let summary = entry.summary {

@@ -289,6 +289,15 @@ struct DictationPane: View {
                 .searchAnchor("dictation.voiceInstructions")
                 VoiceInstructionShortcutRow(model: model)
             }
+            Section {
+                ConversationRows(model: model)
+            } header: {
+                Text("Voice conversation (experimental)")
+            } footer: {
+                if model.settings.conversation.enabled {
+                    FooterText("Tips: Wear headphones so the mic doesn\u{2019}t hear the voice. Esc also ends a conversation while Hunch is listening.")
+                }
+            }
         }
         .formStyle(.grouped)
         .searchScrollTarget("dictation")

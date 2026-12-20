@@ -52,6 +52,14 @@ final class DictationController {
     private var voiceShortcut: DictationHotKey?
     private var voiceRefused: String?
     private let voice: VoiceHooks
+    /// Dictations currently putting text in a field (clipboard staged); Write for me waits for them.
+    private var insertsRunning = 0
+    var isInserting: Bool { insertsRunning > 0 }
+    /// Listening for words that go into a field, or putting them in: autocorrect and suggestions wait
+    /// until the text is in (`SuggestionCoordinator.dictationHolds`).
+    var holdsField: Bool {
+        (start?.purpose.inserts ?? false) || insertsRunning > 0
+    }
 
     /// What dictation needs from Write for me for voice instructions.
     struct VoiceHooks {
@@ -73,6 +81,33 @@ final class DictationController {
         case dictate
         /// A voice instruction for Write for me: never inserted.
         case instruction(VoiceInstructionTarget)
+        /// EXPERIMENTAL voice conversation mode: a turn that ends on silence. While answering, the
+        /// words are dictated like `.dictate` (unless they are a command); in the other phases they
+        /// are only handed back (`ConversationController`).
+        case conversation(ConversationCommand.Phase)
+
+        /// The words may go into the field (dictation, or answering in a conversation).
+        var inserts: Bool {
+            switch self {
+            case .dictate, .conversation: true
+            case .instruction: false
+            }
+        }
+    }
+
+    /// How a conversation turn ended (`listenForConversation`).
+    enum ConversationHeard: Equatable {
+        /// Nothing was said, or it was too short to count.
+        case nothing
+        case command(ConversationCommand)
+        /// Dictated into the box (answering), as inserted.
+        case inserted(String)
+        /// Words that are no command (confirming, or the pause before an automatic send).
+        case words(String)
+        /// Listening couldn't start or the text couldn't go in (the pill says why).
+        case failed
+        /// Esc, or the conversation was stopped.
+        case cancelled
     }
 
     private struct Start {
@@ -99,6 +134,66 @@ final class DictationController {
     /// Stops the recording at the recorder's limit (it keeps no audio past it).
     private var limitTask: Task<Void, Never>?
     private var writer: (any WriteGenerating)?
+    /// The conversation turn being listened for, its result so far, and its end-of-turn detector.
+    private var conversationWait: CheckedContinuation<ConversationHeard, Never>?
+    private var conversationResult: ConversationHeard = .nothing
+    private var silenceGate: SilenceGate?
+    /// Ends a conversation turn whose audio stopped (`SilenceGate.stalled`): a mic route change stops
+    /// the recorder's engine, and with no audio the gate would never end the turn.
+    private var stallWatch: Task<Void, Never>?
+    /// Silero voice activity detection for conversation turns (nil: the bundled model is missing, so
+    /// the turn ends on mic level instead). Loaded on the first conversation turn.
+    private lazy var speechDetector: SpeechDetector? = Bundle.main
+        .url(forResource: "ggml-silero-v5.1.2", withExtension: "bin").flatMap { SpeechDetector(model: $0) }
+    /// The turn's gate is fed Silero's speech probabilities, not mic levels.
+    private var gateHearsVoice = false
+    /// Samples already given to the detector, and whether it is still working on the last batch.
+    private var detectorIndex = 0
+    private var detectorBusy = false
+    /// Counts conversation turns, so a detector answer from an earlier turn is dropped.
+    private var detectorTurn = 0
+
+    // Live words (voice conversation answers): each phrase, cut at a short pause, is transcribed and
+    // typed into the box while the user speaks; the cleaned answer replaces it at the end.
+    /// Where the current phrase starts in the recording, and whether it has speech yet.
+    private var phraseStart = 0
+    private var phraseSpoke = false
+    private var phraseQuietSince: Double?
+    /// Phrases are transcribed in order, one after another; closed once the turn ends.
+    private var previewChain: Task<Void, Never>?
+    private var previewOpen = false
+    /// The phrases so far: Whisper's text once it's in, before that Apple's rough words (if on). The
+    /// phrase being spoken is number `phraseCount`.
+    private var phraseCount = 0
+    private var phraseWords: [Int: String] = [:]
+    private var roughWords: [Int: String] = [:]
+    /// The live words: drawn like a suggestion right after the caret while they fit on its line, then
+    /// in Hunch's own box above the text box for the rest of the run (the field is left alone until
+    /// the end). The ghost is dictation's own, not the suggestions' presenter.
+    private let liveGhost = GhostOverlayPresenter()
+    private var liveGhostShown = false
+    private let liveBox = LiveWordsBubble()
+    /// This run's live words moved to the box; they don't go back to the ghost until the next run.
+    private var liveInBox = false
+    /// Apple's rough words, and the samples already given to it.
+    private let rough = RoughRecognizer()
+    private var roughIndex = 0
+    /// The last answer turn showed its words in the box as they were said.
+    private(set) var lastTurnShowedWords = false
+    /// Regular dictation's ridge along the field's box (the pill stays for where the box isn't found).
+    private let glow = ConversationGlow()
+    private var glowFollow: Task<Void, Never>?
+    /// A pause this long ends a phrase; a phrase this long is cut at its next dip.
+    static let phrasePause = 0.4
+    static let phraseMaxSamples = 6 * 16_000
+    /// The voice conversation takes a dictation shortcut press (true) while it reads a reply.
+    var conversationPress: (() -> Bool)?
+    /// What a conversation turn is doing, for voice conversation's glowing line.
+    enum ConversationActivity { case level(Float), transcribing }
+    var conversationActivity: ((ConversationActivity) -> Void)?
+
+    /// Voice conversation shows recording and transcribing as its own line, not this pill.
+    func setConversationIndicator(_ on: Bool) { pill.quietProgress = on }
 
     /// Dictated text being watched for the user's fixes, and the fixes seen so far.
     private struct Watch {
@@ -174,7 +269,7 @@ final class DictationController {
             voiceRefused = voiceShortcut?.register(voiceChord) ?? true ? nil
                 : "macOS or another app already uses these keys. Pick another shortcut."
         }
-        if voiceChord == nil, recorder.isRecording, start?.purpose != .dictate { cancel() }
+        if voiceChord == nil, recorder.isRecording, case .instruction = start?.purpose { cancel() }
     }
 
     // MARK: Shortcut
@@ -183,8 +278,17 @@ final class DictationController {
 
     private func pressed() {
         logShortcut("press")
+        // A conversation answer: the dictation shortcut ends it (the mic opened by itself).
+        if recorder.isRecording, case .conversation = start?.purpose {
+            trigger.reset()
+            silenceGate = nil
+            finish()
+            return
+        }
         // A voice instruction is recording: only its own shortcut stops it.
         if recorder.isRecording, start?.purpose != .dictate { return }
+        // A conversation is reading a reply: the press skips to the answer instead of dictating.
+        if !recorder.isRecording, pipeline == nil, conversationPress?() == true { return }
         // Busy with the last one: a press doesn't start another.
         if pipeline != nil, !recorder.isRecording { return }
         switch trigger.keyDown(at: now()) {
@@ -224,7 +328,7 @@ final class DictationController {
         logShortcut("voice press")
         if recorder.isRecording {
             // Dictating: the voice shortcut doesn't touch it.
-            guard start?.purpose != .dictate else { return }
+            guard case .instruction = start?.purpose else { return }
             _ = trigger.keyDown(at: now())  // the stopping press of a tap
             return
         }
@@ -234,7 +338,7 @@ final class DictationController {
 
     private func voiceReleased() {
         logShortcut("voice release")
-        guard recorder.isRecording, start?.purpose != .dictate else {
+        guard recorder.isRecording, case .instruction = start?.purpose else {
             // A refused or late start: the press counted as a tap.
             if !recorder.isRecording, start == nil, pipeline == nil { trigger.reset() }
             return
@@ -305,7 +409,7 @@ final class DictationController {
     private func begin(purpose: Purpose = .dictate) {
         // Write for me is putting a draft in (or opening): a dictation's paste would share its clipboard
         // staging, so wait for it. (Voice instructions check this with their own message.)
-        if purpose == .dictate, voice.writeBusy() {
+        if purpose.inserts, voice.writeBusy() {
             trigger.reset()
             NSSound.beep()
             pill.show(.message("Write for me is still putting its text in", isProblem: false))
@@ -349,6 +453,11 @@ final class DictationController {
         }
         coordinator.requestContextNow()
         // A voice instruction checked where it goes already (`VoiceInstructionRoute.atPress`).
+        if case .conversation = purpose, !coordinator.focusIsOnTextField {
+            pill.show(.message("Click into the chat's text box", isProblem: true), near: .zero)
+            pill.hide(after: 2.5)
+            return
+        }
         if purpose == .dictate, !coordinator.focusIsOnTextField {
             // The focus read may lag a just-clicked field: look again shortly before refusing.
             trigger.reset()
@@ -371,7 +480,7 @@ final class DictationController {
             return
         }
         let privacy = coordinator.dictationPrivacy(frontmostBundleID: NSWorkspace.shared.frontmostApplication?.bundleIdentifier)
-        guard purpose != .dictate || privacy != .refuse else {
+        guard !purpose.inserts || privacy != .refuse else {
             trigger.reset()
             NSSound.beep()
             pill.show(.message("Dictation is off in this app", isProblem: true))
@@ -389,15 +498,30 @@ final class DictationController {
         start = Start(context: latest?.context, app: app, geometry: latest?.geometry, at: .now, model: model,
                       windowTitle: keepNothing ? nil : latest.flatMap { Self.windowTitle(pid: $0.context.app.pid) },
                       keepNothing: keepNothing, run: runs.next(), purpose: purpose)
+        coordinator.replies?.holdForVoice("dictation", true)
+        if purpose.inserts { coordinator.holdForDictation() }
+        // Live words in regular dictation: a readable field, the switch on, and the pause detector.
+        if purpose == .dictate, settings().dictation.liveWords, latest != nil, let detector = speechDetector {
+            detector.reset()
+            resetLiveWords(open: true)
+        }
         do {
-            try recorder.start { _ in }
+            if case .conversation = purpose {
+                try recorder.start { [weak self] level in self?.micLevel(level) }
+            } else if purpose == .dictate {
+                try recorder.start { [weak self] level in self?.micLevel(level) }
+            } else {
+                try recorder.start { _ in }
+            }
         } catch {
             trigger.reset()
             start = nil
+            coordinator.replies?.holdForVoice("dictation", false)
             pill.show(.message("Couldn't start the microphone", isProblem: true))
             pill.hide(after: 3)
             return
         }
+        if previewOpen { startRough(app: app) }
         // The model loads while the user speaks.
         whisper.preload(model)
         // So does the start of the clean-up prompt.
@@ -413,7 +537,18 @@ final class DictationController {
             self.logShortcut("limit")
             self.finish()
         }
-        pill.show(.recording, near: latest?.geometry.caretRect ?? .zero)
+        if purpose == .dictate, let pid = latest?.context.field.pid, let run = start?.run {
+            // The ridge needs a moment to find the box: the pill only shows if it doesn't.
+            startGlow(pid: pid, run: run)
+            let caret = latest?.geometry.caretRect ?? .zero
+            Task { [weak self] in
+                try? await Task.sleep(for: .milliseconds(350))
+                guard let self, self.start?.run == run, self.recorder.isRecording, self.glow.state == nil else { return }
+                self.pill.show(.recording, near: caret)
+            }
+        } else {
+            pill.show(.recording, near: latest?.geometry.caretRect ?? .zero)
+        }
         // The privacy decision above used the last focus read, which may be from before the press (a Tab
         // into a card-number field just now). Look again once a fresh read is in: follow the field that
         // has the focus, or stop where dictation is off. Recording goes on meanwhile.
@@ -421,16 +556,26 @@ final class DictationController {
             Task { [weak self] in
                 try? await Task.sleep(for: Self.pressRecheck)
                 self?.recheckStart(run: run)
+                // Then keep looking while recording, only to stop where dictation is off (a Tab into a
+                // card-number field mid-dictation): the recording still belongs to the field focused
+                // just after the press, and goes nowhere else.
+                while let self, self.recorder.isRecording, self.start?.run == run {
+                    try? await Task.sleep(for: Self.recheckEvery)
+                    self.recheckStart(run: run, follow: false)
+                }
             }
         }
     }
 
     /// How long after the press the field is looked at again (`recheckStart`).
     static let pressRecheck: Duration = .milliseconds(150)
+    /// …and how often after that, until the recording ends.
+    static let recheckEvery: Duration = .milliseconds(400)
 
-    /// A newer focus read than the one dictation started with, for another field: the recording now
-    /// belongs to that field, with its own privacy (a refusal stops it).
-    private func recheckStart(run: Int) {
+    /// A newer focus read than the one dictation started with, for another field: with `follow` (the
+    /// look just after the press) the recording now belongs to that field, with its own privacy; either
+    /// way a field where dictation is off stops it.
+    private func recheckStart(run: Int, follow: Bool = true) {
         guard var current = start, current.run == run, current.purpose == .dictate, recorder.isRecording,
               let latest = coordinator.latestContext, latest.context.field != current.context?.field else { return }
         let privacy = coordinator.dictationPrivacy(frontmostBundleID: NSWorkspace.shared.frontmostApplication?.bundleIdentifier)
@@ -442,6 +587,7 @@ final class DictationController {
             pill.hide(after: 2.5)
             return
         }
+        guard follow else { return }
         current.context = latest.context
         current.geometry = latest.geometry
         current.app = latest.context.app
@@ -451,8 +597,9 @@ final class DictationController {
         logShortcut("followed the focus to a new field")
     }
 
-    /// Esc: drop the recording, or stop the work on it.
-    private func cancel() {
+    /// Esc: drop the recording, or stop the work on it. `quiet`: no pill (a conversation turn where
+    /// nothing was said).
+    private func cancel(quiet: Bool = false) {
         limitTask?.cancel()
         trigger.reset()
         _ = recorder.stop()
@@ -466,8 +613,23 @@ final class DictationController {
         writer?.cancelWrites()
         writer = nil
         let wasInstruction = start.map { $0.purpose != .dictate } ?? false
+        let wasConversation = if case .conversation = start?.purpose { true } else { false }
+        endGlow()
+        if previewOpen || liveBox.isVisible || liveGhostShown {
+            Task { [weak self] in
+                await self?.closePreview()
+                self?.removePreview()
+            }
+        }
         start = nil
         escape?.unregister()
+        // Autocorrect and suggestions come back (`holdsField`) with a fresh read.
+        coordinator.requestContextNow()
+        if wasConversation || quiet {
+            pill.hide()
+            endConversationTurn(quiet ? .nothing : .cancelled)
+            return
+        }
         pill.show(.message(wasInstruction ? "Voice instruction cancelled" : "Dictation cancelled", isProblem: false))
         pill.hide(after: 1.2)
     }
@@ -475,6 +637,11 @@ final class DictationController {
     private func finish() {
         limitTask?.cancel()
         trigger.reset()
+        // One last look at the field before anything is transcribed; a field with dictation off stops here.
+        if let run = start?.run {
+            recheckStart(run: run, follow: false)
+            guard start?.run == run else { return }
+        }
         let samples = recorder.stop()
         guard let start else { return }
         let seconds = Double(samples.count) / WhisperTranscriber.sampleRate
@@ -482,15 +649,24 @@ final class DictationController {
             self.start = nil
             escape?.unregister()
             pill.hide()
+            endGlow()
+            coordinator.requestContextNow()
+            endConversationTurn(.nothing)
             return
         }
         pill.show(.working("Transcribing…"))
+        if glow.state != nil { glow.show(.typing) }
+        if case .conversation = start.purpose { conversationActivity?(.transcribing) }
+        conversationResult = .nothing
         pipeline = Task { [weak self] in
             await self?.process(samples, seconds: seconds, start: start)
             guard let self, self.runs.isCurrent(start.run) else { return }
             self.pipeline = nil
             self.start = nil
             self.escape?.unregister()
+            self.endGlow()
+            self.coordinator.requestContextNow()
+            self.endConversationTurn(self.conversationResult)
         }
     }
 
@@ -499,16 +675,22 @@ final class DictationController {
     private func process(_ samples: [Float], seconds: Double, start: Start) async {
         let settings = settings()
         let dictation = settings.dictation
-        var log = DictationLog(seconds: seconds, model: start.model.lastPathComponent, toggles: dictation.context,
+        let sources = Self.contextSources(keepNothing: start.keepNothing)
+        // Live words: wait for the last phrase, then the ghost or box stays up, its text pulsing, until
+        // the cleaned text is in the field under it (or nothing goes in: then it just goes).
+        await closePreview()
+        defer { removePreview() }
+        pulsePreview()
+        var log = DictationLog(seconds: seconds, model: start.model.lastPathComponent, toggles: sources,
                                preset: dictation.cleanupEnabled ? dictation.preset.rawValue : "off")
         // Dictation log: with debug logging on, and never where Hunch keeps nothing.
         let keepLog = settings.debugLogging && !start.keepNothing
         let (reference, policy, placeShape) = cleanupPlace(start)
         let chat = await chatPlan(start, shape: placeShape, reference: reference, policy: policy, settings: settings)
         let shape = chat.shape
-        let traditional = dictation.context.languages && Self.prefersTraditional()
+        let traditional = sources.languages && Self.prefersTraditional()
         let spellings = askModelSpellings(start: start, policy: policy, settings: settings)
-            + (dictation.context.learnedWords
+            + (sources.learnedWords
                ? await learnedSpellings(for: start.context, learned: settings.learning.enabled) : [])
 
         // Speech to text.
@@ -520,6 +702,8 @@ final class DictationController {
                                                                                             traditionalChinese: traditional))
         } catch {
             guard !Task.isCancelled else { return }
+            // A conversation turn that failed is not "nothing said": the pre-send pause would send.
+            if case .conversation = start.purpose { conversationResult = .failed }
             pill.show(.message("Couldn't transcribe: \(Self.describe(error))", isProblem: true))
             pill.hide(after: 4)
             return
@@ -534,6 +718,18 @@ final class DictationController {
             await deliverInstruction(raw, target: target)
             return
         }
+        if case .conversation(let phase) = start.purpose {
+            if let command = ConversationCommand.parse(raw, phase: phase) {
+                conversationResult = .command(command)
+                pill.hide()
+                return
+            }
+            if phase != .answering {
+                conversationResult = raw.isEmpty || DictationText.isEmptySpeech(raw) ? .nothing : .words(raw)
+                pill.hide()
+                return
+            }
+        }
         log.raw = raw
         guard !raw.isEmpty, !DictationText.isEmptySpeech(raw) else {
             pill.show(.message("Didn't catch that", isProblem: false))
@@ -545,7 +741,7 @@ final class DictationController {
         lastRaw = raw
 
         // Voice macros: a keyword at the start ("calculate …", an Ask model's name) runs the macro instead.
-        if let match = voiceMacro(raw, start: start, policy: policy, settings: settings) {
+        if start.purpose == .dictate, let match = voiceMacro(raw, start: start, policy: policy, settings: settings) {
             log.outcome = "voice macro (\(match.kind.rawValue))"
             let handled = await runVoiceMacro(match, start: start, policy: policy)
             if handled {
@@ -557,6 +753,7 @@ final class DictationController {
 
         // Cleanup.
         var text = raw
+        var isRaw = true
         if dictation.cleanupEnabled {
             pill.show(.working("Cleaning up…"))
             let context = cleanupContext(start: start, reference: reference, spellings: spellings,
@@ -570,6 +767,7 @@ final class DictationController {
             switch result {
             case .cleaned(let cleaned, let via):
                 text = traditional ? HanScript.traditional(cleaned) : cleaned
+                isRaw = false
                 log.outcome = "cleaned (\(via))"
             case .fellBack(let why):
                 log.outcome = "raw: \(why)"
@@ -593,22 +791,348 @@ final class DictationController {
             learnFromFixes: dictation.learnFromFixes, learnFromWriting: settings.learning.enabled,
             appAllowsLearning: policy.learningAllowed, surface: start.context?.metadata.surface,
             keepNothing: start.keepNothing)
-        let inserted = await insert(text, start: start, chat: shape == .message, learn: learn)
+        // The words were already shown: the ghost or box stays over the field while the cleaned text
+        // is pasted under it, and fades once the field shows it, without the pop-in. A failed insert
+        // takes it down at once (the deferred `removePreview`).
+        let showedWords = liveBox.isVisible || liveGhostShown
+        let inserted = await insert(text, start: start, chat: shape == .message, raw: isRaw,
+                                    names: Set(spellings), learn: learn, effect: !showedWords,
+                                    landed: showedWords ? { [weak self] in self?.fadeOutPreview() } : nil)
+        if inserted, showedWords { fadeOutPreview() }
         log.inserted = inserted
         if keepLog { log.write() }
         guard !Task.isCancelled else { return }
+        if case .conversation = start.purpose {
+            conversationResult = inserted ? .inserted(text) : .failed
+            if inserted { pill.hide() } else {
+                pill.show(.message("The text box changed: the text is on the clipboard", isProblem: true))
+                pill.hide(after: 4)
+            }
+            return
+        }
         if !inserted {
             pill.show(.message("The text box changed: the text is on the clipboard", isProblem: true))
             pill.hide(after: 4)
         } else if dictation.boostAfterDictation, let offer = lastInserted {
             offerBoost(offer)
-        } else if Self.showsTimings && dictation.showTimings {
-            // TESTING (remove later, see TODO.md): timings for comparing models and context.
-            pill.show(.message(log.summary, isProblem: false))
-            pill.hide(after: 4)
         } else {
             pill.hide()
         }
+    }
+
+    // MARK: Conversation (experimental)
+
+    /// One turn of a voice conversation: listens in the focused field until `silence` seconds of quiet
+    /// after speech (or `noSpeech` seconds of nothing), then transcribes. While answering, words that
+    /// aren't a command are cleaned up and inserted like a dictation.
+    /// `silence` nil: no pause ends it, only the dictation shortcut (or Esc).
+    func listenForConversation(phase: ConversationCommand.Phase, silence: Double?,
+                               noSpeech: Double) async -> ConversationHeard {
+        guard conversationWait == nil, start == nil, pipeline == nil, !recorder.isRecording else { return .failed }
+        return await withCheckedContinuation { continuation in
+            conversationWait = continuation
+            conversationResult = .nothing
+            if let silence, let detector = speechDetector {
+                detector.reset()
+                detectorTurn += 1
+                resetLiveWords(open: phase == .answering)
+                gateHearsVoice = true
+                silenceGate = .probabilities(silence: silence, noSpeechTimeout: noSpeech)
+            } else {
+                gateHearsVoice = false
+                silenceGate = silence.map { SilenceGate(silence: $0, noSpeechTimeout: noSpeech) }
+            }
+            begin(purpose: .conversation(phase))
+            if start == nil, !recorder.isRecording { endConversationTurn(.failed) } else { watchForStall() }
+        }
+    }
+
+    private func watchForStall() {
+        stallWatch?.cancel()
+        let turnStart = now()
+        stallWatch = Task { @MainActor [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .milliseconds(500))
+                guard let self, !Task.isCancelled, self.conversationWait != nil, self.recorder.isRecording,
+                      case .conversation = self.start?.purpose else { return }
+                guard let gate = self.silenceGate,
+                      let verdict = gate.stalled(at: self.now(), turnStart: turnStart) else { continue }
+                SuggestionCoordinator.perf("conversation listen end=stalled (\(verdict)) peak="
+                    + String(format: "%.2f", gate.peak))
+                self.silenceGate = nil
+                if verdict == .finished { self.finish() } else { self.cancel(quiet: true) }
+                return
+            }
+        }
+    }
+
+    /// Ends the conversation turn being listened for (no-op when there is none).
+    func stopConversationListening() {
+        guard conversationWait != nil else { return }
+        if recorder.isRecording || pipeline != nil { cancel() } else { endConversationTurn(.cancelled) }
+    }
+
+    /// A new detector run: phrases start over (`open`: live words are typed this time).
+    private func resetLiveWords(open: Bool) {
+        detectorTurn += 1
+        detectorIndex = 0
+        detectorBusy = false
+        phraseStart = 0
+        phraseSpoke = false
+        phraseQuietSince = nil
+        previewChain = nil
+        removePreview()
+        liveInBox = false
+        previewOpen = open
+        phraseCount = 0
+        phraseWords = [:]
+        roughWords = [:]
+        lastTurnShowedWords = false
+    }
+
+    /// Apple's rough words for this run, when the switch is on and it may run on this Mac.
+    private func startRough(app: AppIdentity?) {
+        guard settings().dictation.instantWords else { return }
+        guard RoughRecognizer.authorization == .authorized else {
+            if RoughRecognizer.authorization == .notDetermined {
+                Task { _ = await RoughRecognizer.requestAuthorization() }
+            }
+            return
+        }
+        roughIndex = 0
+        let turn = detectorTurn
+        rough.onText = { [weak self] phrase, text in
+            guard let self, self.previewOpen, self.detectorTurn == turn, self.phraseWords[phrase] == nil else { return }
+            self.roughWords[phrase] = text
+            self.renderPreview()
+        }
+        rough.begin(phrase: 0)
+    }
+
+    /// The mic level, for the indicator, and new audio for the pause detector: a conversation turn's
+    /// end, and live words' phrases.
+    private func micLevel(_ level: Float) {
+        guard recorder.isRecording, let purpose = start?.purpose else { return }
+        let conversing = if case .conversation = purpose { true } else { false }
+        if conversing {
+            conversationActivity?(.level(level))
+            guard silenceGate != nil else { return }
+            guard gateHearsVoice else { return conversationFeed(level) }
+        } else {
+            glow.setLevel(level)
+            guard previewOpen else { return }
+        }
+        if previewOpen, rough.isRunning {
+            let fresh = recorder.samples(from: roughIndex)
+            roughIndex += fresh.count
+            rough.append(fresh)
+        }
+        // Hand the new audio to Silero; its answer feeds the gate. One batch at a time.
+        guard !detectorBusy, let detector = speechDetector else { return }
+        let fresh = recorder.samples(from: detectorIndex)
+        guard fresh.count >= SpeechDetector.window else { return }
+        detectorIndex += fresh.count
+        detectorBusy = true
+        let turn = detectorTurn
+        Task { @MainActor [weak self] in
+            let probability = await detector.probability(of: fresh)
+            guard let self, self.detectorTurn == turn else { return }
+            self.detectorBusy = false
+            if let probability {
+                self.notePhrase(probability)
+                if conversing { self.conversationFeed(probability) }
+            }
+        }
+    }
+
+    /// Feeds the turn's gate a mic level or a speech probability, and ends the turn when it says so.
+    private func conversationFeed(_ value: Float) {
+        guard recorder.isRecording, case .conversation = start?.purpose, var gate = silenceGate else { return }
+        let verdict = gate.feed(level: value, at: now())
+        silenceGate = gate
+        guard verdict != .listening else { return }
+        SuggestionCoordinator.perf("conversation listen end=\(verdict) peak=\(String(format: "%.2f", gate.peak)) "
+            + "threshold=\(String(format: "%.2f", gate.effectiveThreshold)) by=\(gateHearsVoice ? "voice" : "level")")
+        silenceGate = nil
+        // Something louder than the room was heard even if it never added up to speech: let Whisper decide.
+        if verdict == .finished || gate.peak >= gate.effectiveThreshold * 0.6 {
+            finish()
+        } else {
+            cancel(quiet: true)
+        }
+    }
+
+    /// Cuts a phrase at a short pause (or a dip in a long one) and has it typed into the box.
+    private func notePhrase(_ probability: Float) {
+        guard previewOpen, recorder.isRecording, let start, start.app != nil else { return }
+        let t = now()
+        if probability >= 0.5 {
+            phraseSpoke = true
+            phraseQuietSince = nil
+            return
+        }
+        guard phraseSpoke else {
+            phraseStart = detectorIndex  // leading silence isn't part of the phrase
+            return
+        }
+        let quiet = phraseQuietSince ?? t
+        phraseQuietSince = quiet
+        let long = detectorIndex - phraseStart >= Self.phraseMaxSamples
+        guard t - quiet >= Self.phrasePause || long else { return }
+        let samples = Array(recorder.samples(from: phraseStart).prefix(detectorIndex - phraseStart))
+        phraseStart = detectorIndex
+        phraseSpoke = false
+        phraseQuietSince = nil
+        let model = start.model
+        let index = phraseCount
+        phraseCount += 1
+        if rough.isRunning { rough.begin(phrase: phraseCount) }
+        let previous = previewChain
+        previewChain = Task { @MainActor [weak self] in
+            await previous?.value
+            guard let self, self.previewOpen,
+                  let heard = try? await self.whisper.transcribe(samples, model: model, prompt: nil) else { return }
+            let words = DictationText.applyFixes(self.fixes.fixes, to: DictationText.scrubTranscript(heard.text)).text
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            guard self.previewOpen else { return }
+            self.phraseWords[index] = words.isEmpty || DictationText.isEmptySpeech(words) ? "" : words
+            self.renderPreview()
+        }
+    }
+
+    /// Shows the live words (`LiveWords.preview`) where the newest read of the field puts them: after
+    /// the caret while they fit on its line, else (and from then on, this run) in the box above the
+    /// text box, after the field's text.
+    private func renderPreview() {
+        guard previewOpen else { return }
+        let preview = LiveWords.preview(speaking: phraseCount, whisper: phraseWords, rough: roughWords)
+        guard !preview.isEmpty else { return }
+        // A read of another field (focus moved) doesn't count; the field doesn't change while dictating.
+        let latest = coordinator.latestContext.flatMap { latest in
+            let sameField = start?.context.map { $0.field == latest.context.field } ?? true
+            return sameField ? latest : nil
+        }
+        if !liveInBox, let latest,
+           showLiveGhost(LiveWords.joined([preview.heard, preview.rough]), latest: latest) {
+            lastTurnShowedWords = true
+            return
+        }
+        liveInBox = true
+        if liveGhostShown {
+            liveGhost.hide()
+            liveGhostShown = false
+        }
+        guard let geometry = latest?.geometry ?? start?.geometry else { return }
+        let typed = latest?.context.before ?? start?.context?.before ?? ""
+        liveBox.show(typed: typed, heard: preview.heard, rough: preview.rough, geometry: geometry)
+        lastTurnShowedWords = true
+    }
+
+    /// Draws `text` right after the caret, the way a suggestion there would be, when it all fits on
+    /// the caret's line. False (nothing drawn) when it doesn't, or the caret's place isn't known well
+    /// enough, or there's text after the caret on its line, or the text can't be measured.
+    private func showLiveGhost(_ text: String, latest: (context: TextContext, geometry: CaretGeometry)) -> Bool {
+        guard latest.geometry.quality >= .derived else { return false }
+        let restOfLine = latest.context.after.prefix { $0 != "\n" && $0 != "\r" }
+        guard restOfLine.allSatisfy(\.isWhitespace) else { return false }
+        let shown = LiveWords.continuation(text, after: latest.context.before)
+        let geometry = coordinator.effectGeometry(latest.geometry, context: latest.context)
+        let presentation = coordinator.effectPresentation(shown, context: latest.context, geometry: geometry)
+        liveGhost.appearance = settings().appearance
+        guard let width = liveGhost.textWidth(shown, presentation) else { return false }
+        let caret = geometry.caretRect
+        guard let screen = NSScreen.screens.first(where: { $0.frame.contains(CGPoint(x: caret.midX, y: caret.midY)) })
+            ?? NSScreen.main else { return false }
+        let room = OverlayLayout.availableWidth(fromX: OverlayLayout.inlineX(caretRect: caret),
+                                                visibleFrame: screen.visibleFrame,
+                                                fieldFrame: geometry.fieldFrame, caretRect: caret)
+        guard width <= room else { return false }
+        liveGhost.present(presentation)
+        liveGhostShown = true
+        return true
+    }
+
+    /// Ends live words for this turn and waits for a phrase still being transcribed. The box stays up.
+    private func closePreview() async {
+        previewOpen = false
+        rough.stop()
+        await previewChain?.value
+        previewChain = nil
+    }
+
+    /// Takes the live words down, ghost and box, at once (a box already fading finishes its fade).
+    private func removePreview() {
+        if !liveBox.isFading { liveBox.hide() }
+        if liveGhostShown {
+            liveGhost.hide()
+            liveGhostShown = false
+        }
+    }
+
+    /// While the recording is transcribed and cleaned up: the shown live words dim, with a soft band
+    /// sweeping through them (`ProcessingSweep`), a steady dim with Reduce Motion.
+    private func pulsePreview() {
+        let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        if liveBox.isVisible { liveBox.pulse(reduceMotion: reduceMotion) }
+        if liveGhostShown { liveGhost.setPulse(true, reduceMotion: reduceMotion) }
+    }
+
+    /// The cleaned text is in the field under the live words: they fade out over it. Once only.
+    private func fadeOutPreview() {
+        if liveBox.isVisible { liveBox.fadeOut(duration: Self.previewFade) }
+        if liveGhostShown {
+            liveGhost.fadeOut(duration: Self.previewFade)
+            liveGhostShown = false
+        }
+    }
+
+    /// How long the live words take to fade once the cleaned text shows in the field.
+    static let previewFade: TimeInterval = 0.18
+    /// Longest the live words wait over the field after the paste for a read showing the text.
+    static let previewAfterPaste: Duration = .milliseconds(300)
+
+    /// Regular dictation: the ridge along the field's box once the box is found (the pill steps aside
+    /// for recording and working; its messages still show), following the box while the run lasts.
+    private func startGlow(pid: pid_t, run: Int) {
+        glowFollow?.cancel()
+        let reader = ChatWindowReader(pid: pid, manual: false)
+        glowFollow = Task { [weak self] in
+            while !Task.isCancelled {
+                guard let self, self.runs.isCurrent(run), self.start?.run == run else { return }
+                if let frame = await reader.boxFrame(), let screen = NSScreen.screens.first, !Task.isCancelled,
+                   self.start?.run == run {
+                    // Accessibility is top-left based; windows are bottom-left based on the primary screen.
+                    let box = CGRect(x: frame.minX, y: screen.frame.height - frame.maxY,
+                                     width: frame.width, height: frame.height)
+                    if self.glow.state == nil {
+                        self.pill.quietProgress = true
+                        self.pill.hide()
+                        self.glow.show(self.recorder.isRecording ? .listening : .typing, box: box)
+                    } else {
+                        self.glow.follow(box: box)
+                    }
+                }
+                try? await Task.sleep(for: .milliseconds(400))
+            }
+        }
+    }
+
+    private func endGlow() {
+        coordinator.replies?.holdForVoice("dictation", false)
+        glowFollow?.cancel()
+        glowFollow = nil
+        guard glow.state != nil else { return }
+        glow.hide()
+        pill.quietProgress = false
+    }
+
+    private func endConversationTurn(_ result: ConversationHeard) {
+        silenceGate = nil
+        stallWatch?.cancel()
+        stallWatch = nil
+        guard let wait = conversationWait else { return }
+        conversationWait = nil
+        wait.resume(returning: result)
     }
 
     // MARK: Voice macros
@@ -641,6 +1165,7 @@ final class DictationController {
         case .insert(let text, _):
             pill.show(.working(match.display.trimmingCharacters(in: .whitespaces)))
             lastInserted = nil
+            removePreview()
             let inserted = await insert(text, start: start, chat: false, isDraft: false,
                                         learn: .decide(learnFromFixes: false, learnFromWriting: false,
                                                        appAllowsLearning: false, surface: nil, keepNothing: true))
@@ -654,6 +1179,7 @@ final class DictationController {
             return true
         case .ask(let model, let prompt):
             guard start.context != nil, voice.canAsk() else { return false }
+            removePreview()
             coordinator.requestContextNow()
             try? await Task.sleep(for: .milliseconds(60))
             guard !Task.isCancelled else { return true }
@@ -679,10 +1205,6 @@ final class DictationController {
         return PromptModel.usable(settings.directPrompts, localOnly: LocalOnly.isOn(policy))
             .map(\.command).filter { !$0.isEmpty }
     }
-
-    /// The timings pill after each dictation is hidden from Settings (the user, 2026-12-02); flip
-    /// this to bring it back for testing. The saved switch is ignored while hidden.
-    private static let showsTimings = false
 
     private enum CleanupResult {
         case cleaned(String, via: String)
@@ -733,11 +1255,10 @@ final class DictationController {
 
     private func cleanupContext(start: Start, reference: (policy: AppPolicy, screen: String?)?, spellings: [String], traditional: Bool,
                                 settings: HunchSettings, policy: AppPolicy) -> DictationContext {
-        let dictation = settings.dictation
-        return buildContext(start: start, reference: start.keepNothing ? nil : reference?.screen,
-                            spellings: spellings, traditional: traditional,
-                            toggles: start.keepNothing ? Self.keepNothingToggles(dictation.context) : dictation.context,
-                            settings: settings, policy: policy)
+        buildContext(start: start, reference: start.keepNothing ? nil : reference?.screen,
+                     spellings: spellings, traditional: traditional,
+                     toggles: Self.contextSources(keepNothing: start.keepNothing),
+                     settings: settings, policy: policy)
     }
 
     /// While the user speaks: the clean-up prompt up to the transcript, read into the local writer's
@@ -751,8 +1272,9 @@ final class DictationController {
         guard dictation.cleanupEnabled, start.purpose == .dictate else { return }
         let (reference, policy, placeShape) = cleanupPlace(start)
         let chat = await chatPlan(start, shape: placeShape, reference: reference, policy: policy, settings: settings)
-        let traditional = dictation.context.languages && Self.prefersTraditional()
-        let spellings = dictation.context.learnedWords
+        let sources = Self.contextSources(keepNothing: start.keepNothing)
+        let traditional = sources.languages && Self.prefersTraditional()
+        let spellings = sources.learnedWords
             ? await learnedSpellings(for: start.context, learned: settings.learning.enabled) : []
         guard !Task.isCancelled, runs.isCurrent(start.run),
               let (writer, _, viaEndpoint) = pickWriter(useEndpoint: LocalOnly.endpointAllowed(policy), settings: settings),
@@ -823,6 +1345,30 @@ final class DictationController {
         return .fellBack("error")
     }
 
+    /// A short spoken summary of a long chat reply (voice conversation), from the on-device model only:
+    /// nil when there is no instruct model, it fails, or it takes longer than `timeout`. Never logs text.
+    func summarizeForSpeech(_ reply: String, timeout: Duration) async -> String? {
+        guard let (writer, _, _) = pickWriter(useEndpoint: false, settings: settings()) else { return nil }
+        var request = WriteRequest(id: RequestID(1), mode: .transform, source: reply, shape: .paragraph,
+                                   context: PromptInput(before: "", after: "", surface: .unknown, preferredLanguages: []))
+        request.instruction = SpokenSummary.instruction
+        let write = request
+        let text: String?? = try? await withThrowingTaskGroup(of: String?.self) { group in
+            group.addTask { try await writer.write(write) { _ in } }
+            group.addTask {
+                try await Task.sleep(for: timeout)
+                return nil
+            }
+            defer { group.cancelAll() }
+            return try await group.next() ?? nil
+        }
+        guard let text = text ?? nil else {
+            writer.cancelWrites()
+            return nil
+        }
+        return text
+    }
+
     /// Write for me's source: its endpoint when chosen and answering, else the Language Model (or the
     /// separate writing model). A base Language Model doesn't follow the rules well enough: none.
     private func pickWriter(useEndpoint: Bool, settings: HunchSettings)
@@ -849,6 +1395,12 @@ final class DictationController {
         }
         if toggles.screenNames, let screen {
             context.screenNames = DictationText.names(in: screen, limit: 30)
+            // Lowercase terms too ("kubectl", "csv"), as autocorrect keeps them (`ScreenWords`).
+            if let isMisspelled = coordinator.isMisspelled {
+                context.screenNames += DictationText.screenTerms(
+                    in: screen, words: ScreenWords(text: screen, isMisspelled: isMisspelled),
+                    names: context.screenNames, limit: 20)
+            }
         }
         if toggles.textBefore, let field {
             let before = String(field.before.suffix(400))
@@ -866,6 +1418,11 @@ final class DictationController {
             context.aboutMe = about.isEmpty ? nil : String(about.prefix(300))
         }
         return context
+    }
+
+    /// The cleanup's context sources: the defaults, or fewer where Hunch keeps nothing.
+    static func contextSources(keepNothing: Bool) -> DictationContextToggles {
+        keepNothing ? keepNothingToggles(DictationContextToggles()) : DictationContextToggles()
     }
 
     /// Where Hunch keeps nothing, the cleanup gets no field, screen, title, app or About me
@@ -929,24 +1486,28 @@ final class DictationController {
     /// clipboard) when focus moved to another field or the paste failed.
     /// `isDraft`: the text is the model's (a cleaned dictation), so learning skips the field while it is
     /// there; a macro result ("12") is not, and would match far too much.
-    private func insert(_ text: String, start: Start, chat: Bool, isDraft: Bool = true,
-                        learn: DictationLearning) async -> Bool {
+    /// `raw`: the transcript went in without cleanup, so its sentence-start capital may come off
+    /// mid-sentence (`names` keep theirs).
+    private func insert(_ text: String, start: Start, chat: Bool, isDraft: Bool = true, raw: Bool = false,
+                        names: Set<String> = [], learn: DictationLearning, effect: Bool = true,
+                        landed: (() -> Void)? = nil) async -> Bool {
+        insertsRunning += 1
+        defer { insertsRunning -= 1 }
         guard let origin = start.context else {
             return await insertBlind(text, start: start)
         }
-        coordinator.requestContextNow()
-        try? await Task.sleep(for: .milliseconds(60))
-        guard let latest = coordinator.latestContext,
-              latest.context.field.pid == origin.field.pid,
-              latest.context.field.elementHash == origin.field.elementHash else {
+        guard let latest = await freshRead(of: origin.field) else {
+            SuggestionCoordinator.perf("dictation insert: no read of the field, text on the clipboard")
             putOnClipboard(text)
             return false
         }
         let now = latest.context
         let reference = coordinator.dictationReference(context: now)
         let policy = reference.policy
-        let fitted = DictationText.fitted(text, after: now.before)
-        await playEffect(fitted, context: now, geometry: latest.geometry)
+        let screenNames = raw ? DictationText.names(in: reference.screen ?? "") : []
+        let fitted = DictationText.fitted(text, after: now.before, following: now.after, raw: raw,
+                                          names: names.union(screenNames))
+        if effect { await playEffect(fitted, context: now, geometry: latest.geometry) }
         // The effect player is shared: a run that was cancelled or replaced by a newer dictation
         // leaves it to the newer one.
         let isCurrent = { [weak self] in self?.runs.isCurrent(start.run) ?? false }
@@ -970,10 +1531,21 @@ final class DictationController {
         // Hold the clipboard until the field shows the text (a slow host pastes late). Esc or a new
         // dictation ends the wait: a cancelled sleep returns at once, so the loop would otherwise
         // spin on the main thread for the rest of the 3 s.
+        // `landed`: once the field shows the text, or `previewAfterPaste` after the paste if it isn't
+        // seen by then.
         let pasted = ContinuousClock.now
+        var landedCalled = landed == nil
+        let land = {
+            guard !landedCalled else { return }
+            landedCalled = true
+            landed?()
+        }
+        defer { if isCurrent() { land() } }
         while ContinuousClock.now - pasted < .seconds(3), !Task.isCancelled, isCurrent() {
+            if ContinuousClock.now - pasted >= Self.previewAfterPaste { land() }
             if let latest = coordinator.latestContext?.context, latest.capturedAt >= pasted,
                WriteRange.showsDraft(fitted, before: latest.before) {
+                land()
                 // The pasted text is in the field under the settled effect: take the effect down.
                 effects.hideAll()
                 inserter.releaseClipboard(restore: true)
@@ -993,6 +1565,35 @@ final class DictationController {
         inserter.releaseClipboard(restore: false)
         return true
     }
+
+    /// A read of `field` taken after now, waiting up to `freshReadLimit` for one. A busy host can leave
+    /// Accessibility unanswered for a moment, and the focus read then reports no field: that is waited
+    /// out, not taken as the focus having moved (it once put a long dictation on the clipboard). Nil
+    /// when the newest read is of another field, or none came in time.
+    private func freshRead(of field: FieldID) async -> (context: TextContext, geometry: CaretGeometry)? {
+        let asked = ContinuousClock.now
+        let deadline = asked + Self.freshReadLimit
+        coordinator.requestContextNow()
+        try? await Task.sleep(for: .milliseconds(60))
+        while true {
+            if let latest = coordinator.latestContext, latest.context.capturedAt >= asked {
+                let same = latest.context.field.pid == field.pid
+                    && latest.context.field.elementHash == field.elementHash
+                return same ? latest : nil
+            }
+            guard ContinuousClock.now < deadline, !Task.isCancelled else { break }
+            coordinator.requestContextNow()
+            try? await Task.sleep(for: .milliseconds(100))
+        }
+        // No fresh read: the last one still counts when it is of this field (as before the wait).
+        guard let latest = coordinator.latestContext, latest.context.field.pid == field.pid,
+              latest.context.field.elementHash == field.elementHash else { return nil }
+        return latest
+    }
+
+    /// Longest the insert waits for a read of the field (`freshRead`): longer than the focus reader's
+    /// cool-down after a few Accessibility timeouts in a row.
+    static let freshReadLimit: Duration = .seconds(4)
 
     /// Plays the pop-in on `text` at the caret, wrapped like the field, and waits until it settles
     /// (or a key or click cuts it short). Nothing plays with the effect off for dictation, None, or
@@ -1148,7 +1749,8 @@ final class DictationController {
                 NSSound.beep()
                 return
             }
-            let outcome = await inserter.insert(DictationText.fitted(text, after: context.before), into: context.app,
+            let outcome = await inserter.insert(DictationText.fitted(text, after: context.before,
+                                                                     following: context.after), into: context.app,
                                                 mode: .paste, chunkSize: 16)
             if case .failed = outcome { putOnClipboard(text) }
         }
@@ -1261,8 +1863,9 @@ final class DictationController {
     }
 }
 
-/// TESTING (remove later, see TODO.md): one line per dictation in dictation-test.log, with the raw
-/// and cleaned text, timings and which context switches were on, to compare runs.
+/// The dictation log (Privacy & Data → Diagnostics → Saved logs): one line per dictation with the raw
+/// and cleaned text, timings and which context sources the cleanup got. Written only with debug
+/// logging on, never where Hunch keeps nothing.
 struct DictationLog {
     var seconds: Double
     var model: String
@@ -1277,16 +1880,6 @@ struct DictationLog {
     var outcome = ""
     var inserted = false
     var shape: String?
-
-    /// "Whisper 0.8 s · cleanup 0.6 s · 312 context tokens".
-    var summary: String {
-        var parts: [String] = []
-        if let whisperMs { parts.append(String(format: "Whisper %.1f s", Double(whisperMs) / 1000)) }
-        if let cleanupMs { parts.append(String(format: "cleanup %.1f s", Double(cleanupMs) / 1000)) }
-        if let contextTokens { parts.append("\(contextTokens) context tokens") }
-        if outcome.hasPrefix("raw:") { parts.append(outcome) }
-        return parts.joined(separator: " · ")
-    }
 
     static var fileURL: URL { SavedLogKind.dictations.fileURL }
 

@@ -9,10 +9,17 @@ public enum AcceptedText {
     /// longer starts with it (deleted, edited, another field's text). A Chromium field's no-break
     /// spaces count as spaces.
     public static func prefixCount(before: String, accepted: String) -> Int? {
-        guard !accepted.isEmpty, before.count >= accepted.count else { return nil }
-        let norm = { (s: Substring) in s.replacingOccurrences(of: "\u{00A0}", with: " ") }
-        guard norm(before.prefix(accepted.count)) == norm(Substring(accepted)) else { return nil }
-        return accepted.count
+        guard !accepted.isEmpty else { return nil }
+        // One pass over the accepted text, never past it into the rest of the field.
+        func norm(_ c: Character) -> Character { c == "\u{00A0}" ? " " : c }
+        var i = before.startIndex
+        var n = 0
+        for a in accepted {
+            guard i < before.endIndex, norm(before[i]) == norm(a) else { return nil }
+            i = before.index(after: i)
+            n += 1
+        }
+        return n
     }
 
     /// The user has typed a word of their own after the taken suggestion (a letter or digit after it).

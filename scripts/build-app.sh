@@ -45,6 +45,8 @@ ditto "$ROOT/Resources/AppIcons" "$APP/Contents/Resources/AppIcons"
 cp "$ROOT/THIRD-PARTY-NOTICES.md" "$APP/Contents/Resources/THIRD-PARTY-NOTICES.md"
 # The welcome tour's intro video (made by scripts/intro-video/make.sh).
 cp "$ROOT"/Resources/Intro/intro-*.mp4 "$APP/Contents/Resources/"
+# Silero voice activity detection (whisper.cpp's ggml copy) for voice conversation turns.
+cp "$ROOT"/Resources/VAD/ggml-silero-*.bin "$APP/Contents/Resources/"
 cp "$BIN_DIR/HunchApp" "$APP/Contents/MacOS/Hunch"
 ditto "$ROOT/Vendor/llama.xcframework/macos-arm64_x86_64/llama.framework" "$APP/Contents/Frameworks/llama.framework"
 ditto "$ROOT/Vendor/whisper.xcframework/macos-arm64_x86_64/whisper.framework" "$APP/Contents/Frameworks/whisper.framework"

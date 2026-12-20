@@ -48,3 +48,36 @@ public struct EmptyFieldStart: Codable, Equatable, Sendable {
         CGRect(x: field.minX + left, y: field.maxY - top - caretHeight, width: 1, height: caretHeight)
     }
 }
+
+/// The empty-field starts learned so far, per app or site and field shape (a composer's start isn't
+/// a search box's in the same app). Pure: the app saves `starts` whenever `note` keeps a new one.
+public struct EmptyFieldStartBook: Equatable, Sendable {
+    /// Most starts kept: past it, one (any) is forgotten to make room, not every start learned so far.
+    public static let capacity = 256
+
+    public private(set) var starts: [String: EmptyFieldStart]
+
+    public init(_ starts: [String: EmptyFieldStart] = [:]) {
+        self.starts = starts
+    }
+
+    public static func key(bundleID: String, urlHost: String?, field: CGRect) -> String {
+        bundleID + "|" + (urlHost ?? "") + "|" + EmptyFieldStart.sizeClass(of: field)
+    }
+
+    public subscript(key: String) -> EmptyFieldStart? { starts[key] }
+
+    /// Keeps `start` for `key`; true when it was kept (save the book then). A measured start never
+    /// replaces one the host gave, and a move of under a point isn't worth keeping.
+    public mutating func note(_ start: EmptyFieldStart, for key: String) -> Bool {
+        let old = starts[key]
+        if old?.fromHost == true, start.fromHost != true { return false }
+        if let old, abs(old.left - start.left) < 1, abs(old.top - start.top) < 1,
+           abs(old.caretHeight - start.caretHeight) < 1 { return false }
+        if starts.count > Self.capacity, let drop = starts.keys.first(where: { $0 != key }) {
+            starts[drop] = nil
+        }
+        starts[key] = start
+        return true
+    }
+}

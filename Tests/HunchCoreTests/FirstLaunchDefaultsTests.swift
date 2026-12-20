@@ -10,7 +10,6 @@ struct FirstLaunchDefaultsTests {
         #expect(s.dictation.speechModel == nil && s.writeShapes == WriteShapeLibrary(custom: [.aiImagePrompts]))
         #expect(s.onboardingCompletedVersion == nil)
         #expect(!s.debugLogging)
-        #expect(!s.dictation.showTimings)
     }
 
     @Test func tunedChoices() {

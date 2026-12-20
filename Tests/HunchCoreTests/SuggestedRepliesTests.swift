@@ -73,7 +73,8 @@ import Testing
 
     private func offers(_ c: TextContext, featureOn: Bool = true, suggestionsOn: Bool = true,
                         policy: AppPolicy = .default) -> Bool {
-        SuggestedRepliesGate.mayOffer(featureOn: featureOn, suggestionsOn: suggestionsOn, context: c, policy: policy)
+        SuggestedRepliesGate.mayOffer(featureOn: featureOn, suggestionsOn: suggestionsOn, screenGlobally: true, context: c,
+                                      policy: policy)
     }
 
     @Test func onlyInAnEmptyFieldWithEverythingOn() {
@@ -87,12 +88,12 @@ import Testing
 
     @Test func perAppSwitchKeepsRepliesOut() {
         #expect(!offers(context(), policy: AppPolicy(suggestedRepliesAllowed: false)))
-        #expect(SuggestedRepliesGate.whyNot(featureOn: true, suggestionsOn: true, context: context(),
+        #expect(SuggestedRepliesGate.whyNot(featureOn: true, suggestionsOn: true, screenGlobally: true, context: context(),
                                             policy: AppPolicy(suggestedRepliesAllowed: false)) == "replies off for this app")
     }
 
     @Test func whyNotNeverSaysTheText() {
-        #expect(SuggestedRepliesGate.whyNot(featureOn: true, suggestionsOn: true, context: context("secret"),
+        #expect(SuggestedRepliesGate.whyNot(featureOn: true, suggestionsOn: true, screenGlobally: true, context: context("secret"),
                                             policy: .default) == "field has text (6 characters, no placeholder, no label)")
     }
 
@@ -248,6 +249,17 @@ import Testing
         #expect(SpeakerLabel.nextTurnStart(in: "Theme: dark") == nil)
         #expect(SpeakerLabel.stripLeading("Me:") == "Me:")
     }
+
+    @Test func headingsInsideAMessageAreNotSpeakers() {
+        // 2026-12-19: a line of their message that looks like a label is not a new speaker.
+        let screen = "Me: which one?\nThem: Soft Dome.\nOne additional thought: animate it.\nNote: keep it subtle."
+        #expect(SpeakerLabel.labels(inScreen: screen) == ["Me", "Them"])
+        #expect(SpeakerLabel.nextTurnStart(in: "sounds good. One additional thought: no",
+                                           labels: SpeakerLabel.labels(inScreen: screen)) == nil)
+        // A name still counts once, and any label seen twice stays as before.
+        #expect(SpeakerLabel.labels(inScreen: "Me: hi\nSam Rivera: hey").contains("Sam Rivera"))
+        #expect(SpeakerLabel.labels(inScreen: "Me: hi\nUpdate: one\nUpdate: two").contains("Update"))
+    }
 }
 
 @Test func keepFirstDropsRepliesThatDidNotFit() {
@@ -323,4 +335,61 @@ import Testing
     // Echoing their newest line, and short replies, stay.
     #expect(ReplyGuard.filter(["hahaha"], screen: "Me: and then it fell over\nThem: hahaha").kept == ["hahaha"])
     #expect(ReplyGuard.filter(["ok"], screen: "Them: ok\nThem: see you at 5").kept == ["ok"])
+}
+
+/// 2026-12-19, Claude desktop: the bubble offered the assistant's closing question back.
+@Test func replyGuardDropsASentenceLiftedOutOfTheirMessage() {
+    let screen = """
+    Me: can we be any faster?
+    Them: The gap comes from waiting for a pause. A faster recognizer could fill it. Want me to add it as a setting so you can compare?
+    """
+    let r = ReplyGuard.filter(["Want me to add it as a setting so you can compare?", "Yes, add it as a setting"], screen: screen)
+    #expect(r.kept == ["Yes, add it as a setting"])
+    // Restating their yes/no question without the question mark is an answer.
+    #expect(ReplyGuard.filter(["Add it as a setting so I can compare."],
+                              screen: "Them: Should I add it as a setting so you can compare?").kept.count == 1)
+}
+
+@Test func replyLengthCurveGrowsPastTheFreeWords() {
+    let c = ReplyLengthCurve(freeWords: 4, perWord: 0.6, power: 1.5)
+    #expect(c.endBonus(words: 4) == 0)
+    #expect(c.endBonus(words: 5) > 0)
+    #expect(c.endBonus(words: 9) > 2 * c.endBonus(words: 6))
+    #expect(ReplyLengthCurve.words(inLastLine: "Sure, see you\nI can bring the board") == 5)
+    #expect(ReplyLengthCurve.words(inLastLine: "好的我馬上到") == 3)
+    #expect(ReplyLengthCurve.endsReply(Array("\n".utf8)[...]))
+    #expect(ReplyLengthCurve.endsReply(Array(" !".utf8)[...]))
+    #expect(!ReplyLengthCurve.endsReply(Array(" the".utf8)[...]))
+}
+
+/// 2026-12-19, a Chinese work chat: the replies described the task instead of answering.
+@Test func replyGuardDropsChineseTaskTalk() {
+    let r = ReplyGuard.filter(["好的，我會幫你找出最新的訊息並根據你的指示生成最可能的", "目標訊息： \"加到 wheniwork\"",
+                               "要求： 回覆這個訊息", "好的，我晚點加"], screen: "Them: 新员工记得帮我加到 wheniwork哦")
+    #expect(r.kept == ["好的，我晚點加"])
+}
+
+@Test func replyRepeatingWhatIJustSaidIsDropped() {
+    let screen = "Alex Morgan: are we still on for tonight?\nMe: Sounds good, see you at 6\nAlex Morgan: wait which place?"
+    let mine = ReplyGuard.myNewestLine(screen)
+    #expect(mine == ["Sounds good, see you at 6"])
+    let r = ReplyGuard.filter(["Sounds good, see you at 6!", "The taco place on Main"], screen: screen, mine: mine)
+    #expect(r.kept == ["The taco place on Main"])
+    // Without it, as before.
+    #expect(ReplyGuard.filter(["Sounds good, see you at 6!"], screen: screen).kept.count == 1)
+    #expect(ReplyGuard.myNewestLine("Alex Morgan: hi").isEmpty)
+}
+
+@Test func finishedExchangeInALabeledChat() {
+    #expect(ReplyGuard.finishedExchange("Alex Morgan: can you send the file?\nMe: Sent!\nAlex Morgan: ok thanks!"))
+    #expect(ReplyGuard.finishedExchange("Me: see you at 6\nAlex Morgan: See ya \u{1F44B}"))
+    #expect(ReplyGuard.finishedExchange("Me: done\nAlex Morgan: \u{1F44D}"))
+    #expect(ReplyGuard.finishedExchange("Me: on my way\nAlex Morgan: okk thanksss"))
+    // A real message, several of theirs, nothing of mine before, or no labels: not judged finished.
+    #expect(!ReplyGuard.finishedExchange("Me: done\nAlex Morgan: thanks! can you also send the slides?"))
+    #expect(!ReplyGuard.finishedExchange("Me: done\nAlex Morgan: ok\nAlex Morgan: one more thing"))
+    #expect(!ReplyGuard.finishedExchange("Alex Morgan: thanks"))
+    #expect(!ReplyGuard.finishedExchange("ok thanks"))
+    // The newest message is mine: that's `newestIsMine`'s case, not this one.
+    #expect(!ReplyGuard.finishedExchange("Alex Morgan: thanks\nMe: np"))
 }

@@ -23,6 +23,20 @@ public enum NeverTouch {
         return kind(of: lastChunk(of: text), forSpacing: forSpacing) != nil
     }
 
+    /// Suggestions wait: the caret sits right after a link, email, path, identifier or code in prose,
+    /// or inside code, where a ghost of prose would only be in the way. A field that holds nothing but
+    /// the token (an address bar, a file name box) is left as it is: there the token is the whole input.
+    public static func suggestionsWait(before text: String) -> Bool {
+        if insideCode(text) { return true }
+        guard let last = text.last, !last.isWhitespace else { return false }
+        let chunk = lastChunk(of: text)
+        guard text.dropLast(chunk.count).contains(where: { !$0.isWhitespace }) else { return false }
+        switch kind(of: chunk) {
+        case .url, .email, .path, .identifier, .code: return true
+        default: return false
+        }
+    }
+
     /// The whitespace-free chunk at the end of `text`.
     public static func lastChunk(of text: String) -> String {
         var start = text.endIndex

@@ -74,6 +74,51 @@ import Testing
         #expect(DictationText.fitted("name", after: "(") == "name")
     }
 
+    @Test func fitsMidSentence() {
+        // The caret before a word: a space after, and no period when the sentence carries on. (The
+        // result is only the inserted text; the field keeps its own words around it.)
+        #expect(DictationText.fitted("Really nice.", after: "a ", following: "day") == "Really nice ")
+        #expect(DictationText.fitted("really nice", after: "a", following: "day") == " really nice ")
+        #expect(DictationText.fitted("done.", after: "all ", following: " now") == "done")
+        // The next word starts a sentence or a name: the period stays, a space is still added.
+        #expect(DictationText.fitted("We're done.", after: "", following: "Then") == "We're done. ")
+        #expect(DictationText.fitted("Wait...", after: "", following: "now") == "Wait... ")
+        // Nothing after, a line break or punctuation after: as before.
+        #expect(DictationText.fitted("Done.", after: "", following: "") == "Done.")
+        #expect(DictationText.fitted("Done.", after: "", following: "\nnext") == "Done.")
+        #expect(DictationText.fitted("well", after: "", following: ", then") == "well")
+        #expect(DictationText.fitted("我們", after: "", following: "走吧") == "我們")
+    }
+
+    @Test func rawTranscriptLosesItsSentenceCapitalMidSentence() {
+        #expect(DictationText.fitted("Tomorrow at noon.", after: "see you", raw: true) == " tomorrow at noon.")
+        #expect(DictationText.fitted("Then we left", after: "first,", raw: true) == " then we left")
+        // Only the raw path, and only inside a sentence.
+        #expect(DictationText.fitted("Tomorrow at noon.", after: "see you") == " Tomorrow at noon.")
+        #expect(DictationText.fitted("Tomorrow at noon.", after: "Done.", raw: true) == " Tomorrow at noon.")
+        #expect(DictationText.fitted("Tomorrow at noon.", after: "", raw: true) == "Tomorrow at noon.")
+        // "I", acronyms, inner capitals and known names keep theirs.
+        #expect(DictationText.fitted("I think so", after: "and", raw: true) == " I think so")
+        #expect(DictationText.fitted("I'm in", after: "and", raw: true) == " I'm in")
+        #expect(DictationText.fitted("NASA called", after: "and", raw: true) == " NASA called")
+        #expect(DictationText.fitted("iOS works", after: "and", raw: true) == " iOS works")
+        #expect(DictationText.fitted("Alex said yes", after: "and", raw: true, names: ["Alex Morgan"])
+                == " Alex said yes")
+        #expect(DictationText.fitted("Alex said yes", after: "and", raw: true, names: ["Alex"]) == " Alex said yes")
+    }
+
+    @Test func lowercaseTermsFromTheScreen() {
+        let screen = "Run kubectl apply on the csv export. Kubernetes reads kubectl config; Alex Morgan owns nginx."
+        let known: Set<String> = ["run", "apply", "on", "the", "export", "reads", "config", "owns"]
+        let words = ScreenWords(text: screen, isMisspelled: { !known.contains($0) })
+        let names = DictationText.names(in: screen)
+        let terms = DictationText.screenTerms(in: screen, words: words, names: names)
+        #expect(terms.contains("kubectl"))
+        // Capitalized names are names() business; everyday words aren't terms.
+        #expect(!terms.contains("kubernetes") && !terms.contains("alex") && !terms.contains("the"))
+        #expect(DictationText.screenTerms(in: screen, words: .empty, names: names).isEmpty)
+    }
+
     @Test func namesFromTitlesAndScreens() {
         #expect(DictationText.names(in: "Re: Q3 Roadmap with Alex Morgan — Inbox") == ["Q3 Roadmap", "Alex Morgan"])
         let screen = "Hi Jordan, the Hunch build for iOS is ready. Jordan said GPT-5 runs fine on the M4. "

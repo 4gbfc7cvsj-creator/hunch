@@ -96,6 +96,61 @@ import Testing
         #expect(d.answer(" again").presented == [" again"])
     }
 
+    @Test func conversationChangedRequestsAgain() {
+        var d = Driver()
+        d.type("Hello")
+        d.answer("   ")  // nothing to show
+        let out = d.send(.conversationChanged)
+        #expect(out.requests.count == 1)
+        #expect(d.answer(" there").presented == [" there"])
+    }
+
+    @Test func conversationChangedKeepsAVisibleGhost() {
+        var d = Driver()
+        d.show(" world", after: "Hello")
+        let out = d.send(.conversationChanged)
+        #expect(out.isEmpty)
+        #expect(d.session.visibleGhost?.remaining == " world")
+        // Tab still takes it.
+        #expect(!d.send(.accept(.word, WordUnitOptions())).inserts.isEmpty)
+    }
+
+    @Test func atATokenNothingIsAsked() {
+        var d = Driver()
+        let ctx = Fixture.context("see https://example.com/do")
+        let out = d.send(.context(ctx, Fixture.geometry, midLineEnabled: false, atToken: true))
+        #expect(out.requests.isEmpty)
+        #expect(d.send(.conversationChanged).requests.isEmpty)
+        // A space after the link: prose again.
+        #expect(d.type("see https://example.com/docs ").requests.count == 1)
+    }
+
+    @Test func atATokenAGhostBeingTypedThroughStays() {
+        var d = Driver()
+        d.show("example.com/docs", after: "see https://")
+        let out = d.send(.context(Fixture.context("see https://ex"), Fixture.geometry, midLineEnabled: false,
+                                  atToken: true))
+        #expect(out.presented == ["ample.com/docs"])
+        #expect(out.requests.isEmpty)
+    }
+
+    @Test func atATokenAnOlderAnswerDoesNotLand() {
+        var d = Driver()
+        d.type("see the")
+        let old = d.lastRequest!
+        d.send(.context(Fixture.context("see the_"), Fixture.geometry, midLineEnabled: false, atToken: true))
+        #expect(d.send(.result(id: old.id, text: "_config file", requestContext: old.context)).isEmpty)
+    }
+
+    @Test func conversationChangedWaitsOutAnEscapePause() {
+        var d = Driver()
+        d.show(" world", after: "Hello")
+        d.send(.escape(pauseBriefly: true))
+        d.type("Hello")
+        #expect(d.send(.conversationChanged).requests.isEmpty)
+        #expect(d.session.pausedUntil != nil)
+    }
+
     @Test func blockedAndFocusLostHideAndCancel() {
         var d = Driver()
         d.show(" world", after: "Hello")

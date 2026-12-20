@@ -120,6 +120,16 @@ public struct AutoCategories: Sendable, Equatable {
         "net.kovidgoyal.kitty", "org.alacritty", "com.github.wez.wezterm", "com.cmuxterm.app",
     ]
 
+    /// The web browsers in the built-in Browsers category (also `Seeds.browsers`, HunchPolicy).
+    public static let browserApps = [
+        "com.apple.Safari", "com.apple.SafariTechnologyPreview", "org.mozilla.firefox",
+        "org.mozilla.firefoxdeveloperedition", "org.mozilla.nightly", "com.google.Chrome",
+        "com.google.Chrome.beta", "com.google.Chrome.dev", "com.google.Chrome.canary", "com.brave.Browser",
+        "com.microsoft.edgemac", "company.thebrowser.Browser", "com.vivaldi.Vivaldi", "com.operasoftware.Opera",
+        "org.chromium.Chromium", "com.kagi.kagimacOS", "app.zen-browser.zen", "org.torproject.torbrowser",
+        "com.duckduckgo.macos.browser", "ai.perplexity.comet",
+    ]
+
     /// Bundle ID -> category name.
     public var apps: [String: String]
     /// Host pattern (exact host or `*.suffix`) -> category name.
@@ -178,7 +188,10 @@ public struct AutoCategories: Sendable, Equatable {
             ],
             sites: ["mail.google.com", "chat.google.com", "outlook.live.com", "outlook.office.com",
                     "outlook.office365.com", "*.slack.com", "teams.microsoft.com", "app.zoom.us", "linkedin.com",
-                    "mail.proton.me", "app.fastmail.com", "mail.zoho.com", "mail.superhuman.com"])
+                    "mail.proton.me", "app.fastmail.com", "mail.zoho.com", "mail.superhuman.com",
+                    // Google Docs, Slides and Drawings: Hunch finds the caret there from the screen
+                    // (job 121), which the Browsers category leaves off for sites it doesn't know.
+                    "docs.google.com"])
         add(CategoryNames.chats,
             apps: [
                 "com.apple.MobileSMS",                              // Messages
@@ -198,6 +211,9 @@ public struct AutoCategories: Sendable, Equatable {
                     "web.wechat.com", "wx.qq.com", "app.element.io", "instagram.com"])
         // Same IDs as `Seeds.terminals` (HunchPolicy), which a test keeps in step.
         add(CategoryNames.terminals, apps: terminalApps, sites: [])
+        // Sites with no category follow their browser: Browsers keeps unknown sites from reading the
+        // screen, learning or using personal info until the user puts them in a category.
+        add(CategoryNames.browsers, apps: browserApps, sites: [])
         return AutoCategories(apps: apps, sites: sites)
     }()
 }
@@ -208,8 +224,9 @@ public enum CategoryNames {
     public static let work = "Work"
     public static let chats = "Chats"
     public static let terminals = "Terminals"
+    public static let browsers = "Browsers"
     public static let `private` = "Private"
-    public static let presets = [ai, work, chats, terminals, `private`]
+    public static let presets = [ai, work, chats, terminals, browsers, `private`]
 
     /// The preset this name refers to (case-insensitive), if any.
     public static func preset(_ name: String) -> String? {

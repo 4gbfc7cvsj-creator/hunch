@@ -7,10 +7,19 @@ import Testing
 }
 
 @Suite struct DictationSettingsTests {
-    @Test func olderSettingsWithTheRemovedLogSwitchStillDecode() throws {
-        let old = try JSONDecoder().decode(DictationSettings.self,
-                                           from: Data(#"{"showTimings":false,"keepLog":true}"#.utf8))
-        #expect(!old.showTimings)
+    @Test func olderSettingsWithTheRemovedTestingSwitchesStillDecode() throws {
+        let old = try JSONDecoder().decode(DictationSettings.self, from: Data(
+            #"{"showTimings":false,"keepLog":true,"context":{"aboutMe":true},"preset":"light"}"#.utf8))
+        #expect(old.preset == .light && old.cleanupEnabled)
+        // The removed keys are not written back.
+        let saved = try #require(String(data: JSONEncoder().encode(old), encoding: .utf8))
+        #expect(!saved.contains("showTimings") && !saved.contains("context") && !saved.contains("keepLog"))
+    }
+
+    @Test func cleanupContextSourcesAreFixed() {
+        let d = DictationContextToggles()
+        #expect(d.learnedWords && d.titleNames && d.screenNames && d.textBefore && d.appType && d.languages)
+        #expect(!d.aboutMe)
     }
 
     @Test func dictationPrivacyRefusesSecurePlaces() {
@@ -121,12 +130,12 @@ import Testing
     @Test func defaultsAndOldFiles() throws {
         let d = DictationSettings()
         #expect(d.shortcut == DictationSettings.defaultShortcut && d.cleanupEnabled && d.preset == .standard)
-        #expect(d.context.learnedWords && !d.context.aboutMe)
         // A file without the key, or with partial keys, takes the defaults for what's missing.
-        let partial = try JSONDecoder().decode(DictationSettings.self,
-                                               from: Data(#"{"preset":"light","context":{"aboutMe":true}}"#.utf8))
-        #expect(partial.preset == .light && partial.context.aboutMe && partial.context.textBefore)
+        let partial = try JSONDecoder().decode(DictationSettings.self, from: Data(#"{"preset":"light"}"#.utf8))
+        #expect(partial.preset == .light && partial.cleanupEnabled)
         #expect(partial.shortcut == DictationSettings.defaultShortcut)
+        // Show words as you speak is on unless turned off.
+        #expect(d.liveWords && partial.liveWords)
         // A cleared shortcut survives a round trip.
         var cleared = d
         cleared.shortcut = nil

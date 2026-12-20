@@ -79,6 +79,13 @@ private struct AboutContent: View {
             credit("12dicts", "by Alan Beale, public domain. Frequency bands for everyday words.")
             credit("AGID", "by Kevin Atkinson. Plurals and verb forms (uses WordNet 1.6, Princeton University).")
             credit("SCOWL", "by Kevin Atkinson. Keeps only ordinary lowercase words.")
+            Text("Hunch's list of first names and places, which autocorrect leaves as typed, is built from:")
+                .padding(.top, 4)
+            credit("GeoNames", "geonames.org, CC BY 4.0. Cities, countries and regions.")
+            credit("Baby names", "US Social Security Administration (public domain); Office for National "
+                   + "Statistics, England and Wales (Open Government Licence v3.0); Statistics Canada "
+                   + "(Open Government Licence – Canada).")
+            credit("Wikidata", "CC0. First names by country.")
             Button("License Notices…", action: showNotices)
                 .searchAnchor("about.licenses")
         }

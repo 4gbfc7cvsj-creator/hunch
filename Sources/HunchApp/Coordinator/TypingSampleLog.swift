@@ -115,7 +115,7 @@ final class TypingSampleLog {
                   !token.contains("/"), !token.contains("@") else { continue }
             if token.contains(where: { $0.isNumber || $0 == ";" || $0 == "," }) { return true }
             let word = token.filter { $0.isLetter || $0 == "'" }
-            if word.count >= 2, spellChecker.isMisspelled(word, languages: Locale.preferredLanguages) { return true }
+            if word.count >= 2, spellChecker.isMisspelled(word, languages: SpellLanguages.current) { return true }
         }
         return false
     }

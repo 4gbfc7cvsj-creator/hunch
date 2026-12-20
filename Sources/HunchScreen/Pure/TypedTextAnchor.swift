@@ -23,9 +23,10 @@ public struct TypedTextAnchor: Sendable, Equatable, Codable {
         self.rightLimitMargin = rightLimitMargin
     }
 
-    /// Finite numbers and a positive size (a saved anchor from a damaged file is dropped).
+    /// Finite numbers and a plausible size (a saved anchor from a damaged file is dropped).
     public var isValid: Bool {
         startOffset.isFinite && baselineOffset.isFinite && pointSize.isFinite && pointSize > 0
+            && pointSize <= TemplateMatch.maximumPointSize
             && (rightLimitMargin?.isFinite ?? true)
     }
 

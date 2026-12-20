@@ -102,9 +102,13 @@ public protocol LanguageModelSession: AnyObject {
     var isCancellationRequested: Bool { get }
     /// Prompt tokens the session actually kept in sequence 0 (after a successful or failed sync).
     var retainedPromptTokens: [TokenID] { get }
+    /// The model this session runs, so a job can tell it was framed for another one (a model swap
+    /// queued ahead of it). nil when unknown (test fakes): no check.
+    var modelEntryID: ModelEntryID? { get }
 }
 
 extension LanguageModelSession {
+    public var modelEntryID: ModelEntryID? { nil }
     /// Sessions that can't report what they kept (test fakes) report nothing; callers then fall
     /// back to a conservative prefix.
     public var retainedPromptTokens: [TokenID] { [] }

@@ -13,6 +13,10 @@ public struct ReplyRequest: Sendable, Equatable {
     /// Replies the user sent to messages like this one before (learned replies), best first: the
     /// prompt names them so the model offers them when they still fit.
     public var learned: [String] = []
+    /// The soft length rule applied while writing (`ReplyLengthCurve`); nil writes to the prompt's length only.
+    public var lengthCurve: ReplyLengthCurve? = ReplyLengthCurve.current
+    /// The kind of message being answered (`ReplyKind`), when the model was sure of it: its instructions join the prompt.
+    public var kind: ReplyKind?
     public init(minWords: Int, maxWords: Int) {
         self.minWords = minWords
         self.maxWords = max(minWords, maxWords)
@@ -172,9 +176,10 @@ public struct ReplyPicker: Sendable, Equatable {
 
 /// When suggested replies may be asked for in a field: everything that must hold besides the pause.
 public enum SuggestedRepliesGate {
-    public static func mayOffer(featureOn: Bool, suggestionsOn: Bool, context: TextContext, policy: AppPolicy) -> Bool {
+    public static func mayOffer(featureOn: Bool, suggestionsOn: Bool, screenGlobally: Bool,
+                                context: TextContext, policy: AppPolicy) -> Bool {
         guard featureOn, suggestionsOn, policy.enabled, policy.suggestedRepliesAllowed, !policy.secureExcluded,
-              policy.screenContextAllowed else {
+              policy.screenContextOn(globally: screenGlobally) else {
             return false
         }
         // A shell prompt, a selection or an input method's marked text: not a reply.
@@ -187,13 +192,14 @@ public enum SuggestedRepliesGate {
     /// Why replies may not be offered (`mayOffer` is false), for perf.log: never the field's text,
     /// only which gate, and for a field that looks empty but holds characters, their code points
     /// when none is a letter or digit (an editor's invisible placeholder).
-    public static func whyNot(featureOn: Bool, suggestionsOn: Bool, context: TextContext, policy: AppPolicy) -> String {
+    public static func whyNot(featureOn: Bool, suggestionsOn: Bool, screenGlobally: Bool,
+                              context: TextContext, policy: AppPolicy) -> String {
         if !featureOn { return "feature off" }
         if !suggestionsOn { return "suggestions off here" }
         if !policy.enabled { return "app off" }
         if !policy.suggestedRepliesAllowed { return "replies off for this app" }
         if policy.secureExcluded { return "secure field" }
-        if !policy.screenContextAllowed { return "screen context not allowed here" }
+        if !policy.screenContextOn(globally: screenGlobally) { return "screen context off here" }
         if context.metadata.surface == .shell { return "shell prompt" }
         if context.selectionLength > 0 { return "selection" }
         if context.hasMarkedText { return "marked text" }
@@ -324,7 +330,7 @@ public enum ReplyGuard {
     static let taskTalk: [String] = [
         #"\breference material\b"#, #"\bsuggest(ed|ion)?s?\s+repl"#, #"\bhere are\b.*\brepl"#,
         #"\b(the )?(last|newest|latest) message (from|in|on)\b"#, #"\bin my voice\b"#, #"\bup to (three|3) repl"#,
-        #"参考材料|參考(資料|材料)|请提供|請提供|根据您的指示|根據您的指示|建议(的)?回[复覆]|建議(的)?回[復覆]"#,
+        #"参考材料|參考(資料|材料)|请提供|請提供|根[据據][您你]的指示|建议(的)?回[复覆]|建議(的)?回[復覆]|最新的(消息|訊息|讯息)|生成.{0,6}回[复覆復]|目[标標](消息|訊息|讯息)|^要求[:：]|[这這]个任[务務]|這個任務"#,
     ]
 
     /// Which of their lines a parrot is checked against (job 59, reply-parrot).
@@ -341,8 +347,10 @@ public enum ReplyGuard {
     /// Lines kept for `newestMessage`: room for a message's last paragraph plus an app's footer.
     static let messageLines = 12
 
-    /// `replies` without task talk and without parrots of their newest message.
-    public static func filter(_ replies: [String], screen: String?,
+    /// `replies` without task talk and without parrots of their newest message. `mine`: what the writer
+    /// last said (their last "Me:" line, the last message Hunch saw them send): a reply that says it again
+    /// is dropped too.
+    public static func filter(_ replies: [String], screen: String?, mine: [String] = [],
                               parrot check: ParrotCheck = .newestMessage) -> (kept: [String], dropped: [String]) {
         let recent = newestLines(screen ?? "")
         // Further up their newest message, only sentence-length lines count: the short lines there are
@@ -355,6 +363,9 @@ public enum ReplyGuard {
         let earlier = labeledLines(screen ?? "").dropFirst()
         let choice = recent.contains { ($0.contains("?") || $0.contains("？"))
             && ($0.lowercased().contains(" or ") || $0.contains("還是") || $0.contains("还是")) }
+        // Their newest message's sentences of four words or more, for `lifted`.
+        let sentences = check == .newestLines ? [] : (recent + newestMessage(screen ?? ""))
+            .flatMap(ReplyQuestion.sentences).filter { words($0) >= 4 }
         var kept: [String] = [], dropped: [String] = []
         for r in replies {
             let lower = r.lowercased()
@@ -369,11 +380,75 @@ public enum ReplyGuard {
             // An exact copy of an earlier short line of theirs ("gottt ittty" back, under their newer question):
             // a stale echo. Echoing their newest line ("hahaha" → "hahaha") stays a fine reply.
             let stale = bigrams(r).count >= 3 && earlier.contains { letters($0) == letters(r) }
-            let parrot = !choice && bigrams(r).count >= 3 && (recent.contains(where: echoes) || older.contains(where: echoes))
+            // A sentence lifted out of a longer line of theirs ("Want me to add it as a setting so you can
+            // compare?" back from the end of their answer, 2026-12-19): the line as a whole is too unlike it.
+            // Short option lines ("Sheet over grid (Recommended)") are choices a reply may copy: a plain
+            // sentence counts from six words, a question copied back as a question from four.
+            let lifted = sentences.contains { s in
+                (asks ? isQuestion(s) : !isQuestion(s) && words(s) >= 6) && jaccard(r, s) >= 0.7
+            }
+            let parrot = !choice && bigrams(r).count >= 3
+                && (recent.contains(where: echoes) || older.contains(where: echoes) || lifted)
                 || stale
-            if talk || parrot { dropped.append(r) } else { kept.append(r) }
+            // Saying again what the writer just said ("Sounds good, see you at 6" twice).
+            let repeatsMine = bigrams(r).count >= 3 && mine.contains { words($0) >= 3 && jaccard(r, $0) >= 0.6 }
+            if talk || parrot || repeatsMine { dropped.append(r) } else { kept.append(r) }
         }
         return (kept, dropped)
+    }
+
+    /// The writer's newest line on screen ("Me: …", label taken off), or none.
+    public static func myNewestLine(_ screen: String) -> [String] {
+        for raw in screen.split(separator: "\n").reversed() {
+            let line = raw.trimmingCharacters(in: .whitespaces)
+            guard line.hasPrefix("Me:") else { continue }
+            let text = line.dropFirst(3).trimmingCharacters(in: .whitespaces)
+            return text.isEmpty ? [] : [text]
+        }
+        return []
+    }
+
+    /// Closers that end an exchange: nothing waits for a reply after them.
+    static let closers: Set<String> = [
+        "ok", "okay", "k", "kk", "ok thanks", "ok thank you", "okay thanks", "okay thank you", "thanks", "thank you",
+        "thx", "ty", "tysm", "thanks so much", "thank you so much", "cool", "cool thanks", "great thanks",
+        "perfect thanks", "sounds good", "sounds good thanks", "got it", "got it thanks", "will do", "np",
+        "no problem", "no worries", "you too", "same to you", "see you", "see ya", "see you then", "see you soon",
+        "bye", "bye bye", "goodnight", "good night", "night", "nite", "ttyl", "talk soon", "talk later",
+        "later", "cheers", "noted", "done", "great", "perfect", "awesome", "nice", "lol", "haha",
+    ]
+
+    /// A finished exchange in a labeled chat (job: 47 of 200 "no reply" moments): the writer spoke,
+    /// then the newest message from the other side only closes it ("ok thanks!", "see you then", a lone
+    /// emoji). Unlabeled screens are never judged.
+    public static func finishedExchange(_ screen: String) -> Bool {
+        var theirs: String?
+        for raw in screen.split(separator: "\n").reversed() {
+            let line = raw.trimmingCharacters(in: .whitespaces)
+            guard !line.isEmpty else { continue }
+            if line.hasPrefix("Me:") { return theirs.map(isCloser) ?? false }
+            guard let colon = line.firstIndex(of: ":"), line.distance(from: line.startIndex, to: colon) <= 30,
+                  line[..<colon].first?.isUppercase == true, !line[..<colon].contains(where: \.isNumber) else {
+                // A line without a label: part of a message, a time or a status line.
+                if theirs == nil { continue } else { return false }
+            }
+            // Only one message of theirs after mine: several are more than a closer.
+            if theirs != nil { return false }
+            theirs = line[line.index(after: colon)...].trimmingCharacters(in: .whitespaces)
+        }
+        return false
+    }
+
+    static func isCloser(_ message: String) -> Bool {
+        let letters = message.lowercased().unicodeScalars.filter {
+            CharacterSet.letters.contains($0) || $0 == " " || $0 == "'"
+        }
+        let text = String(String.UnicodeScalarView(letters)).split(separator: " ").joined(separator: " ")
+        // A lone emoji or reaction ("👍", "❤️"): closes it too.
+        if text.isEmpty { return message.unicodeScalars.contains { $0.properties.isEmoji && $0.value > 0x238C } }
+        // Stretched closers: "okk", "thanksss", "byeee".
+        let squeezed = String(text.reduce(into: [Character]()) { out, c in if out.last != c || c == " " { out.append(c) } })
+        return closers.contains(text) || closers.contains(squeezed)
     }
 
     /// The newest speaker's last three lines with text: not mine ("Me: …"), speaker label taken off.
@@ -531,5 +606,77 @@ public enum ReplyGate {
         }
         let y = Double(exp(yes)), n = Double(exp(no))
         return y + n > 0 ? y / (y + n) : 0.5
+    }
+}
+
+/// Quick replies' own length rule (2026-12-19): no fixed word count, but past `freeWords` each further
+/// word makes ending the reply there (a line break or a sentence end) more likely, so most replies land
+/// at 3–5 words and a long one gets through only when the model is very sure of it. Applied while the
+/// reply is written (`LocalWriter.decode`), as a log-probability bonus on the tokens that end a reply.
+/// Spec: docs/features/quick-replies-polish-results-20261219.md.
+public struct ReplyLengthCurve: Sendable, Equatable {
+    /// Words written with no pressure to stop.
+    public var freeWords: Int
+    /// Bonus (nats) to ending the reply after the first word past `freeWords`…
+    public var perWord: Float
+    /// …growing as (words past `freeWords`) ^ `power`.
+    public var power: Float
+
+    public init(freeWords: Int, perWord: Float, power: Float) {
+        self.freeWords = freeWords
+        self.perWord = perWord
+        self.power = power
+    }
+
+    public static let standard = ReplyLengthCurve(freeWords: 4, perWord: 0.6, power: 1.5)
+
+    /// `HUNCH_REPLY_LENGTH`: "off", or "free,perWord,power" (for the eval); else `standard`.
+    public static var current: ReplyLengthCurve? {
+        guard let raw = ProcessInfo.processInfo.environment["HUNCH_REPLY_LENGTH"] else { return standard }
+        if raw == "off" { return nil }
+        let parts = raw.split(separator: ",").compactMap { Float($0) }
+        guard parts.count == 3 else { return standard }
+        return ReplyLengthCurve(freeWords: Int(parts[0]), perWord: parts[1], power: parts[2])
+    }
+
+    /// The curve for replies to this kind of message: picking a listed option copies its words, so a
+    /// long option isn't cut ("a) Every known browser automatically on every install").
+    public func forKind(_ kind: ReplyKind?) -> ReplyLengthCurve {
+        guard kind == .choice else { return self }
+        return ReplyLengthCurve(freeWords: max(freeWords, 10), perWord: perWord, power: power)
+    }
+
+    /// The bonus to ending the reply after `words` words.
+    public func endBonus(words: Int) -> Float {
+        let over = words - freeWords
+        return over <= 0 ? 0 : perWord * pow(Float(over), power)
+    }
+
+    /// Words in the reply being written: the text after the last line break. Han, kana and hangul
+    /// characters count as half a word each (a Chinese reply of 8 characters reads like 4 words).
+    public static func words(inLastLine text: Substring) -> Int {
+        let line = text.split(separator: "\n", omittingEmptySubsequences: false).last ?? ""
+        var spaced = 0, wide = 0, inWord = false
+        for scalar in line.unicodeScalars {
+            if isWide(scalar) { wide += 1; inWord = false; continue }
+            if CharacterSet.whitespaces.contains(scalar) { inWord = false; continue }
+            if !inWord, CharacterSet.alphanumerics.contains(scalar) { spaced += 1; inWord = true }
+        }
+        return spaced + wide / 2
+    }
+
+    static func isWide(_ s: Unicode.Scalar) -> Bool {
+        switch s.value {
+        case 0x3040...0x30FF, 0x3400...0x4DBF, 0x4E00...0x9FFF, 0xAC00...0xD7AF, 0xF900...0xFAFF: return true
+        default: return false
+        }
+    }
+
+    /// Whether a token's text ends a reply: it holds a line break, or it is only sentence-end
+    /// punctuation (".", "!", "?", "…", "。", "！", "？", optionally with a space).
+    public static func endsReply(_ bytes: ArraySlice<UInt8>) -> Bool {
+        if bytes.contains(UInt8(ascii: "\n")) { return true }
+        let text = String(decoding: bytes, as: UTF8.self).trimmingCharacters(in: .whitespaces)
+        return !text.isEmpty && text.allSatisfy { ".!?…。！？".contains($0) }
     }
 }

@@ -14,9 +14,10 @@ public enum DictationPreset: String, Codable, Sendable, CaseIterable {
     case polished
 }
 
-/// TESTING (remove when the Dictation settings get their real design, see TODO.md): one switch per
-/// context source the cleanup prompt can get, to compare quality and speed.
-public struct DictationContextToggles: Codable, Sendable, Equatable {
+/// Which context sources the cleanup prompt gets: all but About me by default, fewer where Hunch keeps
+/// nothing. Not a setting (the per-source testing switches are gone); each source still follows its
+/// own setting and the app's settings (Screen Awareness, Personal info).
+public struct DictationContextToggles: Sendable, Equatable {
     /// Learned words (and words added by hand) as preferred spellings, for whisper and the cleanup.
     public var learnedWords: Bool
     /// Names and terms taken from the window title (an email subject, a document name).
@@ -42,18 +43,6 @@ public struct DictationContextToggles: Codable, Sendable, Equatable {
         self.languages = languages
         self.aboutMe = aboutMe
     }
-
-    public init(from decoder: Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        let d = DictationContextToggles()
-        learnedWords = try c.decodeIfPresent(Bool.self, forKey: .learnedWords) ?? d.learnedWords
-        titleNames = try c.decodeIfPresent(Bool.self, forKey: .titleNames) ?? d.titleNames
-        screenNames = try c.decodeIfPresent(Bool.self, forKey: .screenNames) ?? d.screenNames
-        textBefore = try c.decodeIfPresent(Bool.self, forKey: .textBefore) ?? d.textBefore
-        appType = try c.decodeIfPresent(Bool.self, forKey: .appType) ?? d.appType
-        languages = try c.decodeIfPresent(Bool.self, forKey: .languages) ?? d.languages
-        aboutMe = try c.decodeIfPresent(Bool.self, forKey: .aboutMe) ?? d.aboutMe
-    }
 }
 
 public struct DictationSettings: Codable, Sendable, Equatable {
@@ -65,30 +54,32 @@ public struct DictationSettings: Codable, Sendable, Equatable {
     /// Run the transcript through the language model before inserting it.
     public var cleanupEnabled: Bool
     public var preset: DictationPreset
-    public var context: DictationContextToggles
-    /// TESTING (remove later, see TODO.md): show the timings in the pill after inserting.
-    public var showTimings: Bool
     /// Watch dictated text for the user's fixes and learn them (the word, and a replace rule).
     public var learnFromFixes: Bool
     /// After dictated text goes in, the pill offers Boost for a few seconds: Write for me polishes
     /// the paragraphs the dictation touched.
     public var boostAfterDictation: Bool
+    /// Each phrase is typed into the field when the user pauses, then replaced by the cleaned text.
+    public var liveWords: Bool
+    /// With live words: Apple's on-device recognizer shows rough words at once, replaced by Whisper's
+    /// at each pause (the user's trial, 2026-12-19).
+    public var instantWords: Bool
 
     public static let defaultShortcut = KeyChord(keyCode: 50, modifiers: 0x100000 | 0x20000)
 
     public init(enabled: Bool = true, shortcut: KeyChord? = DictationSettings.defaultShortcut,
                 speechModel: String? = nil, cleanupEnabled: Bool = true, preset: DictationPreset = .standard,
-                context: DictationContextToggles = DictationContextToggles(), showTimings: Bool = true,
-                learnFromFixes: Bool = true, boostAfterDictation: Bool = true) {
+                learnFromFixes: Bool = true, boostAfterDictation: Bool = true, liveWords: Bool = true,
+                instantWords: Bool = false) {
         self.enabled = enabled
         self.shortcut = shortcut
         self.speechModel = speechModel
         self.cleanupEnabled = cleanupEnabled
         self.preset = preset
-        self.context = context
-        self.showTimings = showTimings
         self.learnFromFixes = learnFromFixes
         self.boostAfterDictation = boostAfterDictation
+        self.liveWords = liveWords
+        self.instantWords = instantWords
     }
 
     public init(from decoder: Decoder) throws {
@@ -100,10 +91,10 @@ public struct DictationSettings: Codable, Sendable, Equatable {
         speechModel = try c.decodeIfPresent(String.self, forKey: .speechModel)
         cleanupEnabled = try c.decodeIfPresent(Bool.self, forKey: .cleanupEnabled) ?? d.cleanupEnabled
         preset = (try? c.decodeIfPresent(DictationPreset.self, forKey: .preset)) ?? d.preset
-        context = (try? c.decodeIfPresent(DictationContextToggles.self, forKey: .context)) ?? d.context
-        showTimings = try c.decodeIfPresent(Bool.self, forKey: .showTimings) ?? d.showTimings
         learnFromFixes = try c.decodeIfPresent(Bool.self, forKey: .learnFromFixes) ?? d.learnFromFixes
         boostAfterDictation = try c.decodeIfPresent(Bool.self, forKey: .boostAfterDictation) ?? d.boostAfterDictation
+        liveWords = try c.decodeIfPresent(Bool.self, forKey: .liveWords) ?? d.liveWords
+        instantWords = try c.decodeIfPresent(Bool.self, forKey: .instantWords) ?? d.instantWords
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -113,15 +104,15 @@ public struct DictationSettings: Codable, Sendable, Equatable {
         try c.encodeIfPresent(speechModel, forKey: .speechModel)
         try c.encode(cleanupEnabled, forKey: .cleanupEnabled)
         try c.encode(preset, forKey: .preset)
-        try c.encode(context, forKey: .context)
-        try c.encode(showTimings, forKey: .showTimings)
         try c.encode(learnFromFixes, forKey: .learnFromFixes)
         try c.encode(boostAfterDictation, forKey: .boostAfterDictation)
+        try c.encode(liveWords, forKey: .liveWords)
+        try c.encode(instantWords, forKey: .instantWords)
     }
 
     private enum CodingKeys: String, CodingKey {
-        case enabled, shortcut, speechModel, cleanupEnabled, preset, context, showTimings, learnFromFixes,
-             boostAfterDictation
+        // Older files may also hold "context" and "showTimings" (removed testing switches): ignored.
+        case enabled, shortcut, speechModel, cleanupEnabled, preset, learnFromFixes, boostAfterDictation, liveWords, instantWords
     }
 }
 

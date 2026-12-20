@@ -69,7 +69,6 @@ extension HunchSettings {
 
         // Diagnostics: all off.
         s.debugLogging = false
-        s.dictation.showTimings = false
         return s
     }
 }

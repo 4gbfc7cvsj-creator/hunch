@@ -859,6 +859,8 @@ public struct HunchSettings: Codable, Sendable, Equatable {
     /// The voice instruction shortcut (Settings → Shortcuts); only registered while
     /// `experimentalVoiceInstructions` is on.
     public var voiceInstruction = VoiceInstructionSettings()
+    /// EXPERIMENTAL voice conversation mode (Settings → Dictation): read replies aloud, answer by voice.
+    public var conversation = ConversationSettings()
 
     public init(enabled: Bool = true, completionsEnabledByDefault: Bool = true,
                 escapeBehavior: EscapeBehavior = .dismissAndPauseBriefly, engine: EngineKind = .local, modelsFolderPath: String? = nil,

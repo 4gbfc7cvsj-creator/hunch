@@ -164,7 +164,7 @@ func runScreenSummaryCommand(_ args: [String]) async -> Int32 {
         await host.unload()
         try (rows.joined(separator: "\n") + "\n").write(toFile: out, atomically: true, encoding: .utf8)
         let sorted = times.sorted()
-        func pct(_ p: Double) -> Double { sorted.isEmpty ? 0 : sorted[min(sorted.count - 1, Int(Double(sorted.count - 1) * p))] }
+        func pct(_ p: Double) -> Double { percentile(sorted, p) ?? 0 }  // nearest-rank, as elsewhere
         printErr(String(format: "screen-summary: %d summaries in %@; median %.0f ms, p90 %.0f ms, max %.0f ms",
                         rows.count, out, pct(0.5), pct(0.9), sorted.last ?? 0))
         return ExitCode.ok

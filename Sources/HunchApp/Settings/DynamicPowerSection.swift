@@ -91,6 +91,12 @@ struct DynamicPowerSection: View {
         return nil
     }
 
+    /// The Efficiency picker's selection: the saved pick while it is installed, else "" (Automatic).
+    static func shown(_ saved: String?, among installed: [String]) -> String {
+        guard let saved, installed.contains(saved) else { return "" }
+        return saved
+    }
+
     /// One item of a picker, from its `DynamicPickerItems.Item`.
     @ViewBuilder private func itemView(_ item: DynamicPickerItems.Item, label: (String) -> String,
                                        catalog: [CatalogRow]) -> some View {
@@ -164,7 +170,10 @@ struct DynamicPowerSection: View {
                                                  canAddFiles: model.canDownload)
             Picker("", selection: Binding<String>(
                 get: {
-                    efficiency ? (dynamic.languageEfficiencyModel ?? "") : (model.selected?.relativePath ?? "")
+                    // A pick that is no longer installed (removed outside Hunch) shows as Automatic, which is
+                    // what applies (`DynamicPower.efficiencyModel` falls back to the smallest).
+                    efficiency ? Self.shown(dynamic.languageEfficiencyModel, among: options.map(\.relativePath))
+                        : (model.selected?.relativePath ?? "")
                 },
                 set: { tag in
                     if handleAction(tag, use: .autocomplete, efficiency: efficiency) { return }
@@ -218,7 +227,10 @@ struct DynamicPowerSection: View {
                                              recommended: catalog.map { ($0.id, Self.progress($0)) },
                                              canAddFiles: false, huggingFace: false)
         Picker("", selection: Binding<String>(
-            get: { efficiency ? (dynamic.speechEfficiencyModel ?? "") : (model.effectiveSpeechModel ?? "") },
+            get: {
+                efficiency ? Self.shown(dynamic.speechEfficiencyModel, among: downloaded.map(\.id))
+                    : (model.effectiveSpeechModel ?? "")
+            },
             set: { id in
                 if handleAction(id, use: .speechToText, efficiency: efficiency) { return }
                 if efficiency {

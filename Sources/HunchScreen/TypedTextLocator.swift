@@ -24,7 +24,8 @@ public final class TypedTextLocator: Sendable {
                        known: TypedTextAnchor?, ownPid: pid_t) async -> TypedCaretLook? {
         guard CGPreflightScreenCaptureAccess(), !IsSecureEventInputEnabled(),
               TypedTextAnchor.isEligible(before: before),
-              field.width >= TextCalibrationProbe.minStripWidth, field.height > 6 else {
+              field.width >= TextCalibrationProbe.minStripWidth, field.height > 6,
+              [field.minX, field.minY, field.maxX, field.maxY].allSatisfy({ $0.isFinite && abs($0) < 1e6 }) else {
             DrawDebugLog.note("locate skipped: access=\(CGPreflightScreenCaptureAccess()) field=\(DrawDebugLog.fmt(field))")
             return nil
         }
@@ -36,7 +37,7 @@ public final class TypedTextLocator: Sendable {
         let sizes: [CGFloat]
         if let reported = hint?.pointSize {
             sizes = TemplateMatch.candidateSizes(reported: reported, caretHeight: reported)
-        } else if let size = known?.pointSize {
+        } else if let size = known?.pointSize, size > 1, size <= TemplateMatch.maximumPointSize {
             sizes = stride(from: size - 1, through: size + 1, by: 0.25).map { $0 }
         } else {
             sizes = TemplateMatch.locateSizes(fieldHeight: min(field.height, 40))

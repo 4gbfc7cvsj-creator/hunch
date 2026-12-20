@@ -94,6 +94,8 @@ struct ShortcutsPane: View {
                 .searchAnchor("shortcuts.dictation")
                 VoiceInstructionShortcutRow(model: model)
                 .searchAnchor("shortcuts.voiceInstruction")
+                ConversationShortcutRow(model: model)
+                .searchAnchor("shortcuts.conversation")
             } footer: {
                 FooterText("Tips: Click a field and press the keys. Delete clears it, Esc cancels. Letters, numbers, Space and Return need ⌃, ⌥ or ⌘.")
             }

@@ -70,6 +70,7 @@ func entry() async -> Int32 {
     case "replay": return await runReplayCommand(rest)
     case "app-screen": return runAppScreenCommand(rest)
     case "screen-log": return runScreenLogCommand(rest)
+    case "ax-screen": return runAXScreenCommand(rest)
     case "interface-review": return runInterfaceReviewCommand(rest)
     case "history-cases": return await runHistoryCasesCommand(rest)
     case "capture-cases": return await runCaptureCasesCommand(rest)

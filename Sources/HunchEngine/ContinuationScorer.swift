@@ -9,8 +9,8 @@ extension LocalCompletionEngine: ContinuationScoring {
     /// continuation starts with the framer's required prefix (the healed trailing space).
     public func scoreContinuations(_ request: CompletionRequest, continuations: [String]) async throws -> [Float]? {
         guard !continuations.isEmpty else { return [] }
-        guard case .ready(_, let profile) = await host.state() else { return nil }
-        lastProfile.withLock { $0 = profile }
+        guard case .ready(let entry, let profile) = await host.state() else { return nil }
+        remember(profile, for: entry)
         let framer = registry.framer(for: profile, override: framerOverride)
         let input = request.input
         let budget = promptTokenBudget

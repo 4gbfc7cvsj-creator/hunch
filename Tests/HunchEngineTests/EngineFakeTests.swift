@@ -19,6 +19,8 @@ final class FakeSession: LanguageModelSession, @unchecked Sendable {
 
     var vocabulary: any VocabularyTable { NoVocabulary() }
     var maxParallelSequences: Int { 1 }
+    /// The model this session stands for; nil (the default) skips the engine's model check.
+    var modelEntryID: ModelEntryID?
     var reuseCapability: ReuseCapability = .trimSuffix
     var isCancellationRequested = false
     var cached: [TokenID] = []
@@ -187,6 +189,38 @@ final class Collected: @unchecked Sendable {
         #expect(try await engine.complete(makeRequest(2, before: "Hi")) { _ in }.path == .cold)
         host.loadState = .releasedIdle(ModelEntryID(relativePath: "fake.gguf"))
         #expect(try await engine.complete(makeRequest(3, before: "Hi")) { _ in }.path == .cold)
+    }
+
+    /// Code review tier 3 #5: a request that read `.ready(old)` before a gentle swap, then ran on the new
+    /// model, gives up instead of sending the old model's prompt format; the next request frames for the new one.
+    @Test func requestFramedForTheOldModelGivesUpAfterASwap() async throws {
+        let old = ModelEntryID(relativePath: "fake.gguf"), new = ModelEntryID(relativePath: "other.gguf")
+        let host = FakeHost(profile: baseProfile)
+        host.session.modelEntryID = old
+        let engine = LocalCompletionEngine(host: host, search: { ScriptedSearch(text: " there") })
+        _ = try await engine.complete(makeRequest(1, before: "Hi")) { _ in }
+        let swapped = FakeSession()
+        swapped.modelEntryID = new
+        host.session = swapped  // the load ran ahead of this job; the host state still says the old model
+        await #expect(throws: CancellationError.self) {
+            _ = try await engine.complete(makeRequest(2, before: "Hi")) { _ in }
+        }
+        var instruct = baseProfile
+        instruct.isInstruct = true
+        host.loadState = .ready(new, instruct)
+        #expect(try await engine.complete(makeRequest(3, before: "Hi")) { _ in }.outcome == .show(" there"))
+    }
+
+    @Test func reloadOfTheSameModelStillRuns() async throws {
+        let entry = ModelEntryID(relativePath: "fake.gguf")
+        let host = FakeHost(profile: baseProfile)
+        host.session.modelEntryID = entry
+        let engine = LocalCompletionEngine(host: host, search: { ScriptedSearch(text: " there") })
+        _ = try await engine.complete(makeRequest(1, before: "Hi")) { _ in }
+        let reloaded = FakeSession()
+        reloaded.modelEntryID = entry  // memory pressure freed it; the job reloaded the same model
+        host.session = reloaded
+        #expect(try await engine.complete(makeRequest(2, before: "Hi")) { _ in }.path == .cold)
     }
 
     /// Regression (2026-10-16): the model was idle-released before the engine's first request, so

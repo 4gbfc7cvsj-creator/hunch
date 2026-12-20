@@ -260,10 +260,14 @@ public enum TemplateMatch {
                     let s = correlation(drawn, ink, width: width, height: height, box: box, dx: cx, dy: cy)
                     if s > score { score = s; dx = cx; dy = cy; fraction = cy == row.shift ? row.fraction : 0 }
                 }
+                // A shift that pushes the text wholly off the capture can't have matched it (and its
+                // rows would be an empty range).
+                let r0 = max(0, tight.minY + dy), r1 = min(height - 1, tight.maxY + dy)
+                guard r0 <= r1 else { continue }
                 let start = locatePad + Double(dx)
                 // Mean ink over the text's own pixels vs the gap after it (skipping the host's caret,
                 // a pixel or two right of the text).
-                let rows = max(0, tight.minY + dy)...min(height - 1, tight.maxY + dy)
+                let rows = r0...r1
                 let textInk = meanInk(ink, width: width, rows: rows, columns: (tight.minX + dx)...(tight.maxX + dx))
                 let gapStart = penEnd + dx + Int((1.5 * Double(scale)).rounded()) + 1
                 let gapEnd = min(width - 1, penEnd + dx + trail * 2)
@@ -329,7 +333,9 @@ public enum TemplateMatch {
             for i in 0..<values.count { values[i] = Float(abs(Int(gray[i]) - background)) }
             self.gray = gray
             self.values = values
-            if let span = rowColumns.map({ max(0, $0.lowerBound)...min(width - 1, $0.upperBound) }), span.count >= 8 {
+            let lo = max(0, rowColumns?.lowerBound ?? 0), hi = min(width - 1, rowColumns?.upperBound ?? -1)
+            if rowColumns != nil, hi - lo + 1 >= 8 {
+                let span = lo...hi
                 self.rows = (0..<height).map { row in
                     var s: Float = 0
                     for col in span { s += values[row * width + col] }
@@ -411,10 +417,15 @@ public enum TemplateMatch {
         return peaks.sorted { $0.score > $1.score }.prefix(count).map(\.shift)
     }
 
+    /// Largest point size any search here considers.
+    public static let maximumPointSize: CGFloat = 200
+
     /// Candidate sizes: ±25% around the reported size (or one derived from the caret height),
     /// in steps of about 2%.
     public static func candidateSizes(reported: CGFloat?, caretHeight: CGFloat) -> [CGFloat] {
-        let center = reported.flatMap { $0 > 3 ? $0 : nil } ?? max(6, caretHeight * 0.8)
+        // A size past `maximumPointSize` (or not finite) is a broken report, not a font size.
+        let center = reported.flatMap { $0 > 3 && $0 <= maximumPointSize ? $0 : nil }
+            ?? min(maximumPointSize, max(6, caretHeight.isFinite ? caretHeight * 0.8 : 6))
         var out: [CGFloat] = [(center * 4).rounded() / 4]
         var s = center * 0.75
         while s <= center * 1.25 + 0.001 {

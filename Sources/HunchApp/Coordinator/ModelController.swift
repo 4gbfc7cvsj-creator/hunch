@@ -392,7 +392,7 @@ final class ModelController {
         // Typo check: hide suggestions after a misspelled word (English and other spaced scripts;
         // CJK is skipped); preface echoes of the framer's own header are suppressed.
         let post = DefaultPostProcessor(spellChecker: spellChecker,
-                                        spellLanguages: Locale.preferredLanguages,
+                                        spellLanguages: SpellLanguages.current,
                                         prefaceTexts: DocumentFramer.prefacePhrases)
         engine = LocalCompletionEngine(host: host, postProcessor: post,
                                        promptTokenBudget: Self.promptBudget(contextTokens: options.contextTokens),

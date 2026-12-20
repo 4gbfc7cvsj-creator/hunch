@@ -25,9 +25,31 @@ public enum SpeakerLabel {
         let nameLines = counts.filter { !sideLabels.contains($0.key) && !headerWords.contains($0.key.lowercased()) }
         let chat = counts.keys.contains { sideLabels.contains($0) }
             || (nameLines.count >= 2 && nameLines.values.reduce(0, +) >= 3)
-        let names = counts.filter { (chat || $0.value >= 2) && !headerWords.contains($0.key.lowercased()) }.map(\.key)
+        // A name seen on one line only must read as a name: "One additional thought: you could…" or "Note: …" inside
+        // someone's message is not a new speaker (the user, 2026-12-19).
+        let names = counts.filter {
+            (chat || $0.value >= 2) && !headerWords.contains($0.key.lowercased()) && ($0.value >= 2 || readsAsName($0.key))
+        }.map(\.key)
         return sideLabels.union(names)
     }
+
+    /// Every word starts with a capital ("Jordan Lee", not "One additional thought"), and a single word is not a
+    /// common heading ("Note", "Update", "Pros").
+    static func readsAsName(_ label: String) -> Bool {
+        let words = label.split(separator: " ")
+        guard words.allSatisfy({ $0.first?.isUppercase == true }) else { return false }
+        return !(words.count == 1 && headingWords.contains(label.lowercased()))
+    }
+
+    /// One-word headings that start lines inside a message, never a sender.
+    static let headingWords: Set<String> = [
+        "note", "notes", "update", "edit", "ps", "pss", "tip", "tips", "warning", "important", "summary",
+        "example", "examples", "question", "questions", "answer", "answers", "pros", "cons", "step", "steps",
+        "result", "results", "option", "options", "reason", "reasons", "problem", "solution", "fix", "issue",
+        "todo", "done", "next", "status", "goal", "goals", "context", "idea", "ideas", "plan", "why", "how",
+        "what", "when", "where", "who", "recommendation", "verdict", "conclusion", "background", "source",
+        "sources", "caveat", "bonus", "also", "however", "translation", "output", "input", "error",
+    ]
 
     /// The label a screen line starts with, if it has one shaped like a speaker label.
     public static func lineLabel(_ line: Substring) -> String? {

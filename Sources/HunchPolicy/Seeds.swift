@@ -30,16 +30,9 @@ public enum Seeds {
         "company.thebrowser.Browser", "com.vivaldi.Vivaldi", "com.operasoftware.Opera", "org.chromium.Chromium",
         "com.tinyspeck.slackmacgap", "com.hnc.Discord", "notion.id", "md.obsidian", "com.anthropic.claudefordesktop",
     ]
-    /// Web browsers: known apps, so one Hunch adds by itself keeps the general settings (its sites under
-    /// No category follow it) instead of starting off (`UncategorizedApps`).
-    public static let browsers: [String] = [
-        "com.apple.Safari", "com.apple.SafariTechnologyPreview", "org.mozilla.firefox",
-        "org.mozilla.firefoxdeveloperedition", "org.mozilla.nightly", "com.google.Chrome",
-        "com.google.Chrome.beta", "com.google.Chrome.dev", "com.google.Chrome.canary", "com.brave.Browser",
-        "com.microsoft.edgemac", "company.thebrowser.Browser", "com.vivaldi.Vivaldi", "com.operasoftware.Opera",
-        "org.chromium.Chromium", "com.kagi.kagimacOS", "app.zen-browser.zen", "org.torproject.torbrowser",
-        "com.duckduckgo.macos.browser", "ai.perplexity.comet",
-    ]
+    /// Web browsers: known apps in the built-in Browsers category, so one Hunch adds by itself doesn't
+    /// start off (`UncategorizedApps`); its sites under No category follow it.
+    public static let browsers: [String] = AutoCategories.browserApps
     /// Tab passes through in Mail header rows; header detection itself lives in HunchFocus.
     public static let mail: [String] = ["com.apple.mail"]
     /// Precise bounds queries move focus or scroll here (design §11): the caret is estimated

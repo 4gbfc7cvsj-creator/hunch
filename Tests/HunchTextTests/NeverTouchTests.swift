@@ -232,3 +232,27 @@ struct NeverTouchPathTests {
         #expect(fix("soon .\(nb)")?.misspelled == "soon .\(nb)")
     }
 }
+
+@Suite struct SuggestionsWaitTests {
+    @Test func waitsAtTokensInProse() {
+        #expect(NeverTouch.suggestionsWait(before: "see https://example.com/do"))
+        #expect(NeverTouch.suggestionsWait(before: "write to alex@example.co"))
+        #expect(NeverTouch.suggestionsWait(before: "it's in ~/Documents/no"))
+        #expect(NeverTouch.suggestionsWait(before: "call fetchUser"))
+        #expect(NeverTouch.suggestionsWait(before: "set max_tokens"))
+        #expect(NeverTouch.suggestionsWait(before: "run `git sta"))
+        // Inside code, even after a space.
+        #expect(NeverTouch.suggestionsWait(before: "run `git status "))
+    }
+
+    @Test func proseAndWholeFieldTokensAsBefore() {
+        #expect(!NeverTouch.suggestionsWait(before: "see you tomor"))
+        #expect(!NeverTouch.suggestionsWait(before: "see https://example.com "))
+        #expect(!NeverTouch.suggestionsWait(before: "the NASA"))
+        #expect(!NeverTouch.suggestionsWait(before: "thanks @alex"))
+        #expect(!NeverTouch.suggestionsWait(before: ""))
+        // The field is only the token (an address bar, a file name box): left as it is.
+        #expect(!NeverTouch.suggestionsWait(before: "example.com/docs"))
+        #expect(!NeverTouch.suggestionsWait(before: "  https://example.com/do"))
+    }
+}

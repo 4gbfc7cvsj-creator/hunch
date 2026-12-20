@@ -41,6 +41,8 @@ final class WriteForMeController: WriteForMePanelDelegate {
     /// Reads the field once with wider limits (nil when it can't): for a paragraph longer than the
     /// usual read window.
     private let readWider: (FieldID, ContextLimits) async -> TextContext?
+    /// Dictation is putting text in (clipboard staged): Write for me waits, the mirror of dictation's `writeBusy`.
+    private let dictationBusy: () -> Bool
 
     private let panel = WriteForMePanel()
 
@@ -94,7 +96,8 @@ final class WriteForMeController: WriteForMePanelDelegate {
          ownInputsOpen: @escaping (Bool) -> Void, downloadModel: @escaping () -> Void,
          setWritingModel: @escaping () -> Void,
          selectAroundCaret: @escaping (FieldID, Int, Int, String) async -> String? = { _, _, _, _ in "unsupported" },
-         readWider: @escaping (FieldID, ContextLimits) async -> TextContext? = { _, _ in nil }) {
+         readWider: @escaping (FieldID, ContextLimits) async -> TextContext? = { _, _ in nil },
+         dictationBusy: @escaping () -> Bool = { false }) {
         self.coordinator = coordinator
         self.router = router
         self.models = models
@@ -108,6 +111,7 @@ final class WriteForMeController: WriteForMePanelDelegate {
         self.setWritingModel = setWritingModel
         self.selectAroundCaret = selectAroundCaret
         self.readWider = readWider
+        self.dictationBusy = dictationBusy
         panel.delegate = self
         panel.highlights = { [weak self] text in
             guard let original = self?.target?.range.source else { return [] }
@@ -134,7 +138,7 @@ final class WriteForMeController: WriteForMePanelDelegate {
         guard !panel.isVisible, !starting else { return }
         // The last draft is still going in (delete, paste, clipboard held): a second flow would share the
         // clipboard staging and could save the draft as "the user's clipboard".
-        guard !inserting else {
+        guard !inserting, !dictationBusy() else {
             NSSound.beep()
             return
         }
@@ -210,6 +214,7 @@ final class WriteForMeController: WriteForMePanelDelegate {
         let early = VoiceInstructionRoute.atDelivery(target: .field, panelOpenNow: panel.isVisible,
                                                      writeBusyNow: isBusy, selectedText: nil)
         if case .refuse = early { return early }
+        if dictationBusy() { return .refuse(.busy) }
         starting = true
         defer { starting = false }
         coordinator.requestContextNow()
@@ -382,6 +387,13 @@ final class WriteForMeController: WriteForMePanelDelegate {
                     return
                 }
                 if viaEndpoint { router.noteSuccess(use) }
+                // The model spoke as an AI, not as the writer: not offered (as for suggestions).
+                if DraftVoiceGuard.selfIdentifies(raw, before: target.range.textBefore,
+                                                  request: source + " " + (target.instruction ?? "")) {
+                    finishedDraft = number
+                    panel.showError("The draft spoke as an AI, not as you. Try again or refine the request.")
+                    return
+                }
                 finishedDraft = number
                 let (split, gaps) = splitsGaps ? DraftGaps.split(raw) : (raw, nil)
                 let text = fitScript(split)

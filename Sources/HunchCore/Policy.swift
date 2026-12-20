@@ -68,7 +68,8 @@ public struct AppPolicy: Codable, Sendable, Equatable {
     public var wakeChromiumAX: Bool
     public var injectionChunkSize: Int?
     public var omitSurfaceContext: Bool
-    /// Per-app switch for screen context (only effective when the global opt-in is on).
+    /// Per-app switch for screen context: with the global switch on, off here turns it off; with it
+    /// off, only an app's own On turns it on (`screenContextOn(globally:)`).
     public var screenContextAllowed: Bool
     /// Per-app switch for learning from the user's writing (only effective when learning is on).
     public var learningAllowed: Bool
@@ -144,6 +145,16 @@ public struct AppPolicy: Codable, Sendable, Equatable {
     /// An app Hunch hasn't listed yet that will start with everything off: its field is read only to
     /// notice typing and list it in Settings → Apps; nothing else runs (`UncategorizedApps`).
     public var listsOnTyping = false
+    /// Screen context was turned On for this app or site itself (its own row in Settings → Apps, or
+    /// the Screen card), not by a category or a built-in rule: screen context then works here even
+    /// with the global Screen switch off.
+    public var screenContextSetOnHere = false
+
+    /// Whether screen context is in effect here: the global Screen switch on and screen context not
+    /// turned off here, or turned On here itself (`screenContextSetOnHere`).
+    public func screenContextOn(globally: Bool) -> Bool {
+        screenContextAllowed && (globally || screenContextSetOnHere)
+    }
 
     public init(enabled: Bool = true, secureExcluded: Bool = false, customInstructions: String? = nil,
                 insertion: InsertionMode = .unicodeEvents, acceptWordKey: AcceptKey = .shortcuts,

@@ -409,4 +409,26 @@ private func bias(_ pairs: [(String, Float)], strength: Float = 1) -> LearnedBia
         #expect(try bonus(" Sam", after: ["note"], next: "Sam") == 0)
         #expect(try bonus(" Sam", after: ["note"], next: " Sam") > 0)  // with its space it still starts
     }
+
+    // A learned word is not rewarded for a longer word that merely starts with it: the token must end
+    // the entry or carry on with a word boundary (code review, untested `CompiledBias` paths).
+    @Test func entryIsNotPaidForALongerWordStartingWithIt() throws {
+        #expect(try bonus(" an", after: [" Thanks"], next: " another") == 0)
+        #expect(try bonus(" a", after: [" Thanks"], next: " avid") == 0)
+        #expect(try bonus(" a", after: [" Thanks"], next: " apple") == 0)
+    }
+
+    @Test func entryIsPaidWhenItEndsTheTokenOrABoundaryFollows() throws {
+        #expect(try bonus(" an", after: [" Thanks"], next: " an") > 0)
+        #expect(try bonus(" an", after: [" Thanks"], next: " an,") > 0)
+        #expect(try bonus(" a", after: [" Thanks"], next: " a") > 0)
+    }
+
+    @Test func aLongerEntryStillPaysItsShareForItsOwnStart() throws {
+        // The other direction is progress, not a different word: " he" is the start of " hearing".
+        let he = try bonus(" hearing", after: [" Thanks"], next: " he")
+        let hea = try bonus(" hearing", after: [" Thanks"], next: " hea")
+        #expect(he > 0)
+        #expect(hea > he)
+    }
 }

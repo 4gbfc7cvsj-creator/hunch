@@ -11,7 +11,7 @@ public enum SettingsSearch {
 
     /// A row that is only drawn while some other setting is on.
     public enum Requirement: Sendable, Equatable {
-        case suggestionsOn, autocorrectOn, autocorrectAutomatic, dictationOn, strongAutocorrect, voiceInstructionsOn, suggestedRepliesOn
+        case suggestionsOn, autocorrectOn, autocorrectAutomatic, dictationOn, strongAutocorrect, voiceInstructionsOn, suggestedRepliesOn, conversationOn
 
         public func isMet(_ s: HunchSettings) -> Bool {
             switch self {
@@ -22,6 +22,7 @@ public enum SettingsSearch {
             case .strongAutocorrect: s.autocorrectEnabled && s.autocorrectFixAutomatically && s.autocorrectStrength == .strong
             case .voiceInstructionsOn: s.experimentalVoiceInstructions
             case .suggestedRepliesOn: s.enabled && s.suggestedRepliesEnabled
+            case .conversationOn: s.conversation.enabled
             }
         }
 
@@ -35,6 +36,7 @@ public enum SettingsSearch {
             case .strongAutocorrect: ("autocorrect.strength", "Strong autocorrect")
             case .voiceInstructionsOn: ("dictation.voiceInstructions", "Voice instructions")
             case .suggestedRepliesOn: ("suggestions.suggestedReplies", "Quick replies")
+            case .conversationOn: ("dictation.conversation", "Voice conversation")
             }
         }
     }
@@ -229,8 +231,32 @@ public enum SettingsSearch {
               keywords: ["dictation", "light", "standard", "polished", "voice"], requires: .dictationOn),
         Entry("dictation.offerPolish", "Offer Polish", section: "Dictation",
               keywords: ["dictation", "write for me", "sparkles"], requires: .dictationOn),
+        Entry("dictation.liveWords", "Show words as you speak", section: "Dictation",
+              keywords: ["dictation", "live", "transcription", "preview", "words"], requires: .dictationOn),
+        Entry("dictation.instantWords", "Fill in rough words right away", section: "Dictation",
+              keywords: ["dictation", "live", "instant", "apple", "speech recognition", "fast"], requires: .dictationOn),
         Entry("dictation.voiceInstructions", "Voice instructions for Write for me", section: "Voice instructions",
               keywords: ["voice", "speak", "experimental", "translate"]),
+        Entry("dictation.conversation", "Voice conversation", section: "Voice conversation (experimental)",
+              keywords: ["voice", "talk", "read aloud", "speak", "hands-free", "experimental"]),
+        Entry("dictation.conversationConfirm", "Confirm before send", section: "Voice conversation (experimental)",
+              keywords: ["voice", "conversation", "send", "read back"], requires: .conversationOn),
+        Entry("dictation.conversationEndWithShortcut", "End my answer with the dictation shortcut", section: "Voice conversation (experimental)",
+              keywords: ["voice", "conversation", "shortcut", "stop", "pause"], requires: .conversationOn),
+        Entry("dictation.conversationSilence", "End my turn after", section: "Voice conversation (experimental)",
+              keywords: ["voice", "conversation", "silence", "pause"], requires: .conversationOn),
+        Entry("dictation.conversationSendDelay", "Send after", section: "Voice conversation (experimental)",
+              keywords: ["voice", "conversation", "send", "wait", "delay"], requires: .conversationOn),
+        Entry("dictation.conversationColors", "Colors", section: "Voice conversation (experimental)",
+              keywords: ["voice", "conversation", "color", "line", "glow", "indicator"], requires: .conversationOn),
+        Entry("dictation.conversationSummarize", "Summarize long replies", section: "Voice conversation (experimental)",
+              keywords: ["voice", "conversation", "summary", "summarize", "long", "read"], requires: .conversationOn),
+        Entry("dictation.conversationSummarizeAfter", "Summarize replies longer than", section: "Voice conversation (experimental)",
+              keywords: ["voice", "conversation", "summary", "length", "seconds"], requires: .conversationOn),
+        Entry("dictation.conversationVoice", "Voice", section: "Voice conversation (experimental)",
+              keywords: ["voice", "conversation", "premium", "enhanced", "text to speech", "read aloud"], requires: .conversationOn),
+        Entry("dictation.conversationSpeed", "Speed", section: "Voice conversation (experimental)",
+              keywords: ["voice", "conversation", "rate", "read aloud"], requires: .conversationOn),
     ]
 
     /// Anchors that moved, so older `hunch://settings?setting=` links still land on the row.
@@ -273,25 +299,8 @@ public enum SettingsSearch {
               keywords: ["learning strength", "learned words"], requires: .suggestionsOn),
         Entry("personalization.learnStyle", "Learn writing style", section: "Suggestions Context",
               keywords: ["learning", "examples", "sound like me"], requires: .suggestionsOn),
-        Entry("personalization.learnFromFixes", "Learn from fixes", section: "Dictation Cleanup Context",
+        Entry("personalization.learnFromFixes", "Learn from fixes", section: "Dictation Learning",
               keywords: ["dictation", "mishearing", "learning"], requires: .dictationOn),
-        Entry("personalization.dictationLearned", "Learned words", section: "Dictation Cleanup Context",
-              keywords: ["dictation", "vocabulary", "spellings"], requires: .dictationOn),
-        Entry("personalization.dictationTitleNames", "Window title names", section: "Dictation Cleanup Context",
-              keywords: ["dictation", "subject", "document name"], requires: .dictationOn),
-        Entry("personalization.dictationScreenNames", "Names on screen", section: "Dictation Cleanup Context",
-              keywords: ["dictation", "screen awareness"], requires: .dictationOn),
-        Entry("personalization.dictationTextBefore", "Text before cursor", section: "Dictation Cleanup Context",
-              keywords: ["dictation", "context"], requires: .dictationOn),
-        Entry("personalization.dictationAppType", "App & field type", section: "Dictation Cleanup Context",
-              keywords: ["dictation", "chat", "email", "code"], requires: .dictationOn),
-        Entry("personalization.dictationLanguages", "Languages", section: "Dictation Cleanup Context",
-              keywords: ["dictation", "traditional", "chinese"], requires: .dictationOn),
-        Entry("personalization.dictationAboutMe", "About me", section: "Dictation Cleanup Context",
-              keywords: ["dictation", "personal info"], requires: .dictationOn),
-        Entry("personalization.dictationContext", "Dictation Cleanup Context",
-              keywords: ["dictation", "learned words", "names on screen", "text before cursor", "languages"],
-              requires: .dictationOn),
         Entry("personalization.learnedData", "Learned data",
               keywords: ["delete", "history", "learned words", "vocabulary", "add word", "often mistyped", "typos", "learned replies", "usual answers", "avatar", "discord"]),
     ]
@@ -378,6 +387,8 @@ public enum SettingsSearch {
         Entry("shortcuts.dictation", "Dictation shortcut", keywords: ["hotkey", "keyboard", "voice"]),
         Entry("shortcuts.voiceInstruction", "Voice instruction shortcut",
               keywords: ["hotkey", "keyboard", "experimental"], requires: .voiceInstructionsOn),
+        Entry("shortcuts.conversation", "Voice conversation shortcut",
+              keywords: ["hotkey", "keyboard", "experimental", "talk"], requires: .conversationOn),
     ]
 
     private static let models: [Entry] = [

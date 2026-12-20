@@ -368,6 +368,9 @@ struct RepliesRunResult: Codable {
     var noneChance: Double?
     /// `--gate-probe`: the chance of "yes" to "is a message waiting for my reply?" (`ReplyGateProbe`).
     var gateYes: Double?
+    /// `--kinds`: each message kind's chance (`ReplyKind`) and the kind whose instructions the prompt got.
+    var kindChances: [String: Double]?
+    var kind: String?
 }
 
 struct RepliesScoreRow: Codable {
@@ -485,6 +488,7 @@ func runRepliesCheckCommand(_ args: [String]) async -> Int32 {
     var configPath: String?
     var hanPreference: HanVariant? = .traditional
     var gateProbe = false
+    var kinds = false
     var i = 0
     func value() -> String? { i += 1; return i < args.count ? args[i] : nil }
     while i < args.count {
@@ -500,6 +504,7 @@ func runRepliesCheckCommand(_ args: [String]) async -> Int32 {
         case "--config": configPath = value()
         case "--han": let v = value(); hanPreference = v.flatMap(HanVariant.init(rawValue:))
         case "--gate-probe": gateProbe = true
+        case "--kinds": kinds = true
         default:
             printErr("unknown option \(args[i])")
             return ExitCode.usage
@@ -565,6 +570,23 @@ func runRepliesCheckCommand(_ args: [String]) async -> Int32 {
         request.context.screenTokenLimit = m.screenTokens ?? 1000
         let start = ContinuousClock.now
         do {
+            // As the app with `ReplyKind` on: the kind question first; nothing waiting means no bubble.
+            var chances: [ReplyKind: Double]?
+            if kinds, let screen = request.context.screenContext {
+                chances = try await writer.replyKindChances(screen: screen)
+                if let chances {
+                    request.replies?.kind = ReplyKind.sure(chances)
+                    if ReplyKind.waitingChance(chances) < ReplyGate.floor {
+                        let ms = Int((ContinuousClock.now - start) / .milliseconds(1))
+                        var result = scoreMoment(m, run: 1, raw: "", shown: [], ms: ms)
+                        result.kindChances = Dictionary(uniqueKeysWithValues: chances.map { ($0.key.rawValue, $0.value) })
+                        result.kind = ReplyKind.nothing.rawValue
+                        results.append(result)
+                        printOut("\(m.id): gated (nothing waiting), \(ms) ms")
+                        continue
+                    }
+                }
+            }
             let raw = try await writer.write(request) { _ in }
             let ms = Int((ContinuousClock.now - start) / .milliseconds(1))
             let parsed = SuggestedReplies.parse(raw)
@@ -572,6 +594,10 @@ func runRepliesCheckCommand(_ args: [String]) async -> Int32 {
                                           screen: request.context.screenContext).kept
             var result = scoreMoment(m, run: 1, raw: raw, shown: shown, ms: ms)
             result.noneChance = writer.lastNoneChance
+            if let chances {
+                result.kindChances = Dictionary(uniqueKeysWithValues: chances.map { ($0.key.rawValue, $0.value) })
+                result.kind = request.replies?.kind?.rawValue
+            }
             if gateProbe, let screen = request.context.screenContext {
                 result.gateYes = try? await writer.replyWaitingChance(screen: screen)
             }

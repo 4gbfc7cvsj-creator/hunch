@@ -57,6 +57,9 @@ public final class EvalCaptureRecorder {
         var startBefore: String
         var lastBefore: String
         var screen: String?
+        /// The same moment read from a screenshot when `screen` came from Accessibility (dual reads,
+        /// `AXChatScreen.dualRead`), for comparing the two.
+        var screenOCR: String?
         /// Requests with screen text that came from another field while this message was open.
         var otherFieldRequests = 0
     }
@@ -113,7 +116,7 @@ public final class EvalCaptureRecorder {
     }
 
     /// The screen text a request sent to the model; the first one in a message is kept.
-    public func noteRequest(_ context: TextContext, screen: String?) {
+    public func noteRequest(_ context: TextContext, screen: String?, screenOCR: String? = nil) {
         guard var current = message, let screen, !screen.isEmpty else { return }
         guard current.field == context.field else {
             current.otherFieldRequests += 1
@@ -122,6 +125,7 @@ public final class EvalCaptureRecorder {
         }
         guard current.screen == nil else { return }
         current.screen = screen
+        current.screenOCR = screenOCR
         message = current
     }
 
@@ -157,6 +161,7 @@ public final class EvalCaptureRecorder {
         let id = "cap-\(Int(Date().timeIntervalSince1970))-\(UUID().uuidString.prefix(6).lowercased())"
         let record = Record(id: id, surface: m.surface, tags: ["capture"],
                             app: m.app, domain: m.domain, windowTitle: m.windowTitle, screen: screen,
+                            screenOCR: m.screenOCR,
                             prefix: m.startBefore.isEmpty ? nil : m.startBefore, text: typed,
                             capturedAt: ISO8601DateFormatter().string(from: Date()))
         guard var line = try? JSONEncoder().encode(record) else { return }
@@ -198,6 +203,7 @@ public final class EvalCaptureRecorder {
         var domain: String?
         var windowTitle: String?
         var screen: String
+        var screenOCR: String?
         var prefix: String?
         var text: String
         var capturedAt: String

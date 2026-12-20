@@ -118,6 +118,14 @@ public enum CorrectionFinding: Sendable, Equatable {
         case .ambiguous(let t): t.misspelled
         }
     }
+
+    /// Characters the fix replaces at the end of the text (the word and what follows it).
+    var deleteCount: Int {
+        switch self {
+        case .fix(let p): p.deleteCount
+        case .ambiguous(let t): t.deleteCount
+        }
+    }
 }
 
 /// Word-level edit distance (optimal string alignment: insert, delete, substitute, adjacent swap).
@@ -320,7 +328,10 @@ public struct CorrectionFinder: Sendable {
     /// being fixed with the first guess. Two-letter words are checked then too, and are always
     /// ambiguous: the model also scores the word as typed, so "ui" or "js" stays.
     public func finding(before: String, deferAmbiguous: Bool) -> CorrectionFinding? {
-        let found = atSentenceStart(untimedFinding(before: before, deferAmbiguous: deferAmbiguous), before: before)
+        let guarded = keepingManualNames(
+            Self.keepingNames(Self.keepingNegation(untimedFinding(before: before, deferAmbiguous: deferAmbiguous))),
+            before: before)
+        let found = atSentenceStart(ambiguousName(guarded, before: before, deferAmbiguous: deferAmbiguous), before: before)
         // Typed as "/btw", "@alex" or "#tag": the host may have made it a chip that reads back
         // without the trigger character; deleting and retyping the word would destroy that chip.
         if let keyTiming, let word = found?.misspelled, keyTiming.typedAfterTokenTrigger(word) { return nil }
@@ -338,13 +349,13 @@ public struct CorrectionFinder: Sendable {
         guard fixesCapitals, let found else { return found }
         switch found {
         case .fix(var p):
-            guard p.deleteCount <= before.count, Self.lowerInitial(p.misspelled),
+            guard Self.hasAtLeast(before, p.deleteCount), Self.lowerInitial(p.misspelled),
                   textReplacements.replacement(for: p.misspelled) != p.replacement,
                   CapitalFix.startsSentence(before: Substring(before.dropLast(p.deleteCount))) else { return found }
             p.replacement = CapitalFix.capitalizingFirst(p.replacement)
             return .fix(p)
         case .ambiguous(var typo):
-            guard typo.deleteCount <= before.count, Self.lowerInitial(typo.misspelled),
+            guard Self.hasAtLeast(before, typo.deleteCount), Self.lowerInitial(typo.misspelled),
                   CapitalFix.startsSentence(before: Substring(before.dropLast(typo.deleteCount))) else { return found }
             typo.capitalizesFirst = true
             return .ambiguous(typo)
@@ -353,6 +364,245 @@ public struct CorrectionFinder: Sendable {
 
     private static func lowerInitial(_ word: String) -> Bool { word.first?.isLowercase == true }
 
+    /// A word the writer capitalized mid-sentence (`ManualCapital`) is meant as a name (the user,
+    /// 2026-12-14). Rule A: a real word or name as typed ("Clint", "Grace": dictionary, name list, screen,
+    /// learned) is never changed, also inside a fix over several words ("Mari atoday" stays). Rule B: not a
+    /// word ("Deember", "Gogle") may become only another word written with its capital, a name, place, day,
+    /// month or brand ("December", "Google"), never an ordinary word ("Clnt" never "client"); only the model
+    /// picks it, no fallback: normal bar when the system was sure of the fix, strict for its guesses.
+    func keepingManualNames(_ found: CorrectionFinding?, before: String) -> CorrectionFinding? {
+        guard let found else { return nil }
+        let (misspelled, deleteCount): (String, Int)
+        switch found {
+        case .fix(let p): (misspelled, deleteCount) = (p.misspelled, p.deleteCount)
+        case .ambiguous(let t): (misspelled, deleteCount) = (t.misspelled, t.deleteCount)
+        }
+        guard misspelled.contains(where: \.isUppercase), Self.hasAtLeast(before, deleteCount) else { return found }
+        let head = before.dropLast(deleteCount)
+        let words = misspelled.split(whereSeparator: \.isWhitespace)
+        let manual = words.filter { w in
+            ManualCapital.hasNameShape(String(w))
+                && ManualCapital.isName(String(w), before: Substring(head + misspelled[misspelled.startIndex..<w.startIndex]))
+        }.map { Self.core(String($0)) }
+        guard !manual.isEmpty else { return found }
+        // Rule B: the one word, not a word as typed, judged by the model among capitalized words only; a fix the
+        // system is sure of goes to the model too, never in at once.
+        if words.count == 1, !isRealAsTyped(manual[0]) {
+            // Only its capitals, to a word's own form ("Iphone" → "iPhone"): goes in as before.
+            if case .fix(let p) = found, keepsCase(Self.core(p.replacement), of: manual[0]) { return found }
+            var typo: AmbiguousTypo
+            switch found {
+            case .ambiguous(let t): typo = t
+            case .fix(let p):
+                typo = AmbiguousTypo(misspelled: p.misspelled, candidates: [p.replacement], fallback: nil,
+                                     deleteCount: p.deleteCount, trailing: p.trailing)
+            }
+            typo.candidates.removeAll { !(isCapitalOnlyWord($0) || Self.startsWithI($0) || keepsCase($0, of: manual[0])) }
+            typo.fallback = nil
+            typo.preferred = nil
+            // A fix the system was sure of needs the normal bar ("Zam" → "Sam"); its guesses, the strict one
+            // (the user, 2026-12-14).
+            if case .ambiguous = found { typo.margin = max(typo.margin, Self.strictMargin) }
+            return typo.candidates.isEmpty ? nil : .ambiguous(typo)
+        }
+        // Kept as typed, or only its capitals changed to a word's own ("Iphone" → "iPhone"), never lowered.
+        func keeps(_ c: String) -> Bool {
+            let words = c.split(whereSeparator: \.isWhitespace).map { Self.core(String($0)) }
+            return manual.allSatisfy { m in
+                words.contains { $0 == m || ($0.lowercased() == m.lowercased() && $0 != $0.lowercased()) }
+            }
+        }
+        // Rule B inside a fix over several words ("numbers fo Thursday'x" → "numbers to Thursday's"): each word
+        // that is not a word as typed became a capitalized word close to it, and the real ones stay: the model
+        // decides, never at once (normal bar for a sure fix, strict for guesses).
+        func ruleB(_ c: String) -> Bool {
+            let words = c.split(whereSeparator: \.isWhitespace).map { Self.core(String($0)) }
+            return manual.allSatisfy { m in
+                words.contains { $0 == m || ($0.lowercased() == m.lowercased() && $0 != $0.lowercased()) }
+                    || (!isRealAsTyped(m) && words.contains { w in
+                        isCapitalOnlyWord(w) && EditDistance.osa(w.lowercased(), m.lowercased()) <= 2 })
+            }
+        }
+        switch found {
+        case .fix(let p):
+            if keeps(p.replacement) { return found }
+            guard ruleB(p.replacement) else { return nil }
+            return .ambiguous(AmbiguousTypo(misspelled: p.misspelled, candidates: [p.replacement], fallback: nil,
+                                            deleteCount: p.deleteCount, trailing: p.trailing))  // sure: normal bar
+        case .ambiguous(var typo):
+            let strict = typo.candidates.contains { !keeps($0) }
+            typo.candidates.removeAll { !ruleB($0) }
+            if let f = typo.fallback, !keeps(f) { typo.fallback = nil }
+            if let p = typo.preferred, !keeps(p) { typo.preferred = nil }
+            if strict { typo.margin = max(typo.margin, Self.strictMargin) }
+            return typo.candidates.isEmpty ? nil : .ambiguous(typo)
+        }
+    }
+
+    /// The capital was the pronoun run into the next word ("Ibshould" → "I should", "Inare" → "I are").
+    static func startsWithI(_ c: String) -> Bool {
+        guard let first = c.split(whereSeparator: \.isWhitespace).first, c.contains(" ") else { return false }
+        return ["I", "I'm", "I'll", "I've", "I'd", "I’m", "I’ll", "I’ve", "I’d"].contains(String(first))
+    }
+
+    /// Only the capitals changed, to a form that keeps one ("Iphone" → "iPhone").
+    private func keepsCase(_ c: String, of typed: String) -> Bool {
+        c.lowercased() == typed.lowercased() && c != c.lowercased()
+    }
+
+    /// A real word or name as typed: the dictionary knows it, or it is on the name list, on screen or learned.
+    func isRealAsTyped(_ token: String) -> Bool {
+        let lower = NameList.bare(token)
+        if NameList.contains(lower) || NameList.isAmbiguous(lower) || screenWords.contains(lower)
+            || knownLower.contains(lower) { return true }
+        // The checker reads only the part before an apostrophe ("Thursday'x"): the ending must be one.
+        if let i = token.firstIndex(where: { $0 == "'" || $0 == "’" }),
+           !["s", "d", "ll", "re", "ve", "m", "t"].contains(token[token.index(after: i)...].lowercased()) { return false }
+        return !spellChecker.isMisspelled(token, languages: languages)
+    }
+
+    /// A word written with its capital: a name, place, day, month or brand ("December", "Google",
+    /// "Nashville"), not an ordinary word ("Client"). Its lowercase form is not a word, or it is listed.
+    func isCapitalOnlyWord(_ word: String) -> Bool {
+        guard word.first?.isUppercase == true, !word.contains(where: \.isWhitespace) else { return false }
+        let lower = word.lowercased()
+        if NameList.contains(lower) || NameList.isAmbiguous(lower) || CapitalFix.datedNames.contains(lower)
+            || ["may", "march"].contains(lower) { return true }
+        // Lowercase is not a word, or not a common one ("sam" is in the dictionary, "Sam" is the name).
+        return spellChecker.isMisspelled(lower, languages: languages) || isCommonWord.map { !$0(lower) } ?? false
+    }
+
+    private static func core(_ w: String) -> String {
+        w.trimmingCharacters(in: CharacterSet.punctuationCharacters.union(.symbols).subtracting(CharacterSet(charactersIn: "'’-")))
+    }
+
+    /// An ambiguous name typed in lowercase or starting a sentence ("clint", "paris": `NameList.isAmbiguous`)
+    /// is never fixed at once: the model chooses in context, strictly, among the common words one slip away
+    /// ("client"), the name with its capital where Auto-capitalization is on ("Clint"), and the word as
+    /// typed, which stays when the model isn't sure. On screen or learned, it is meant as typed. Without
+    /// the model (Light, a proposal) it stays as typed. A fix over several words must keep it.
+    func ambiguousName(_ found: CorrectionFinding?, before: String, deferAmbiguous: Bool) -> CorrectionFinding? {
+        let modelMayChoose = deferAmbiguous && !modelFree
+        func meantAsTyped(_ lower: String) -> Bool { screenWords.contains(lower) || knownLower.contains(lower) }
+        // A fix over several words: one that leaves every ambiguous name in it alone ("clint thy" → "clint they")
+        // stands; one that changes one ("taek your tim" → "take your tin") is the model's choice, strictly.
+        if let found {
+            let (misspelled, replacements): (String, [String])
+            switch found {
+            case .fix(let p): (misspelled, replacements) = (p.misspelled, [p.replacement])
+            case .ambiguous(let t): (misspelled, replacements) = (t.misspelled, t.candidates)
+            }
+            let parts = misspelled.split(whereSeparator: \.isWhitespace)
+            if parts.count > 1 {
+                let head = before.dropLast(found.deleteCount)
+                let names = parts.filter { w in
+                    let lower = NameList.bare(Self.core(String(w)))
+                    return NameList.isAmbiguous(lower) && !meantAsTyped(lower)
+                        && !(ManualCapital.hasNameShape(String(w))
+                            && ManualCapital.isName(String(w), before: Substring(head + misspelled[misspelled.startIndex..<w.startIndex])))
+                }.map { NameList.bare(Self.core(String($0))) }
+                guard !names.isEmpty else { return found }
+                let keep = replacements.allSatisfy { r in
+                    let words = Set(r.split(whereSeparator: \.isWhitespace).map { NameList.bare(Self.core(String($0))) })
+                    return names.allSatisfy(words.contains)
+                }
+                if keep { return found }
+                guard modelMayChoose else { return nil }
+                switch found {
+                case .fix(let p):
+                    return .ambiguous(AmbiguousTypo(misspelled: p.misspelled, candidates: [p.replacement], fallback: nil,
+                                                    deleteCount: p.deleteCount, trailing: p.trailing, margin: Self.strictMargin))
+                case .ambiguous(var t):
+                    t.fallback = nil
+                    t.preferred = nil
+                    t.margin = max(t.margin, Self.strictMargin)
+                    return .ambiguous(t)
+                }
+            }
+        }
+        // The one word at the caret.
+        guard let (stripped, token, trailing) = Self.lastWord(before) else { return found }
+        // Capitalized mid-sentence: a name by the writer's hand (`keepingManualNames`).
+        if ManualCapital.isName(token, before: stripped.dropLast(token.count)) { return found }
+        let lower = NameList.bare(token)
+        guard NameList.isAmbiguous(lower), token.allSatisfy({ $0.isLetter || $0 == "'" || $0 == "’" }) else {
+            return found
+        }
+        // A fix about other text is not this rule's business.
+        if let found, !Self.isAbout(found, token: token) { return found }
+        // Without the model's choice, or meant as typed: the name stays as typed, its capital too.
+        guard modelMayChoose, !meantAsTyped(lower) else { return nil }
+        var candidates: [String] = []
+        func add(_ c: String) {
+            if c != token, !candidates.contains(c) { candidates.append(c) }
+        }
+        switch found {
+        case .fix(let p)?: add(p.replacement)
+        case .ambiguous(let t)?: t.candidates.forEach(add)
+        case nil: break
+        }
+        for e in editCandidates(for: lower) { add(Self.matchCase(e, to: token, keepCapitals: fixesCapitals)) }
+        if fixesCapitals, token == token.lowercased() { add(NameList.capitalized(token)) }
+        guard !candidates.isEmpty else { return nil }
+        return .ambiguous(AmbiguousTypo(misspelled: token, candidates: Array(candidates.prefix(Self.maxCandidates)),
+                                        fallback: nil, deleteCount: token.count + trailing.count, trailing: trailing,
+                                        margin: Self.strictMargin, preferred: nil))
+    }
+
+    /// Whether `found` fixes `token` itself (and nothing more).
+    static func isAbout(_ found: CorrectionFinding, token: String) -> Bool { core(found.misspelled) == token }
+
+    /// A listed name or place (`NameList`) is never changed into another word, also inside a fix over
+    /// several words ("skylar called" stays "skylar"): every listed word of what was typed must still be
+    /// there, in any case, in the fix. With none left, the text stays as typed. Its capital is
+    /// `CapitalFix`'s job.
+    static func keepingNames(_ found: CorrectionFinding?) -> CorrectionFinding? {
+        guard let found else { return nil }
+        func words(_ s: String) -> [String] {
+            s.split(whereSeparator: { $0.isWhitespace }).map {
+                NameList.bare(String($0).trimmingCharacters(in: CharacterSet.punctuationCharacters
+                    .union(.symbols).subtracting(CharacterSet(charactersIn: "'’-"))))
+            }
+        }
+        func names(in s: String) -> [String] { words(s).filter(NameList.contains) }
+        func keeps(_ typedNames: [String], _ c: String) -> Bool {
+            let fixed = Set(words(c))
+            return typedNames.allSatisfy(fixed.contains)
+        }
+        switch found {
+        case .fix(let p):
+            let typed = names(in: p.misspelled)
+            return typed.isEmpty || keeps(typed, p.replacement) ? found : nil
+        case .ambiguous(var typo):
+            let typed = names(in: typo.misspelled)
+            guard !typed.isEmpty else { return found }
+            typo.candidates.removeAll { !keeps(typed, $0) }
+            if let f = typo.fallback, !keeps(typed, f) { typo.fallback = nil }
+            if let p = typo.preferred, !keeps(typed, p) { typo.preferred = nil }
+            return typo.candidates.isEmpty ? nil : .ambiguous(typo)
+        }
+    }
+
+    /// A typed negative ("wasnt", "doesnt", "wont") is only ever fixed to another negative: "wasnt" →
+    /// "was" is two letters off, but it flips what the writer meant. Candidates without the "not" go;
+    /// with none left, the word stays as typed. (`FieldRewrite.oneToOne` keeps the same rule for the
+    /// whole-field reread.)
+    static func keepingNegation(_ found: CorrectionFinding?) -> CorrectionFinding? {
+        guard let found else { return nil }
+        func flips(_ c: String) -> Bool { !FieldRewrite.isNegative(c) }
+        switch found {
+        case .fix(let p):
+            guard FieldRewrite.isNegative(p.misspelled) else { return found }
+            return flips(p.replacement) ? nil : found
+        case .ambiguous(var typo):
+            guard FieldRewrite.isNegative(typo.misspelled) else { return found }
+            typo.candidates.removeAll(where: flips)
+            if let f = typo.fallback, flips(f) { typo.fallback = nil }
+            if let p = typo.preferred, flips(p) { typo.preferred = nil }
+            return typo.candidates.isEmpty ? nil : .ambiguous(typo)
+        }
+    }
+
     private func untimedFinding(before: String, deferAmbiguous: Bool) -> CorrectionFinding? {
         if fixesPunctuation, let fix = PunctuationFixer.spacingFix(
             before: before, doubleSpace: doubleSpace, languages: languages,
@@ -360,6 +610,9 @@ public struct CorrectionFinder: Sendable {
             return .fix(fix)
         }
         guard let (stripped, token, trailing) = Self.lastWord(before) else { return nil }
+        // Capitalized by the writer mid-sentence and a real word or name as typed ("Clint", "Skylar"): kept
+        // as typed (`ManualCapital`, rule A). Not a word ("Deember"): `keepingManualNames` (rule B).
+        if ManualCapital.isName(token, before: stripped.dropLast(token.count)), isRealAsTyped(token) { return nil }
         // Quotes are literal: a word inside quotes, still open or just closed, stays as typed (the
         // user, 2026-12-04; Strong leaves quoted text alone too).
         if leavesQuotes, Self.insideQuote(String(before.dropLast(trailing.count).dropLast(token.count))) { return nil }
@@ -477,7 +730,8 @@ public struct CorrectionFinder: Sendable {
     /// the start of a chunk the cut would split (a long link or hash keeps its "https://" and stays
     /// untouchable), at most `maxChunkWindow` characters.
     static func lastWordWindow(_ before: String) -> String {
-        var start = before.index(before.endIndex, offsetBy: -min(120, before.count))
+        // Bounded: never walks the whole field to count it.
+        var start = before.index(before.endIndex, offsetBy: -120, limitedBy: before.startIndex) ?? before.startIndex
         var reached = 120
         while start > before.startIndex, reached < maxChunkWindow {
             let previous = before.index(before: start)
@@ -489,6 +743,11 @@ public struct CorrectionFinder: Sendable {
     }
 
     static let maxChunkWindow = 4000
+
+    /// `text.count >= n`, walking at most `n` characters from the end instead of the whole text.
+    static func hasAtLeast(_ text: String, _ n: Int) -> Bool {
+        n <= 0 || text.index(text.endIndex, offsetBy: -n, limitedBy: text.startIndex) != nil
+    }
 
     /// `onlyModel`: a misspelled word is never a fix right away, and the model needs `strictMargin`
     /// (`deferredFinding`).

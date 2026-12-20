@@ -45,9 +45,14 @@ import Testing
         #expect(task.contains("never the app's name"))
     }
 
-    @Test func lengthFollowsTheSetting() {
-        #expect(WriteForMeFramer.repliesTask(ReplyRequest(length: .short)).contains("1 to 2 words"))
-        #expect(WriteForMeFramer.repliesTask(ReplyRequest(length: .ultra)).contains("10 to 15 words"))
+    @Test func lengthFollowsTheSettingOnlyWithoutTheCurve() {
+        var short = ReplyRequest(length: .short), ultra = ReplyRequest(length: .ultra)
+        // The length curve (default) asks for text-message length whatever the setting.
+        #expect(WriteForMeFramer.repliesTask(ultra).contains("usually 2 to 5 words"))
+        short.lengthCurve = nil
+        ultra.lengthCurve = nil
+        #expect(WriteForMeFramer.repliesTask(short).contains("1 to 2 words"))
+        #expect(WriteForMeFramer.repliesTask(ultra).contains("10 to 15 words"))
     }
 
     @Test func traditionalChineseScreenAsksForTraditional() {
@@ -95,7 +100,7 @@ import Testing
     @Test func aLabeledChatNamesTheirNewestMessageOrSaysNothingIsWaiting() {
         let late = "Jordan\nToday 5:05 PM\nMe: are you almost here\nDelivered\nThem: sorry yeah"
         let line = WriteForMeFramer.repliesSidesLine(screen: late)
-        #expect(line?.contains("their newest message is \"sorry yeah\"") == true)
+        #expect(line?.contains("their newest message ends: \"sorry yeah\"") == true)
         #expect(line?.contains("as me") == true)
         let mine = "Them: want to grab lunch at noon?\nMe: sure, the usual place?\nDelivered"
         #expect(WriteForMeFramer.repliesSidesLine(screen: mine)?.contains("output only NONE") == true)
@@ -103,7 +108,7 @@ import Testing
         #expect(WriteForMeFramer.repliesSidesLine(screen: group)?.contains("\"I can bring it\"") == true)
         // A full-width colon (Chinese and Japanese chats) is a label too.
         let wide = "Them\u{FF1A} \u{4ECA}\u{5929}\u{4F86}\u{55CE}\nMe\u{FF1A} \u{597D}\nThem\u{FF1A} \u{5E7E}\u{9EDE}"
-        #expect(WriteForMeFramer.repliesSidesLine(screen: wide)?.contains("their newest message is \"\u{5E7E}\u{9EDE}\"") == true)
+        #expect(WriteForMeFramer.repliesSidesLine(screen: wide)?.contains("their newest message ends: \"\u{5E7E}\u{9EDE}\"") == true)
         // No labels (Claude Code, email): nothing added; times like "5:05 PM" aren't labels.
         #expect(WriteForMeFramer.repliesSidesLine(screen: "Done testing or skip testing?\nToday 5:05 PM") == nil)
     }
@@ -128,6 +133,28 @@ import Testing
         #expect(WriteForMeFramer.repliesSidesLine(screen: short)?.contains("\"lol\"") == true)
         #expect(!WriteForMeFramer.isListOrStatus("see you in 5"))
         #expect(!WriteForMeFramer.isListOrStatus("Running late, be there in 10 min."))
+    }
+
+    /// 2026-12-19, Claude desktop: the answer's question was on unlabeled lines after "Them: …", and the
+    /// prompt quoted the answer's first sentence instead.
+    @Test func theirUnlabeledLinesJoinTheirMessageAndTheEndIsQuoted() {
+        let screen = """
+            Me: is the whisper pass already the raw text?
+            Them: Yes, the Whisper pass is already the raw text.
+            To fill the gap, a faster recognizer could show rough words first. Want me to add it as a setting?
+            Opus 5.5 • Medium • Auto
+            24%
+            """
+        let line = WriteForMeFramer.repliesSidesLine(screen: screen) ?? ""
+        #expect(line.contains("Want me to add it as a setting?\""))
+        #expect(!line.contains("Opus"))
+        #expect(line.contains("never ask their question back") || line.contains("ask their question back"))
+        // Long messages keep their end, cut at a word.
+        let long = WriteForMeFramer.messageEnd(String(repeating: "word ", count: 100) + "Ready?", limit: 30)
+        #expect(long.hasPrefix("…") && long.hasSuffix("Ready?") && long.count <= 31)
+        // Lines after my own message stay mine.
+        let mine = "Them: lunch?\nMe: sure\nlet me check the time first"
+        #expect(WriteForMeFramer.repliesSidesLine(screen: mine)?.contains("output only NONE") == true)
     }
 
     @Test func screenOfOnlyTheirMessagesStillNamesTheNewest() {

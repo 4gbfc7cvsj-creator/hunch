@@ -7,14 +7,17 @@ import HunchCore
 /// reply. Base models get no replies (the app never asks one); a base profile still gets this
 /// prompt as plain text so the call cannot fail.
 extension WriteForMeFramer {
-    public static let repliesFrameID = "suggested-replies-v7"
+    public static let repliesFrameID = "suggested-replies-v8"
 
     /// The task: the replies I would most likely send to the newest message, best first, as many as
     /// really fit (one to three). The model decides what kinds of answers fit; options the message
     /// offers are usually them. The app may drop a last reply the model was unsure of
     /// (`ReplyScoring`).
     static func repliesTask(_ replies: ReplyRequest) -> String {
-        let length = replies.minWords == replies.maxWords ? "about \(replies.maxWords) words"
+        // With the length curve (the default) replies are short like a text message; the setting's words
+        // only without it.
+        let length = replies.lengthCurve != nil ? "usually 2 to 5 words, longer only when the answer really needs it"
+            : replies.minWords == replies.maxWords ? "about \(replies.maxWords) words"
             : "\(replies.minWords) to \(replies.maxWords) words"
         return """
             I am about to reply in the empty box I am typing in. Suggest the replies I would most likely \
@@ -31,9 +34,9 @@ extension WriteForMeFramer {
             option's own words. Otherwise give the different answers I would really consider. Every reply \
             must answer that message; never turn its own request into a reply (if it says "check the console \
             and reply when done", a reply is "Done, it looks right", not "Check the console"). Each reply is \
-            a different answer, not the same one in other words. Stop after one or two when no other real \
-            answer fits.
-            Each reply is one short sentence of \(length), in my voice and in the language of the message, \
+            a different answer, not the same one in other words. Never repeat their words back to them, and \
+            never ask them the question they asked me. Stop after one or two when no other real answer fits.
+            Each reply is short, like a text message: \(length), in my voice and in the language of the message, \
             ready to send. Add a detail only when it helps (a time, what I will do next); never add a name \
             just to add one, and never the app's name. Do not invent facts that are not in the reference \
             material.
@@ -68,12 +71,20 @@ extension WriteForMeFramer {
         // such as "One gap left: …" in an AI chat is not a message (2026-11-27: that line made the
         // model answer as "Me: …").
         let labels = SpeakerLabel.labels(inScreen: screen)
+        // Unlabeled lines right after their labeled one are the rest of their message (an AI's answer runs
+        // several paragraphs and its question is usually the last one, 2026-12-19): they join it.
+        var continuing = false
         for line in screen.split(separator: "\n") {
-            guard let colon = line.firstIndex(where: { $0 == ":" || $0 == "\u{FF1A}" }) else { continue }
-            let label = line[..<colon].trimmingCharacters(in: .whitespaces)
-            let text = line[line.index(after: colon)...].trimmingCharacters(in: .whitespaces)
-            guard !label.isEmpty, label.count <= 30, !label.contains(where: \.isNumber), !text.isEmpty,
-                  labels.contains(String(label)) else { continue }
+            guard let colon = line.firstIndex(where: { $0 == ":" || $0 == "\u{FF1A}" }),
+                  case let label = line[..<colon].trimmingCharacters(in: .whitespaces),
+                  case let text = line[line.index(after: colon)...].trimmingCharacters(in: .whitespaces),
+                  !label.isEmpty, label.count <= 30, !label.contains(where: \.isNumber), !text.isEmpty,
+                  labels.contains(String(label)) else {
+                let rest = line.trimmingCharacters(in: .whitespaces)
+                if continuing, let current = theirs, isMessageLine(rest) { theirs = current + " " + rest }
+                continue
+            }
+            continuing = false
             // "Me" is `ChatSides.meLabel` (HunchScreen).
             if label == "Me" {
                 mine = text
@@ -81,6 +92,7 @@ extension WriteForMeFramer {
             } else if label.first?.isUppercase == true, !isListOrStatus(text) {
                 theirs = text
                 lastIsMine = false
+                continuing = true
             }
         }
         if lastIsMine, let mine {
@@ -88,8 +100,26 @@ extension WriteForMeFramer {
                 + "waiting for my reply, so output only \(ReplyRequest.noneMarker)."
         }
         guard let theirs else { return nil }
-        return "\n\nIn this chat their newest message is \"\(String(theirs.prefix(160)))\". Reply to it as me, not as "
-            + "them, without a speaker label."
+        return "\n\nIn this chat their newest message ends: \"\(messageEnd(theirs))\". Reply to what it asks or says "
+            + "there, as me, not as them, without a speaker label. Never repeat their words back or ask their question back."
+    }
+
+    /// The last `limit` characters of a message, cut at a word, "…" in front when cut: the end is where
+    /// a message's question or request usually is.
+    static func messageEnd(_ text: String, limit: Int = 240) -> String {
+        guard text.count > limit else { return text }
+        let tail = text.suffix(limit)
+        let start = tail.firstIndex(where: \.isWhitespace).map { tail.index(after: $0) } ?? tail.startIndex
+        return "…" + tail[start...]
+    }
+
+    /// An unlabeled line that reads as part of a message: three words or more, not a list item or a
+    /// status row (an app's footer, "context 10%").
+    static func isMessageLine(_ line: String) -> Bool {
+        guard line.split(separator: " ").count >= 3, line.filter(\.isLetter).count >= 8, !isListOrStatus(line) else { return false }
+        // "Opus 5.5 • Medium • Auto", "24% 6%": an app's footer, not words to them.
+        if line.filter({ $0 == "•" }).count >= 2 { return false }
+        return line.first.map { !$0.isNumber } ?? false
     }
 
     /// A list item or a status row rather than a message (`ReplyQuestion.isListOrStatus`).
@@ -154,6 +184,10 @@ extension WriteForMeFramer {
         layout.append(.fixed(PromptSegment(text: Self.repliesReminder, kind: .control, stability: .perKeystroke)))
         if let sides = Self.repliesSidesLine(screen: input.screenContext) {
             layout.append(.fixed(PromptSegment(text: sides, kind: .control, stability: .perKeystroke)))
+        }
+        if let instruction = replies.kind?.instruction {
+            layout.append(.fixed(PromptSegment(text: "\n\n" + instruction, kind: .control, stability: .perKeystroke,
+                                               label: "message kind")))
         }
         if let learned = Self.repliesLearnedLine(replies.learned) {
             layout.append(.fixed(PromptSegment(text: learned, kind: .control, stability: .perKeystroke,

@@ -45,6 +45,9 @@ public final class DictationPill {
     private var anchor: CGRect = .zero
 
     static let height: CGFloat = 30
+    /// Recording and working states aren't shown (voice conversation's glowing line shows them);
+    /// messages still are.
+    public var quietProgress = false
 
     public init() {
         panel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 120, height: Self.height),
@@ -166,6 +169,12 @@ public final class DictationPill {
     /// Shows `state` next to `caret` (screen coordinates, bottom-left origin); a zero rect puts the
     /// pill at the bottom center of the main screen.
     public func show(_ state: State, near caret: CGRect? = nil) {
+        // Voice conversation shows these as its glowing line instead.
+        if quietProgress, state == .recording || { if case .working = state { true } else { false } }() {
+            hideTask?.cancel()
+            close()
+            return
+        }
         hideTask?.cancel()
         setBoost(nil)
         setButton(nil, action: nil)

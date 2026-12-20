@@ -588,3 +588,16 @@ public enum RewriteOwnFixes {
         return words(a) == words(b)
     }
 }
+
+extension OwnFix {
+    /// Hunch's automatic fixes still in the field before the caret, as a rewrite pass sees them:
+    /// `matching` is the fix history's entries that still match `before` (`FixHistory.matching`).
+    public static func automatic(in matching: [RecordedFix], before: String) -> [OwnFix] {
+        let end = before.utf16.count
+        return matching.filter(\.automatic).map { f in
+            let to = end - String(f.tail).utf16.count
+            return OwnFix(range: (to - f.replacement.utf16.count)..<to, typed: f.original, fixed: f.replacement, id: f.id,
+                          confidence: f.confidence)
+        }
+    }
+}

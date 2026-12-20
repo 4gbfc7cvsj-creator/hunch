@@ -59,16 +59,101 @@ private func resolver(_ user: [PolicyKey: AppPolicyPatch],
     #expect(p.learningAllowed)          // the preset turned it off; the saved settings don't
 }
 
-@Test func siteCategoryLayersOverBrowser() {
+@Test func siteMovedToACategoryReplacesTheBrowsersCategory() {
+    // The user's rule (2026-12-18): a site put in a category of its own gets that category's
+    // settings, not its browser's category's.
     let user: [PolicyKey: AppPolicyPatch] = [
         .app(bundleID: "browser"): patch { $0.appCategory = "Private" },
         .domain(pattern: "chat.example"): patch { $0.appCategory = "Chats" },
     ]
     let r = resolver(user).resolve(bundleID: "browser", urlHost: "chat.example")
     #expect(!r.policy.fixesPunctuation && r.policy.tone == CategoryPresets.neutralChatsTone)   // Chats: loose punctuation, the neutral tone (job 108)
-    #expect(!r.policy.learningAllowed)  // Chats leaves learning on Default, so the browser's Private wins
-    #expect(r.sources == [.category(name: "Private"), .app(bundleID: "browser"), .category(name: "Chats"),
-                          .domain(pattern: "chat.example")])
+    #expect(r.policy.learningAllowed && r.policy.screenContextAllowed && r.policy.personalInfoAllowed)  // Private's offs are gone
+    #expect(r.sources == [.app(bundleID: "browser"), .category(name: "Chats"), .domain(pattern: "chat.example")])
+}
+
+@Test func newSitesFollowTheBrowsersCategory() {
+    let user: [PolicyKey: AppPolicyPatch] = [.app(bundleID: "browser"): patch { $0.appCategory = "Private" }]
+    let p = resolver(user).resolve(bundleID: "browser", urlHost: "new.example").policy
+    #expect(!p.learningAllowed && !p.screenContextAllowed && !p.personalInfoAllowed)
+    // A site set to None (no category) follows the browser too.
+    var none = user
+    none[.domain(pattern: "new.example")] = patch { $0.appCategory = "" }
+    #expect(!resolver(none).resolve(bundleID: "browser", urlHost: "new.example").policy.screenContextAllowed)
+}
+
+@Test func automaticSiteCategoryAlsoReplacesTheBrowsersCategory() {
+    // Well-known sites follow their own category in full (claude.ai = AI, Gmail = Work).
+    let auto = AutoCategories(apps: ["browser": "Browsers"], sites: ["docs.example": "Work"])
+    let r = resolver([:], automatic: auto).resolve(bundleID: "browser", urlHost: "docs.example")
+    #expect(r.policy.writeShape == .email)                                       // Work
+    #expect(r.policy.screenContextAllowed && r.policy.learningAllowed)          // not Browsers' offs
+    #expect(r.sources == [.category(name: "Work")])
+}
+
+@Test func unknownSitesFollowTheBrowsersCategory() {
+    let auto = AutoCategories(apps: ["browser": "Browsers"], sites: [:])
+    let p = resolver([:], automatic: auto).resolve(bundleID: "browser", urlHost: "new.example").policy
+    #expect(!p.screenContextAllowed && !p.learningAllowed && !p.personalInfoAllowed)
+    #expect(p.emojiSearchEnabled && p.fixAutomaticallyAllowed && !LocalOnly.isOn(p))   // only those three
+}
+
+@Test func builtInBrowsersAndDocs() {
+    for id in Seeds.browsers { #expect(AutoCategories.builtIn.apps[id] == CategoryNames.browsers, "\(id)") }
+    #expect(AppCategories(automatic: .builtIn).category(ofSite: "docs.google.com") == CategoryNames.work)
+    let p = DefaultPolicyResolver(completionsEnabledByDefault: true)
+    #expect(p.resolve(bundleID: "com.google.Chrome", urlHost: "docs.google.com").policy.screenContextAllowed)
+    #expect(!p.resolve(bundleID: "com.google.Chrome", urlHost: "news.example.org").policy.screenContextAllowed)
+    #expect(p.resolve(bundleID: "com.google.Chrome", urlHost: "claude.ai").policy.learningAllowed)
+}
+
+@Test func siteInItsBrowsersOwnCategoryLayersOnce() {
+    let user: [PolicyKey: AppPolicyPatch] = [
+        .app(bundleID: "browser"): patch { $0.appCategory = "Private" },
+        .domain(pattern: "a.example"): patch { $0.appCategory = "private" },
+    ]
+    let r = resolver(user).resolve(bundleID: "browser", urlHost: "a.example")
+    #expect(!r.policy.screenContextAllowed)
+    #expect(r.sources == [.category(name: "Private"), .app(bundleID: "browser"), .domain(pattern: "a.example")])
+}
+
+@Test func browsersOwnChoicesStillApplyUnderAMovedSite() {
+    // The browser's category is replaced, not the browser's own switches or its built-in rule.
+    let user: [PolicyKey: AppPolicyPatch] = [
+        .app(bundleID: "browser"): patch { $0.appCategory = "Private"; $0.learningAllowed = false },
+        .domain(pattern: "docs.example"): patch { $0.appCategory = "Work" },
+    ]
+    let p = resolver(user).resolve(bundleID: "browser", urlHost: "docs.example").policy
+    #expect(!p.learningAllowed && p.screenContextAllowed)
+}
+
+@Test func browsersLocalOnlyCarriesToAMovedSite() {
+    // Local only: the strict side wins (job 122), so a browser kept on this Mac keeps its sites there.
+    let local = patch { $0.appCategory = "Private"; $0.engineOverride = .local }
+    let user: [PolicyKey: AppPolicyPatch] = [
+        .category(name: "Private"): patch { $0.screenContextAllowed = false; $0.engineOverride = .local },
+        .app(bundleID: "browser"): patch { $0.appCategory = "Private" },
+        .app(bundleID: "browser2"): local,
+        .domain(pattern: "docs.example"): patch { $0.appCategory = "Work" },
+    ]
+    let viaCategory = resolver(user).resolve(bundleID: "browser", urlHost: "docs.example").policy
+    #expect(viaCategory.screenContextAllowed && LocalOnly.isOn(viaCategory))
+    let viaOwn = resolver(user).resolve(bundleID: "browser2", urlHost: "docs.example").policy
+    #expect(LocalOnly.isOn(viaOwn))
+    #expect(!LocalOnly.isOn(resolver([.domain(pattern: "docs.example"): patch { $0.appCategory = "Work" }])
+        .resolve(bundleID: "browser", urlHost: "docs.example").policy))
+}
+
+@Test func siteMovedToACategoryCanTurnSuggestionsBackOnOverItsBrowsersCategory() {
+    // The browser's category no longer sits below the site, so its Off doesn't reach it; the
+    // browser's own Off still does (`siteCategorySetToOnDoesNotReenableAnOffBrowser`).
+    let user: [PolicyKey: AppPolicyPatch] = [
+        .category(name: "Quiet"): patch { $0.enabled = false },
+        .app(bundleID: "browser"): patch { $0.appCategory = "Quiet" },
+        .domain(pattern: "docs.example"): patch { $0.appCategory = "Work" },
+    ]
+    #expect(resolver(user).resolve(bundleID: "browser", urlHost: "docs.example").policy.enabled)
+    #expect(!resolver(user).resolve(bundleID: "browser", urlHost: "other.example").policy.enabled)
 }
 
 @Test func automaticCategoryAppliesUntilUserPicks() {
@@ -109,12 +194,12 @@ private func resolver(_ user: [PolicyKey: AppPolicyPatch],
         #expect(AutoCategories.builtIn.apps[id] == "AI", "\(id)")
     }
     #expect(AppCategories(automatic: .builtIn).category(ofSite: "team.slack.com") == "Work")
-    #expect(AutoCategories.builtIn.apps["com.google.Chrome"] == nil)   // browsers are never categorized automatically
+    #expect(AutoCategories.builtIn.apps["com.google.Chrome"] == "Browsers")   // the user's rule, 2026-12-18
 }
 
 @Test func allNamesListsPresetsThenOwn() {
     let user: [PolicyKey: AppPolicyPatch] = [.category(name: "zeta"): AppPolicyPatch(), .category(name: "work"): AppPolicyPatch()]
-    #expect(CategoryPresets.allNames(user, used: ["AI Image", "chats"]) == ["AI", "Work", "Chats", "Terminals", "Private", "AI Image", "zeta"])
+    #expect(CategoryPresets.allNames(user, used: ["AI Image", "chats"]) == ["AI", "Work", "Chats", "Terminals", "Browsers", "Private", "AI Image", "zeta"])
 }
 
 @Test func inheritedIncludesCategory() {

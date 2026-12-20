@@ -72,6 +72,10 @@ final class FocusEngine: @unchecked Sendable {
         reader.forgetField()
     }
 
+    /// Fewest seconds between reads that a moved window asks for.
+    static let moveReadGap = 0.1
+    private var lastMoveRead: CFAbsoluteTime = 0
+
     func tickSoon(after delay: Double) {
         guard let timer else { return }
         let target = CFAbsoluteTimeGetCurrent() + delay
@@ -114,6 +118,22 @@ final class FocusEngine: @unchecked Sendable {
     fileprivate func observerFired(_ notification: String) {
         // A moved window isn't typing activity: it shouldn't speed up polling afterwards.
         if notification != AXName.focusedUIElementChanged, notification != AXName.windowMoved { owner.noteActivity() }
+        if notification == AXName.windowMoved {
+            // A drag fires this many times a second; a full read per event is too much. One read is
+            // scheduled and further moves wait for it (it sees the latest position), then at least
+            // `moveReadGap` passes before the next.
+            let now = CFAbsoluteTimeGetCurrent()
+            guard now >= lastMoveRead else {
+                // A read is already due at `lastMoveRead` (after this move), unless another tick took the
+                // timer since and moved it later: make sure one still comes then, so the drag's last
+                // position is always read.
+                tickSoon(after: lastMoveRead - now)
+                return
+            }
+            lastMoveRead = max(now + 0.015, lastMoveRead + Self.moveReadGap)
+            tickSoon(after: lastMoveRead - now)
+            return
+        }
         tickSoon(after: 0.015)
     }
 

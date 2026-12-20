@@ -118,3 +118,46 @@ private func fit(_ gray: [UInt8], _ text: String, width: Int = 240, height: Int 
         #expect(ratio < 20, "ratio=\(ratio)")
     }
 }
+
+/// Text cut off at the capture's top or bottom edge (code review 5, C1: Hunch 1.0.9 crashed when a
+/// row shift pushed the drawn text wholly off the capture). Nothing may trap, and every placement
+/// found must cover rows inside the capture.
+@Suite struct TemplateMatchEdgeTests {
+    @Test func textAtCaptureEdgesNeverTraps() {
+        let width = 240, height = 40
+        for text in ["THE", "mum", "Hi there"] {
+            for baseline in [-6.0, -3, 0, 2, 4, 7, 10, 32, 36, 40, 44, 50, 58, 70] {
+                let gray = capture([(text, baseline)], width: width, height: height)
+                guard let ink = TemplateMatch.Ink(gray: gray, width: width, height: height) else { continue }
+                let all = TemplateMatch.locateAll(ink, scale: 2, text: text,
+                                                  sizes: TemplateMatch.locateSizes(fieldHeight: 20), font: system)
+                for found in all {
+                    #expect(found.baselineRow > -Double(height) && found.baselineRow < 2 * Double(height),
+                            "\(text) at \(baseline): baseline \(found.baselineRow)")
+                }
+                _ = TemplateMatch.locate(gray: gray, width: width, height: height, scale: 2, text: text,
+                                         sizes: TemplateMatch.locateSizes(fieldHeight: 20), font: system)
+            }
+        }
+    }
+
+    /// Row sums over columns that lie wholly outside the capture fall back to the whole rows.
+    @Test func inkWithColumnsOutsideTheCapture() {
+        let gray = capture([("hello", 30)])
+        for span in [500...600, -50 ... -10, 300...250 + 100] {
+            let ink = TemplateMatch.Ink(gray: gray, width: 240, height: 70, rowColumns: span)
+            #expect(ink?.rows.count == 70)
+        }
+    }
+
+    /// Absurd sizes (a damaged saved anchor, an AX hint of infinity) give a short, finite list.
+    @Test func absurdSizesStayFinite() {
+        for reported in [CGFloat.infinity, 1e17, -.infinity, .nan] {
+            let sizes = TemplateMatch.candidateSizes(reported: reported, caretHeight: 16)
+            #expect(!sizes.isEmpty && sizes.count < 60 && sizes.allSatisfy { $0.isFinite && $0 <= 200 },
+                    "reported \(reported): \(sizes.count) sizes")
+        }
+        #expect(!TypedTextAnchor(startOffset: 0, baselineOffset: 7, pointSize: 1e17).isValid)
+        #expect(TypedTextAnchor(startOffset: 0, baselineOffset: 7, pointSize: 14).isValid)
+    }
+}

@@ -286,3 +286,38 @@ private struct MapSuggester: CorrectionSuggesting {
     #expect(!TypoShape.isCutContraction("doesn", fixedTo: "doesn'"))
     #expect(!TypoShape.isCutContraction("teh", fixedTo: "the"))
 }
+
+/// "wasnt" → "was" flips what the writer meant (the user's Messages, 2026-12-14): a typed negative is
+/// only ever fixed to another negative.
+struct CorrectionFinderNegationTests {
+    private let words = FakeSpell(["was", "wasn't", "want", "i", "gonna", "check", "does", "doesn't"])
+    private func make(_ suggest: [String: String]) -> CorrectionFinder {
+        CorrectionFinder(spellChecker: words, suggester: MapSuggester(map: suggest), languages: ["en"],
+                         knownWords: [], guesser: english)
+    }
+
+    @Test func negativeNeverFixedToPositive() {
+        #expect(make(["wasnt": "was"]).proposal(before: "i wasnt ") == nil)
+        #expect(make(["doesnt": "does"]).proposal(before: "he doesnt ") == nil)
+        #expect(make(["wasnt": "wasn't"]).proposal(before: "i wasnt ")?.replacement == "wasn't")
+    }
+
+    @Test func ambiguousNegativeKeepsOnlyNegativeCandidates() {
+        let typo = AmbiguousTypo(misspelled: "wasnt", candidates: ["was", "wasn't", "want"], fallback: "was",
+                                 deleteCount: 6, trailing: " ", preferred: "was")
+        guard case .ambiguous(let kept)? = CorrectionFinder.keepingNegation(.ambiguous(typo)) else {
+            Issue.record("expected an ambiguous finding"); return
+        }
+        #expect(kept.candidates == ["wasn't"])
+        #expect(kept.fallback == nil && kept.preferred == nil)
+        var none = typo
+        none.candidates = ["was", "want"]
+        #expect(CorrectionFinder.keepingNegation(.ambiguous(none)) == nil)
+        // A positive word is untouched.
+        let pos = AmbiguousTypo(misspelled: "teh", candidates: ["the", "tea"], fallback: "the", deleteCount: 4, trailing: " ")
+        guard case .ambiguous(let same)? = CorrectionFinder.keepingNegation(.ambiguous(pos)) else {
+            Issue.record("expected an ambiguous finding"); return
+        }
+        #expect(same.candidates == ["the", "tea"])
+    }
+}

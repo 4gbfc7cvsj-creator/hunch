@@ -24,6 +24,8 @@ final class AppsModel {
     private(set) var apps: [AppEntry] = []
     private(set) var sites: [PolicyKey] = []
     var selection: PolicyKey?
+    /// Why the last change couldn't be saved (shown as an alert); nil once a save works again.
+    private(set) var saveError: String?
     /// The open "new category" / "rename category" prompt.
     var naming: CategoryNaming?
     /// Shows the open panel for adding apps, put into the given category (set by the window controller).
@@ -37,6 +39,9 @@ final class AppsModel {
     /// Saves the "Write for me" shape library into the general settings.
     @ObservationIgnored private let saveShapes: (WriteShapeLibrary) -> Void
     @ObservationIgnored private var observer: (any NSObjectProtocol)?
+    /// Notes and Instructions typed in a box, by place and field, saved after a pause (`editTyped`).
+    @ObservationIgnored private var pendingTyped: [PolicyKey: [WritableKeyPath<AppPolicyPatch, String?>: String?]] = [:]
+    @ObservationIgnored private var pendingTask: Task<Void, Never>?
     /// Website icons and short names the user fetched (Fetch Website Icons… in the grid).
     let siteIcons: SiteIconStore
 
@@ -120,15 +125,24 @@ final class AppsModel {
     /// The general settings now (the editor hides what the general switches make moot).
     var generalSettings: HunchSettings { general() }
 
-    /// What "Default" comes to for an app (built-in rule, then its category) or a category (the
-    /// general settings); nil for a site, which follows whichever browser it is opened in.
+    /// What "Default" comes to for an app (built-in rule, then its category), a category (the
+    /// general settings) or a site in a category (that category, then the general settings: it
+    /// replaces the browser's category); nil for a site with no category, which follows whichever
+    /// browser it is opened in.
     func inherited(_ key: PolicyKey) -> InheritedPolicy? {
         switch key {
         case .app(let id): InheritedPolicy(bundleID: id, settings: general(), category: categoryPatch(for: key),
                                            startsOff: startsOff(key))
-        case .domain: nil
+        case .domain: replacesBrowserCategory(key) ? siteCategoryInherited(key) : nil
         case .category: InheritedPolicy(bundleID: nil, settings: general())
         }
+    }
+
+    /// A site in a category (automatic or chosen): it takes that category's settings in place of its
+    /// browser's category (`DefaultPolicyResolver`). A site with no category follows the browser.
+    func replacesBrowserCategory(_ key: PolicyKey) -> Bool {
+        guard case .domain = key else { return false }
+        return category(key) != nil
     }
 
     /// Settings → Appearance, which an own look starts from.
@@ -153,6 +167,41 @@ final class AppsModel {
     var shortcutBindings: AcceptBindings { general().bindings }
 
     func edit(_ key: PolicyKey, _ change: (inout AppPolicyPatch) -> Void) {
+        flushTyped()
+        apply(key, change)
+    }
+
+    /// Text typed in a Notes or Instructions box: written once typing pauses
+    /// (`SettingsModel.typedSaveDelay`) rather than once per keystroke, as the general Settings do. Any
+    /// other change, closing Settings or quitting writes it first (`flushTyped`).
+    func editTyped(_ key: PolicyKey, _ field: WritableKeyPath<AppPolicyPatch, String?>, to value: String?) {
+        pendingTyped[key, default: [:]][field] = value
+        pendingTask?.cancel()
+        pendingTask = Task { [weak self] in
+            try? await Task.sleep(for: SettingsModel.typedSaveDelay)
+            guard !Task.isCancelled else { return }
+            self?.flushTyped()
+        }
+    }
+
+    /// Whether typed text for this box is still waiting to be written.
+    func hasPendingTyped(_ key: PolicyKey, _ field: WritableKeyPath<AppPolicyPatch, String?>) -> Bool {
+        pendingTyped[key]?.keys.contains(field) ?? false
+    }
+
+    /// Writes typed text that is still waiting for a pause. Nothing happens when none is.
+    func flushTyped() {
+        pendingTask?.cancel()
+        pendingTask = nil
+        guard !pendingTyped.isEmpty else { return }
+        let edits = pendingTyped
+        pendingTyped = [:]
+        for (key, fields) in edits {
+            apply(key) { p in for (field, value) in fields { p[keyPath: field] = value } }
+        }
+    }
+
+    private func apply(_ key: PolicyKey, _ change: (inout AppPolicyPatch) -> Void) {
         var p = patch(key)
         change(&p)
         if case .category(let name) = key {
@@ -160,14 +209,30 @@ final class AppsModel {
             // a preset equal to its built-in settings is simply not saved.
             let saved = CategoryPresets.savedKey(named: name, in: patches) ?? .category(name: name)
             let isPresetValue = CategoryPresets.preset(named: name) == p
-            do { try store.setPatch(isPresetValue ? nil : p, for: saved) } catch { return }
+            guard write(isPresetValue ? nil : p, for: saved) else { return }
         } else {
             let stored: AppPolicyPatch? = p == AppPolicyPatch() ? nil : p
-            do { try store.setPatch(stored, for: key) } catch { return }
+            guard write(stored, for: key) else { return }
         }
         patches = store.userPatches
         onChange()
     }
+
+    /// Saves one place's or category's settings. A failure (a full disk, a policy file from a newer
+    /// Hunch that this one may not overwrite) is shown rather than the control silently snapping back.
+    @discardableResult
+    private func write(_ patch: AppPolicyPatch?, for key: PolicyKey) -> Bool {
+        do {
+            try store.setPatch(patch, for: key)
+            saveError = nil
+            return true
+        } catch {
+            saveError = error.localizedDescription
+            return false
+        }
+    }
+
+    func clearSaveError() { saveError = nil }
 
     // MARK: Write for me shapes
 
@@ -249,7 +314,8 @@ final class AppsModel {
 
     /// "−": forgets the place's settings and category and unlists it. What was learned there is kept.
     func remove(_ key: PolicyKey) {
-        try? store.setPatch(nil, for: key)
+        flushTyped()  // typed text first, so a late save can't undo this
+        write(nil, for: key)
         places.remove(key)
         if case .domain(let pattern) = key { siteIcons.forget(pattern: pattern) }
         if selection == key { selection = nil }
@@ -259,13 +325,14 @@ final class AppsModel {
 
     /// Resets behavior to built-in; the category (or explicit None) is kept (it isn't a behavior).
     func removeAll(_ key: PolicyKey) {
+        flushTyped()  // typed text first, so a late save can't undo this
         if case .category(let name) = key {
             if isPreset(name) { restorePreset(name) } else { edit(key) { $0 = AppPolicyPatch() } }
             return
         }
         var kept: AppPolicyPatch?
         if let c = patches[key]?.appCategory { kept = AppPolicyPatch(); kept?.appCategory = c }
-        try? store.setPatch(kept, for: key)
+        write(kept, for: key)
         patches = store.userPatches
         onChange()
     }
@@ -355,8 +422,9 @@ final class AppsModel {
     func isEdited(_ name: String) -> Bool { CategoryPresets.savedKey(named: name, in: patches) != nil }
 
     func restorePreset(_ name: String) {
+        flushTyped()  // typed text first, so a late save can't undo this
         guard isPreset(name), let saved = CategoryPresets.savedKey(named: name, in: patches) else { return }
-        try? store.setPatch(nil, for: saved)
+        write(nil, for: saved)
         patches = store.userPatches
         onChange()
     }
@@ -371,9 +439,10 @@ final class AppsModel {
     /// A new, empty category (+ under Categories). False when the name is taken.
     @discardableResult
     func createCategory(_ name: String) -> Bool {
+        flushTyped()  // typed text first, so a late save can't undo this
         guard let name = AppCategories.clean(name),
               !categoryNames.contains(where: { AppCategories.same($0, name) }) else { return false }
-        try? store.setPatch(AppPolicyPatch(), for: .category(name: name))
+        write(AppPolicyPatch(), for: .category(name: name))
         patches = store.userPatches
         selection = .category(name: name)
         onChange()
@@ -382,11 +451,12 @@ final class AppsModel {
 
     /// Deletes a user category: its settings go and its members move to None.
     func deleteCategory(_ name: String) {
+        flushTyped()  // typed text first, so a late save can't undo this
         guard !isPreset(name) else { return }
         for (key, p) in patches where key.isPlace && p.appCategory.map({ AppCategories.same($0, name) }) == true {
             edit(key) { $0.appCategory = "" }
         }
-        if let saved = CategoryPresets.savedKey(named: name, in: patches) { try? store.setPatch(nil, for: saved) }
+        if let saved = CategoryPresets.savedKey(named: name, in: patches) { write(nil, for: saved) }
         patches = store.userPatches
         if case .category(let n)? = selection, AppCategories.same(n, name) { selection = nil }
         onChange()
@@ -394,12 +464,13 @@ final class AppsModel {
 
     /// Renames a user category: its settings and every app and site in it. Presets keep their names.
     func renameCategory(_ old: String, to new: String) {
+        flushTyped()  // typed text first, so a late save can't undo this
         guard !isPreset(old), let new = AppCategories.clean(new) else { return }
         guard AppCategories.same(old, new) || !categoryNames.contains(where: { AppCategories.same($0, new) }) else { return }
         if let saved = CategoryPresets.savedKey(named: old, in: patches) {
             let settings = patches[saved]
-            try? store.setPatch(nil, for: saved)
-            try? store.setPatch(settings, for: .category(name: new))
+            write(nil, for: saved)
+            write(settings, for: .category(name: new))
             patches = store.userPatches
         }
         for (key, p) in patches where key.isPlace && p.appCategory.map({ AppCategories.same($0, old) }) == true {
@@ -515,7 +586,15 @@ struct AppsPane: View {
     }
 
     var body: some View {
-        if sheetOnly { settingsSheet } else { pane }
+        Group {
+            if sheetOnly { settingsSheet } else { pane }
+        }
+        .alert("Hunch couldn\u{2019}t save the change",
+               isPresented: Binding(get: { model.saveError != nil }, set: { if !$0 { model.clearSaveError() } })) {
+            Button("OK") { model.clearSaveError() }
+        } message: {
+            Text(model.saveError ?? "")
+        }
     }
 
     private var pane: some View {
@@ -1149,7 +1228,7 @@ private struct PatchEditor: View {
             }
             if !suggestionsOffGenerally {
                 WriteShapeRows(model: model, key: key, inherited: shapeInherited,
-                               isDomain: isDomain && shapeFromCategory == nil,
+                               isDomain: isDomain && shapeFromCategory == nil && !model.replacesBrowserCategory(key),
                                inheritedFrom: shapeFromCategory, isOpen: openBinding(.writeForMe),
                                rowsDisabled: suggestionsOff)
             }
@@ -1223,7 +1302,10 @@ private struct PatchEditor: View {
                     }
                 } footer: {
                     if !suggestionsOff, canvasSiteWithoutScreenContext {
-                        FooterText(Self.canvasScreenContextWarning(globalOn: model.generalSettings.screenContextEnabled))
+                        FooterText(Self.canvasScreenContextWarning)
+                    } else if !suggestionsOff, !model.generalSettings.screenContextEnabled {
+                        FooterText("\(SettingsLinks.md("Screen Awareness", "personalization.screenAwareness")) is off, so "
+                                   + "screen context works only where Allow screen context is set to On.")
                     }
                 }
                 macrosSection(base)
@@ -1390,7 +1472,9 @@ private struct PatchEditor: View {
                 } label: {
                     Text(seedSummary)
                     Text(isDomain
-                         ? "Choices below override the browser\u{2019}s settings for this site. \u{201C}Default\u{201D} follows the browser."
+                         ? (model.replacesBrowserCategory(key)
+                            ? "Choices below override the category for this site. \u{201C}Default\u{201D} follows the category, then your general settings; the browser\u{2019}s category doesn\u{2019}t apply here."
+                            : "Choices below override the browser\u{2019}s settings for this site. \u{201C}Default\u{201D} follows the browser.")
                          : "Choices below override the built-in behavior. \u{201C}Default\u{201D} follows the built-in rule and your general settings; the brackets show what that is now.")
                 }
                 if let c = model.category(key) {
@@ -1476,7 +1560,7 @@ private struct PatchEditor: View {
         if isCategory { return (nil, "Main appearance") }
         if let c = model.category(key), let look = model.categoryPatch(for: key)?.appearance { return (look, "\(c)\u{2019}s look") }
         if let look = base?.appearance { return (look, "built-in look") }
-        return (nil, isDomain ? "browser" : "Main appearance")
+        return (nil, isDomain && !model.replacesBrowserCategory(key) ? "browser" : "Main appearance")
     }
 
     @ViewBuilder private func appearanceSection(_ base: InheritedPolicy?) -> some View {
@@ -1591,17 +1675,17 @@ private struct PatchEditor: View {
     /// finds the caret there from the screen, so they get no suggestions (job 121).
     private var canvasSiteWithoutScreenContext: Bool {
         guard case .domain(let site) = key else { return false }
-        let screenOn = model.generalSettings.screenContextEnabled
-            && (model.patch(key).screenContextAllowed
-                ?? model.siteCategoryInherited(key)?.screenContext ?? true)
+        // The site's own On works with Screen Awareness off; Default follows it (`AppPolicy.screenContextOn`).
+        let own = model.patch(key).screenContextAllowed
+        let screenOn = own == true
+            || (model.generalSettings.screenContextEnabled && own != false
+                && model.siteCategoryInherited(key)?.screenContext ?? true)
         return DocsCanvas.showsScreenContextWarning(site: site, screenContext: screenOn)
     }
-    static func canvasScreenContextWarning(globalOn: Bool) -> String {
+    static let canvasScreenContextWarning =
         "Screen context is off, so Hunch shows no suggestions in documents here: Hunch finds where you're "
-            + "typing from the screen on this site. Turn on "
-            + (globalOn ? "Allow screen context above" : "screen context in Settings → Screen")
-            + " for suggestions to work."
-    }
+            + "typing from the screen on this site. Set Allow screen context above to On for suggestions to work."
+
     private var isTerminal: Bool { if case .app(let id) = key { Seeds.terminals.contains(id) } else { false } }
     private var shellCommandsNote: String {
         switch model.patch(key).layerShellCommandMode ?? model.inherited(key)?.shellCommandMode ?? .automatic {
@@ -1625,7 +1709,11 @@ private struct PatchEditor: View {
 
     private var seedSummary: String {
         if isCategory { return "" }
-        if isDomain { return "Follows the settings of the browser it\u{2019}s opened in." }
+        if isDomain {
+            return model.replacesBrowserCategory(key)
+                ? "Uses its own category instead of the browser\u{2019}s."
+                : "Follows the settings of the browser it\u{2019}s opened in."
+        }
         if case .app(let id) = key, TerminalHosts.profile(for: id) == .unsupported {
             return "Built-in rule: this terminal exposes no text to Accessibility, so suggestions can\u{2019}t work here."
         }
@@ -2206,12 +2294,13 @@ private struct InstructionsRows: View {
         return "\(from) Typing here makes it this \(isApp ? "app" : "website")\u{2019}s own."
     }
 
-    /// Text equal to the inherited one, or empty, means "follow the category".
+    /// Text equal to the inherited one, or empty, means "follow the category". Saved after a pause.
     private func save(_ text: String) {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         let value: String? = trimmed.isEmpty || (!inheritedText.isEmpty && trimmed == inheritedText) ? nil : text
-        guard value != own else { return }
-        model.edit(key) { $0[keyPath: field] = value }
+        // Typing back to the saved text still replaces a pending, different value.
+        guard value != own || model.hasPendingTyped(key, field) else { return }
+        model.editTyped(key, field, to: value)
     }
 }
 

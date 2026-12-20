@@ -158,6 +158,9 @@ private func biasExperiment(modelPath: String, configPath: String, vocabPath: St
     items += normal.map { Item(id: $0.id, group: "normal", before: $0.before, surface: $0.surface, fit: [], expect: $0.expect) }
 
     var samples: [BiasSample] = []
+    // Failed requests are counted per strength and reported, not silently dropped: a dropped row shrinks
+    // that strength's denominator and makes its rates look better or worse than they are.
+    var failures: [Float: Int] = [:]
     for (index, item) in items.enumerated() {
         // Rotate the strength order so no strength always runs first on a cold KV cache.
         let order = (0..<strengths.count).map { strengths[($0 + index) % strengths.count] }
@@ -178,8 +181,17 @@ private func biasExperiment(modelPath: String, configPath: String, vocabPath: St
             let bias = LearnedBias(entries: entries, strength: strength)
             let request = CompletionRequest(id: counter.next(), context: context, input: input, decode: config.decode, bias: bias)
             let collector = PartialCollector()
-            guard let result = try? await engine.complete(request, partial: { collector.set($0) }) else { continue }
-            let raw = collector.value
+            let result: CompletionResult
+            do {
+                result = try await engine.complete(request, partial: { collector.set($0) })
+            } catch {
+                failures[strength, default: 0] += 1
+                printErr("request failed (s=\(strength), \(item.id)): \(error)")
+                continue
+            }
+            // The final raw text of the branch that was shown, as in `run`; the last partial only as a fallback
+            // (with fan-out the last partial can come from a different branch).
+            let raw = result.rawText.isEmpty ? collector.value : result.rawText
             var shown: String?
             if case .show(let text) = result.outcome { shown = text }
             let rawWords = wordSet(raw), shownWords = wordSet(shown ?? "")
@@ -196,7 +208,7 @@ private func biasExperiment(modelPath: String, configPath: String, vocabPath: St
     try FileManager.default.createDirectory(atPath: outDir, withIntermediateDirectories: true)
     let report = renderBiasReport(samples: samples, strengths: strengths, model: fileName,
                                   config: config.name + (midWord ? ", mid-word bias only" : "") + (notes ? ", vocabulary notes" : "") + (history != nil ? ", gated vocabulary notes" : ""),
-                                  vocab: vocab.entries, typoCheck: typoCheck)
+                                  vocab: vocab.entries, typoCheck: typoCheck, failures: failures)
     try report.write(toFile: outDir + "/bias-report.md", atomically: true, encoding: .utf8)
     var csv = "strength,id,group,raw,shown,learned_in_raw,fit_in_raw,fit_in_shown,match,total_ms\n"
     for s in samples {
@@ -207,11 +219,13 @@ private func biasExperiment(modelPath: String, configPath: String, vocabPath: St
     try csv.write(toFile: outDir + "/bias-results.csv", atomically: true, encoding: .utf8)
     printOut(report)
     printOut("report: \(outDir)/bias-report.md")
-    return ExitCode.ok
+    let failed = failures.values.reduce(0, +)
+    if failed > 0 { printErr("warning: \(failed) request(s) failed; their rows are missing from the rates") }
+    return failed > 0 ? ExitCode.failure : ExitCode.ok
 }
 
 func renderBiasReport(samples: [BiasSample], strengths: [Float], model: String, config: String,
-                      vocab: [LearnedBias.Entry], typoCheck: Bool) -> String {
+                      vocab: [LearnedBias.Entry], typoCheck: Bool, failures: [Float: Int] = [:]) -> String {
     var md = "# bias experiment\n\n- model \(model), config \(config), typo check \(typoCheck ? "on" : "off")\n"
     md += "- synthetic vocabulary: \(vocab.map { "\($0.text) (\($0.weight))" }.joined(separator: ", "))\n"
     md += "- one cold request per phrase and strength (strength order rotated per phrase). \"appears\" = a vocabulary word listed "
@@ -237,6 +251,10 @@ func renderBiasReport(samples: [BiasSample], strengths: [Float], model: String, 
             + "| \(fmtMs(percentile(fv, 0.5))) |\n"
     }
     md += "\n(delta and latency are relative to the first listed strength; the first listed strength should be 0.)\n"
+    if failures.values.contains(where: { $0 > 0 }) {
+        md += "\n**Failed requests (left out of the rates above):** "
+            + strengths.compactMap { s in failures[s].map { "s=\(s): \($0)" } }.joined(separator: ", ") + "\n"
+    }
     md += "\nFit-case outputs (raw):\n\n| id | " + strengths.map { "s=\($0)" }.joined(separator: " | ") + " |\n|---|" + strengths.map { _ in "---" }.joined(separator: "|") + "|\n"
     let fitIDs = Array(NSOrderedSet(array: samples.filter { $0.group == "fit" }.map(\.id))) as? [String] ?? []
     for id in fitIDs {

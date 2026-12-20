@@ -70,6 +70,11 @@ final class MicRecorder: @unchecked Sendable {
         isRecording = true
     }
 
+    /// The samples recorded from `index` on, without stopping (voice activity detection).
+    func samples(from index: Int) -> [Float] {
+        samples.withLock { all in index < all.count ? Array(all[index...]) : [] }
+    }
+
     /// Stops and hands back everything recorded.
     func stop() -> [Float] {
         guard isRecording else { return [] }

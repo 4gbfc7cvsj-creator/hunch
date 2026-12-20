@@ -25,6 +25,7 @@ extension HunchSettings {
         ("Write for me", \.bindings.writeForMe),
         ("Dictation", \.dictation.shortcut),
         ("Voice instruction", \.voiceInstruction.shortcut),
+        ("Voice conversation", \.conversation.shortcut),
     ]
 
     /// Names of the other listed shortcuts set to the same chord as `keyPath` (empty when unset or unique).
@@ -35,6 +36,8 @@ extension HunchSettings {
             guard entry.keyPath != keyPath, self[keyPath: entry.keyPath] == chord else { return nil }
             if entry.keyPath == \HunchSettings.voiceInstruction.shortcut || keyPath == \HunchSettings.voiceInstruction.shortcut,
                !experimentalVoiceInstructions { return nil }
+            if entry.keyPath == \HunchSettings.conversation.shortcut || keyPath == \HunchSettings.conversation.shortcut,
+               !conversation.enabled { return nil }
             return entry.name
         }
     }

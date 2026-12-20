@@ -38,6 +38,14 @@ private func trim(_ pairs: [(String, Float)], drop: Float = -3, window: Int = 1,
             == " ask J. Smith now")
         #expect(trim([(" fruit", -0.1), (" e", -0.1), (".", -0.1), ("g", -0.1), (".", -0.1), (" apples", -0.2),
                       (" today", -5)]) == " fruit e.g. apples")
+        // A quote or bracket before the word belongs to the text before it: "Dr. is still an abbreviation.
+        #expect(trim([(" said", -0.1), (" \"", -0.1), ("Dr", -0.2), (".", -0.1), (" Smith", -0.2), (" about", -0.2),
+                      (" the", -0.1), (" plan", -5)]) == " said \"Dr. Smith")
+        #expect(trim([(" see", -0.1), (" (", -0.1), ("J", -0.2), (".", -0.1), (" Smith", -0.2), (" now", -0.2),
+                      (" or", -5)]) == " see (J. Smith now")
+        // While a real sentence end after a quoted word still is one.
+        #expect(trim([(" it", -0.1), (" is", -0.1), (" \"", -0.1), ("done", -0.2), (".", -0.1), (" Then", -0.2),
+                      (" we", -5)]) == " it is \"done.")
         // A real sentence end is still kept.
         #expect(trim([(" it", -0.1), (" works", -0.2), (".", -0.3), (" Then", -5), (" we", -1)]) == " it works.")
     }

@@ -82,6 +82,8 @@ public enum DiagnosticSections {
         sections.append(DiagnosticSection(afterTitle, [item(nil, r(input.after))].compactMap { $0 }))
         sections.append(DiagnosticSection("Screen context", [
             item(nil, input.screenContext.map(r)),
+            input.screenContext != nil
+                ? item("Read with", input.screenReadByAccessibility ? "Accessibility" : "Screenshot") : nil,
             input.screenContext != nil && input.screenInterfaceDropped > 0
                 ? item("Left out", "\(input.screenInterfaceDropped) interface line\(input.screenInterfaceDropped == 1 ? "" : "s") "
                        + "next to the field (status boxes, toolbars)") : nil,

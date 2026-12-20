@@ -39,13 +39,22 @@ struct OnlineMacroRows: View {
             + "Asks before the first fetch; off, currencies aren't converted. Uses the trigger of Unit conversion."
     }
 
-    /// A lookup's switch: on unless the user turned it off; turned back on, the first use asks again.
+    /// A lookup's switch: on unless the user turned it off. Never decided (nil) shows on with a note that
+    /// the first use asks (nothing is sent before that answer); turned back on, the first use asks again.
     private func lookupBinding(_ path: WritableKeyPath<MacroSettings, Bool?>) -> Binding<Bool> {
         Binding(get: { settings.settings.macros[keyPath: path] != false }, set: { on in
             var next = settings.settings.macros
             next[keyPath: path] = on ? (next[keyPath: path] == true ? true : nil) : false
             settings.set(\.macros, to: next)
         })
+    }
+
+    /// Shown beside a lookup's switch while the user hasn't decided yet.
+    @ViewBuilder
+    private func asksNote(_ path: KeyPath<MacroSettings, Bool?>) -> some View {
+        if settings.settings.macros[keyPath: path] == nil {
+            Text("Asks the first time you use it").font(.caption).foregroundStyle(.secondary)
+        }
     }
 
     /// The `/gif` row's ⓘ.
@@ -66,6 +75,7 @@ struct OnlineMacroRows: View {
                 SettingLabel("GIF search", info: Self.gifInfo(trigger: trigger))
                     .foregroundStyle(.secondary)
                 Spacer()
+                asksNote(\.gifsAllowed)
                 Toggle("", isOn: lookupBinding(\.gifsAllowed)).labelsHidden().toggleStyle(.switch).controlSize(.mini)
             }
             // GIF search's own key, on a row of its own like Ask a model's "Add Model…".
@@ -80,6 +90,7 @@ struct OnlineMacroRows: View {
                 SettingLabel("Synonyms and antonyms", info: Self.synonymsInfo(trigger: trigger))
                     .foregroundStyle(.secondary)
                 Spacer()
+                asksNote(\.synonymsAllowed)
                 Toggle("", isOn: lookupBinding(\.synonymsAllowed)).labelsHidden().toggleStyle(.switch).controlSize(.mini)
             }
             HStack {
@@ -98,6 +109,7 @@ struct OnlineMacroRows: View {
                 SettingLabel("Currency", info: Self.currencyInfo(trigger: macros.trigger(for: .units)))
                     .foregroundStyle(.secondary)
                 Spacer()
+                asksNote(\.currencyAllowed)
                 Toggle("", isOn: lookupBinding(\.currencyAllowed)).labelsHidden().toggleStyle(.switch).controlSize(.mini)
             }
             .disabled(!macros.isOn(.units))

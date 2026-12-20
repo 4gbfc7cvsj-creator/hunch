@@ -62,6 +62,8 @@ public enum CapitalFix {
         }
         guard !brands.values.contains(token) else { return nil }
         if datedNames.contains(lower) { return token == token.lowercased() ? lower.capitalized : nil }
+        // A listed first name or place ("skylar", "nashville"): everyday words are never on the list.
+        if NameList.contains(lower) { return token == lower ? NameList.capitalized(token) : nil }
 
         let chars = Array(token)
         // Two capitals at the start, then lower case: "THe".
@@ -108,11 +110,13 @@ public enum CapitalFix {
         // A new line (also after spaces): the start of a line.
         let lineStart = t.reversed().first(where: { !($0 == " " || $0 == "\u{00A0}" || $0 == "\t") })
         if lineStart == nil || lineStart!.isNewline { return true }
-        var body = Substring(t.trimmingCharacters(in: .whitespaces))
+        // Only the end is looked at (no copy of the whole text): trailing spaces off, then the last chunk.
+        var body = t
+        while let l = body.last, l.unicodeScalars.allSatisfy(CharacterSet.whitespaces.contains) { body = body.dropLast() }
         // Closing quotes and brackets after the stop: `He said "go." then`.
         while let l = body.last, "\"”’»)]'".contains(l) { body = body.dropLast() }
         guard let stop = body.last, stop == "." || stop == "!" || stop == "?" else { return false }
-        let chunk = NeverTouch.lastChunk(of: String(body))
+        let chunk = String(body[(body.lastIndex(where: \.isWhitespace).map(body.index(after:)) ?? body.startIndex)...])
         if NeverTouch.insideCode(String(before)) { return false }
         if stop != "." {
             // "what?" fine; "site.com?" or "?!" runs are not sentence ends we are sure of.

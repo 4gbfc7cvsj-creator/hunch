@@ -47,13 +47,15 @@ import Testing
         #expect(!on.contains("Debug logging is off"))
     }
 
-    @Test func chatAvatarsOnlyWithScreenAwarenessAndLearning() {
+    /// With learning on: screen context can be on in Discord by its own setting even with Screen Awareness
+    /// off (`AppPolicy.screenContextOn`), so the note shows whenever learning is on.
+    @Test func chatAvatarsWheneverLearningIsOn() {
         for screen in [false, true] {
             for learning in [false, true] {
                 var s = settings(learning: learning, dictation: false, fixes: false)
                 s.screenContextEnabled = screen
                 let text = PrivacySummary.kept(settings: s).joined()
-                #expect(text.contains("your own avatar") == (screen && learning))
+                #expect(text.contains("your own avatar") == learning, "screen \(screen)")
             }
         }
     }

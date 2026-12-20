@@ -27,15 +27,41 @@ final class ScreenContextController {
     private var pauseTask: Task<Void, Never>?
     private var fetchTask: Task<Void, Never>?
     private var fetchGeneration: UInt64 = 0
+    /// Eval only (`AXChatScreen.dualRead`): the screenshot read of the same moment as an
+    /// Accessibility read.
+    /// Kept only while it is of the same read as the cached excerpt (`capturedAt`).
+    private var alternate: (field: FieldID, capturedAt: ContinuousClock.Instant, text: String)?
+    /// The last Accessibility read of a box that just lost focus: Electron apps take focus off the box
+    /// and give it straight back, and requests in between should keep the conversation.
+    private var lostAX: (field: FieldID, excerpt: ScreenExcerpt, lastTheirs: String?, at: ContinuousClock.Instant)?
+    static let focusBounce: Duration = .seconds(3)
+    /// The app reported a change while a read was running.
+    private var pendingChange = false
     /// The system dictionary's verdict on a lowercase word, for `ScreenWords` (set by the app).
     var isMisspelled: (@Sendable (String) -> Bool)?
     /// Distinctive words of the cached excerpt, built once per excerpt (never per key press).
     private var wordsCache: (signature: UInt64, capturedAt: ContinuousClock.Instant, words: ScreenWords)?
+    /// The senders named in the last Accessibility read of a field's conversation, for autocorrect to
+    /// leave alone (`screenWords`).
+    private var axSenders: (field: FieldID, names: [String])?
     /// The writer's sent messages per app, in memory only: speaker evidence for chat screens.
     private var sent = SentMessages()
     /// A message was just sent from `context`'s box: its text and the screen text it answered (the
     /// latest usable read of that box, from before it was sent), for learned replies.
     var onSent: (@MainActor (_ text: String, _ context: TextContext, _ screen: String?) -> Void)?
+
+    /// Reads the conversation through Accessibility in apps that share it well (`AXChatScreen`).
+    private let axReader = ScreenAXReader()
+    /// The newest message from someone else in the last Accessibility read, to spot a new one.
+    private var lastTheirs: String?
+    /// A new message from someone else that was still changing at the last read (a reply being
+    /// written), and the read that checks whether it has stopped.
+    private var theirsCandidate: String?
+    private var settleTask: Task<Void, Never>?
+    static let replySettle: Duration = .milliseconds(1200)
+    /// Someone else's new message arrived in the conversation being typed in (read through
+    /// Accessibility): a new suggestion may fit better.
+    var onConversationChanged: (@MainActor () -> Void)?
 
     /// The writer's avatars in list chats (Discord), learned from their sent messages, saved.
     private let myAvatars: MyAvatarStore
@@ -49,6 +75,12 @@ final class ScreenContextController {
         self.provider = provider
         self.freshPass = freshPass
         self.settings = settings
+        axReader.onChange = { [weak self] in self?.fetch(.conversationChanged) }
+    }
+
+    /// The Accessibility reader for `context`'s app, nil when it is read from a screenshot.
+    private static func axKind(_ context: TextContext) -> AXChatScreen.Kind? {
+        AXChatScreen.kind(bundleID: context.app.bundleID, urlHost: context.urlHost)
     }
 
     /// Sent messages are kept per app, and per site in a browser.
@@ -59,9 +91,19 @@ final class ScreenContextController {
     /// The app's sent messages (for a fresh screen read elsewhere, such as suggested replies).
     func sentMessages(for context: TextContext) -> [String] { sent.messages(app: Self.sentKey(context)) }
 
-    private var globallyEnabled: Bool {
-        let s = settings()
-        return s.enabled && s.screenContextEnabled
+    /// The global Screen switch (an app's own On still works with it off: `AppPolicy.screenContextOn`).
+    private var globallyEnabled: Bool { settings().screenContextEnabled }
+
+    /// Screen context in effect for the current field's app (the general switch, the Screen switch
+    /// and the app's own setting).
+    private var inEffect: Bool { settings().enabled && policy.screenContextOn(globally: globallyEnabled) }
+
+    /// `policy` with the general Suggestions switch as the hard gate: off there, no app counts as on.
+    private func gated(_ policy: AppPolicy) -> AppPolicy {
+        guard !settings().enabled else { return policy }
+        var p = policy
+        p.enabled = false
+        return p
     }
 
     // MARK: Inputs (from the suggestion coordinator)
@@ -76,12 +118,38 @@ final class ScreenContextController {
         self.context = context
         self.geometry = geometry
         self.policy = policy
-        guard globallyEnabled else { return clear() }
+        guard inEffect else { return clear() }
+        let axKind = Self.axKind(context)
+        // Chats are read again when the app says they changed; pages and Mail only as a screenshot would be
+        // (focus, a pause in typing): a page's changes are rarely a message to answer.
+        let watches = axKind.map { AXChatScreen.watchesChanges($0, bundleID: context.app.bundleID) } ?? false
         if isNewField {
-            cache = nil
+            axReader.watch(pid: watches ? context.field.pid : nil)
+            // Focus came back to the same box (Electron apps bounce focus often, with or without a
+            // moment of no focus): a conversation read through Accessibility still holds until the
+            // fresh read below lands, so requests in between keep it.
+            let lost = lostAX.flatMap { ContinuousClock.now - $0.at <= Self.focusBounce ? $0 : nil }
+            let previous = cache.map { (field: $0.field, excerpt: $0.excerpt, lastTheirs: lastTheirs) }
+                ?? lost.map { (field: $0.field, excerpt: $0.excerpt, lastTheirs: $0.lastTheirs) }
+            lostAX = nil
+            if axKind != nil, let previous, previous.excerpt.readByAccessibility,
+               previous.field.pid == context.field.pid, previous.field.elementHash == context.field.elementHash {
+                cache = (context.field, previous.excerpt)
+                lastTheirs = previous.lastTheirs
+                if let alt = alternate, alt.field == previous.field { alternate = (context.field, alt.capturedAt, alt.text) }
+            } else {
+                lastTheirs = nil
+                cache = nil
+                alternate = nil
+            }
+            theirsCandidate = nil
             wordsCache = nil
             fetchTask?.cancel()
             fetchTask = nil
+            fetch(.fieldFocused)
+        } else if watches, axReader.watchedPID != context.field.pid {
+            // Back on after a pause or the switch (`clear` stopped watching): watch and read again.
+            axReader.watch(pid: context.field.pid)
             fetch(.fieldFocused)
         } else {
             schedulePauseCheck()
@@ -96,15 +164,26 @@ final class ScreenContextController {
     /// Focus lost or blocked: forget the field and its excerpt.
     func focusEnded() {
         sent.focusEnded()
+        let kept = cache.flatMap { $0.excerpt.readByAccessibility
+            ? (field: $0.field, excerpt: $0.excerpt, lastTheirs: lastTheirs, at: ContinuousClock.now) : nil }
         context = nil
         geometry = nil
         clear()
+        lostAX = kept
     }
 
     /// Feature turned off: drop everything.
     func clear() {
+        alternate = nil
+        lostAX = nil
+        theirsCandidate = nil
+        settleTask?.cancel()
+        settleTask = nil
+        axReader.watch(pid: nil)
+        lastTheirs = nil
         cache = nil
         wordsCache = nil
+        axSenders = nil
         pauseTask?.cancel()
         pauseTask = nil
         fetchTask?.cancel()
@@ -116,20 +195,20 @@ final class ScreenContextController {
     /// Interface lines left out of the latest usable excerpt for `field` (diagnostics).
     func excerptInterfaceDropped(for field: FieldID, policy: AppPolicy) -> Int {
         ScreenContextDecision.usableExcerpt(cachedField: cache?.field, excerpt: cache?.excerpt, field: field,
-                                            globallyEnabled: globallyEnabled, policy: policy)?.interfaceDropped ?? 0
+                                            globallyEnabled: globallyEnabled, policy: gated(policy))?.interfaceDropped ?? 0
     }
 
     /// The latest usable excerpt text for `field`, or nil. Never waits.
     func excerptText(for field: FieldID, policy: AppPolicy) -> String? {
         ScreenContextDecision.usableExcerpt(cachedField: cache?.field, excerpt: cache?.excerpt, field: field,
-                                            globallyEnabled: globallyEnabled, policy: policy)?.text
+                                            globallyEnabled: globallyEnabled, policy: gated(policy))?.text
     }
 
     /// How old the usable excerpt for `field` is, or nil when there is none (diagnostics, perf.log).
     func excerptAge(for field: FieldID, policy: AppPolicy) -> Duration? {
         guard let excerpt = cache?.excerpt, ScreenContextDecision.usableExcerpt(
             cachedField: cache?.field, excerpt: excerpt, field: field, globallyEnabled: globallyEnabled,
-            policy: policy) != nil else { return nil }
+            policy: gated(policy)) != nil else { return nil }
         return ContinuousClock.now - excerpt.capturedAt
     }
 
@@ -179,16 +258,23 @@ final class ScreenContextController {
 
     /// The distinctive words on screen for `field`, empty unless the same gates as `excerptText` hold
     /// (global switch, the app's "Allow screen context", fresh excerpt). Cached per excerpt.
-    func screenWords(for field: FieldID, policy: AppPolicy) -> ScreenWords {
-        guard let isMisspelled,
-              let excerpt = ScreenContextDecision.usableExcerpt(
+    /// `windowTitle`: the window's title when titles are allowed as context (its names count whatever
+    /// the screen gates say). Senders of the messages read through Accessibility count with the excerpt.
+    func screenWords(for field: FieldID, policy: AppPolicy, windowTitle: String? = nil) -> ScreenWords {
+        guard let isMisspelled else { return .empty }
+        let title = windowTitle.map { ScreenWords(names: [$0], isMisspelled: isMisspelled) } ?? .empty
+        guard let excerpt = ScreenContextDecision.usableExcerpt(
                   cachedField: cache?.field, excerpt: cache?.excerpt, field: field,
-                  globallyEnabled: globallyEnabled, policy: policy)
-        else { return .empty }
-        if let c = wordsCache, c.signature == excerpt.signature, c.capturedAt == excerpt.capturedAt { return c.words }
+                  globallyEnabled: globallyEnabled, policy: gated(policy))
+        else { return title }
+        let senders = axSenders.flatMap { $0.field == field ? $0.names : nil } ?? []
+        let named = title.merging(senders.isEmpty ? .empty : ScreenWords(names: senders, isMisspelled: isMisspelled))
+        if let c = wordsCache, c.signature == excerpt.signature, c.capturedAt == excerpt.capturedAt {
+            return c.words.merging(named)
+        }
         let words = ScreenWords(text: excerpt.text, isMisspelled: isMisspelled)
         wordsCache = (excerpt.signature, excerpt.capturedAt, words)
-        return words
+        return words.merging(named)
     }
 
     // MARK: Fetching
@@ -204,9 +290,13 @@ final class ScreenContextController {
     }
 
     private func fetch(_ trigger: ScreenContextDecision.Trigger) {
-        guard fetchTask == nil, let context, let geometry,
-              ScreenContextDecision.shouldFetch(globallyEnabled: globallyEnabled, policy: policy,
-                                                permitted: provider.isPermitted(), trigger: trigger)
+        guard let context else { return }
+        let axKind = Self.axKind(context)
+        // A change signal while a read is running: read again once it is done.
+        if fetchTask != nil, trigger == .conversationChanged { pendingChange = true }
+        guard fetchTask == nil, let geometry,
+              ScreenContextDecision.shouldFetch(globallyEnabled: globallyEnabled, policy: gated(policy),
+                                                permitted: axKind != nil || provider.isPermitted(), trigger: trigger)
         else { return }
         let field = context.field
         let provider = self.provider
@@ -220,10 +310,53 @@ final class ScreenContextController {
                                           appName: context.app.localizedName, day: Date())
         fetchGeneration &+= 1
         let generation = fetchGeneration
+        let senderNames = ChatSides.hasSenderNames(surface: context.metadata.surface, bundleID: context.app.bundleID,
+                                                   urlHost: context.urlHost)
         fetchTask = Task { [weak self] in
-            defer { if self?.fetchGeneration == generation { self?.fetchTask = nil } }
+            defer {
+                if self?.fetchGeneration == generation {
+                    self?.fetchTask = nil
+                    if self?.pendingChange == true {
+                        self?.pendingChange = false
+                        self?.fetch(.conversationChanged)
+                    }
+                }
+            }
             // A pass minted just now on the AX thread for the still-focused field; nil → no capture.
             guard let pass = await freshPass(field), !Task.isCancelled else { return }
+            if let axKind, let self {
+                switch await self.readAX(axKind, context: context, sentMessages: sentMessages,
+                                         senderNames: senderNames) {
+                case .read(let excerpt, let newMessage):
+                    guard !Task.isCancelled, self.context?.field == field, self.inEffect else { return }
+                    self.cache = excerpt.map { (field, $0) }
+                    self.alternate = nil
+                    // After the cache holds the new message, so the request it starts sees it.
+                    if newMessage { self.onConversationChanged?() }
+                    guard let excerpt, AXChatScreen.dualRead, provider.isPermitted() else { return }
+                    // Eval only: the same moment from a screenshot, for eval captures.
+                    let primaryHeight = CGDisplayBounds(CGMainDisplayID()).height
+                    let flip = { (r: CGRect) in
+                        CGRect(x: r.minX, y: primaryHeight - r.maxY, width: r.width, height: r.height)
+                    }
+                    let ocr = await provider.excerpt(
+                        app: context.app, fieldFrame: geometry.fieldFrame.map(flip),
+                        caretRect: flip(geometry.caretRect), pass: pass, maxCharacters: Self.maxCharacters,
+                        fieldBefore: context.before, fieldAfter: context.after,
+                        chatSides: ChatSides.applies(surface: context.metadata.surface,
+                                                     bundleID: context.app.bundleID, urlHost: context.urlHost),
+                        bubbleApp: ChatSides.isBubbleApp(bundleID: context.app.bundleID, urlHost: context.urlHost),
+                        sentMessages: sentMessages, senderNames: senderNames,
+                        listChat: listChat, myAvatars: mine, learnedFooters: footerUnits)
+                    if self.context?.field == field, self.cache?.excerpt.capturedAt == excerpt.capturedAt {
+                        self.alternate = ocr.map { (field, excerpt.capturedAt, $0.text) }
+                    }
+                    return
+                case .unreadable:
+                    // Not found this time (a window still loading): a screenshot, if allowed.
+                    guard provider.isPermitted() else { return }
+                }
+            }
             // Geometry arrives in AppKit coordinates; capture and OCR work in the global top-left
             // space that ScreenCaptureKit uses.
             let primaryHeight = CGDisplayBounds(CGMainDisplayID()).height
@@ -248,8 +381,95 @@ final class ScreenContextController {
             if let learned = excerpt?.learnedAvatars, !learned.isEmpty, self.settings().learning.enabled {
                 self.myAvatars.learn(learned, app: avatarKey)
             }
-            guard !Task.isCancelled, self.context?.field == field, self.globallyEnabled else { return }
+            guard !Task.isCancelled, self.context?.field == field, self.inEffect else { return }
             if let excerpt { self.cache = (field, excerpt) }
         }
+    }
+
+    // MARK: Accessibility
+
+    private enum AXRead {
+        /// The conversation was found; nil when it holds nothing to use. `newMessage`: someone else's
+        /// newest message is new since the last read (and done changing).
+        case read(ScreenExcerpt?, newMessage: Bool)
+        case unreadable
+    }
+
+    /// Reads the conversation of `context`'s window through Accessibility. Says when someone else's
+    /// newest message changed since the last read (`onConversationChanged`).
+    private func readAX(_ kind: AXChatScreen.Kind, context: TextContext, sentMessages: [String],
+                        senderNames: Bool) async -> AXRead {
+        let started = ContinuousClock.now
+        guard let root = await axReader.read(pid: context.field.pid, fieldHash: context.field.elementHash),
+              let lines = AXChatScreen.lines(kind, root: root, sent: sentMessages) else {
+            SuggestionCoordinator.perf("screen-read source=ax app=\(context.app.bundleID) result=unreadable "
+                                       + "ms=\(Self.ms(ContinuousClock.now - started))")
+            return .unreadable
+        }
+        var names: [String] = []
+        for line in lines {
+            if case .them(let name?) = line.speaker, !name.isEmpty, !names.contains(name) { names.append(name) }
+        }
+        axSenders = (context.field, names)
+        let result = AXChatScreen.render(lines, senderNames: senderNames, maxCharacters: Self.maxCharacters,
+                                         fieldBefore: context.before, fieldAfter: context.after,
+                                         draftLines: kind == .web)
+        SuggestionCoordinator.perf("screen-read source=ax app=\(context.app.bundleID) result=ok lines=\(lines.count) "
+                                   + "chars=\(result?.text.count ?? 0) ms=\(Self.ms(ContinuousClock.now - started))")
+        let newMessage = self.context?.field == context.field
+            && noteTheirs(lines.last { if case .them = $0.speaker { true } else { false } }?.text,
+                          growsWhileWritten: kind == .claude)
+        guard let result else { return .read(nil, newMessage: newMessage) }
+        var excerpt = ScreenExcerpt(text: result.text, capturedAt: .now, signature: result.signature)
+        excerpt.readByAccessibility = true
+        return .read(excerpt, newMessage: newMessage)
+    }
+
+    /// Whether `theirs` (someone else's newest message) is a new one to answer. The first read of a box
+    /// only sets where it starts. Where a reply grows as it is written (Claude), it counts once it has
+    /// stopped changing between two reads, the second made `replySettle` after the first, so a reply
+    /// being written doesn't ask for a suggestion on every read.
+    private func noteTheirs(_ theirs: String?, growsWhileWritten: Bool) -> Bool {
+        guard let theirs else { return false }
+        guard let previous = lastTheirs else {
+            lastTheirs = theirs
+            return false
+        }
+        guard theirs != previous else {
+            theirsCandidate = nil
+            return false
+        }
+        if !growsWhileWritten || theirs == theirsCandidate {
+            lastTheirs = theirs
+            theirsCandidate = nil
+            return true
+        }
+        theirsCandidate = theirs
+        settleTask?.cancel()
+        settleTask = Task { [weak self] in
+            try? await Task.sleep(for: Self.replySettle)
+            guard !Task.isCancelled, let self else { return }
+            self.settleTask = nil
+            self.fetch(.conversationChanged)
+        }
+        return false
+    }
+
+    private static func ms(_ d: Duration) -> Int {
+        Int(Double(d.components.seconds) * 1000 + Double(d.components.attoseconds) / 1e15)
+    }
+
+    /// Eval only: the screenshot read beside the Accessibility one for `field`, when dual reads are on.
+    func alternateExcerptText(for field: FieldID, policy: AppPolicy) -> String? {
+        guard let alternate, alternate.field == field, alternate.capturedAt == cache?.excerpt.capturedAt,
+              excerptReadByAccessibility(for: field, policy: policy) else { return nil }
+        return alternate.text
+    }
+
+    /// Whether the usable excerpt for `field` was read through Accessibility (diagnostics).
+    func excerptReadByAccessibility(for field: FieldID, policy: AppPolicy) -> Bool {
+        ScreenContextDecision.usableExcerpt(cachedField: cache?.field, excerpt: cache?.excerpt, field: field,
+                                            globallyEnabled: globallyEnabled, policy: gated(policy))?
+            .readByAccessibility ?? false
     }
 }

@@ -26,6 +26,27 @@ private func finder(_ screen: ScreenWords) -> CorrectionFinder {
     return f
 }
 
+struct ScreenWordsNamesTests {
+    @Test func namesFromATitleOrSenders() {
+        let w = ScreenWords(names: ["Saoirse — Send the file", "Q3 2026 web hook", "McKenna"], isMisspelled: rejected)
+        // Unknown to the dictionary or shaped like a name: kept from one sighting.
+        #expect(w.contains("saoirse") && w.contains("mckenna"))
+        // Known words, short pieces and plain numbers are not.
+        #expect(!w.contains("send") && !w.contains("file") && !w.contains("hook") && !w.contains("q3"))
+    }
+
+    @Test func mergingKeepsBoth() {
+        let a = ScreenWords(words: ["kubernetes"]), b = ScreenWords(words: ["saoirse"])
+        #expect(a.merging(b).words == ["kubernetes", "saoirse"])
+        #expect(a.merging(.empty) == a)
+    }
+
+    @Test func aSenderNameIsLeftAlone() {
+        let f = finder(ScreenWords(names: ["Saoirse Kelly"], isMisspelled: rejected))
+        #expect(f.screenWords.contains("Saoirse"))
+    }
+}
+
 struct ScreenWordsExtractionTests {
     @Test func keepsNamesAndTermsDropsEverydayWords() {
         let w = ScreenWords(text: "Can you send the report to Alex Morgan? We use Kubernetes and GitHub, ping @alex about k8s and #release.",

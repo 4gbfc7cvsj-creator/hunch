@@ -110,9 +110,15 @@ public enum KlipyClient {
             return (url, size, (entry["size"] as? NSNumber)?.intValue)
         }
         let full = media("gif"), medium = media("mediumgif"), tiny = media("tinygif")
-        let chosen: (url: URL, size: CGSize?, bytes: Int?)?
-        // The full GIF only when its size is known and small enough; with no size given, the medium one.
-        if let full, let bytes = full.bytes, bytes <= maxPasteBytes { chosen = full } else { chosen = medium ?? full ?? tiny }
+        // The full GIF when its size is known and fits the paste limit; else medium, unless medium is known
+        // to be too big too (then tiny). A size-less medium is still tried: the download's cap stops one
+        // that turns out too big.
+        let fits: ((url: URL, size: CGSize?, bytes: Int?)?) -> Bool = { m in
+            guard let bytes = m?.bytes else { return false }
+            return bytes <= maxPasteBytes
+        }
+        let mediumUsable = medium.map { $0.bytes.map { $0 <= maxPasteBytes } ?? true } ?? false
+        let chosen = fits(full) ? full : mediumUsable ? medium : (tiny ?? medium ?? full)
         guard let chosen, let preview = tiny ?? medium ?? full else { return nil }
         let id = (item["id"] as? String) ?? (item["id"] as? NSNumber)?.stringValue ?? chosen.url.absoluteString
         let title = (item["content_description"] as? String).flatMap { $0.isEmpty ? nil : $0 }
@@ -146,20 +152,20 @@ public enum KlipyClient {
     /// A GIF's bytes (preview or full). Only https URLs from a search result are fetched, and at most
     /// `maxDownloadBytes` (a result that says it's small can still be big): a larger one is refused while
     /// it streams in, never kept whole in memory or pasted.
-    public static func download(_ url: URL, maxBytes: Int = maxDownloadBytes) async throws -> Data {
+    public static func download(_ url: URL, maxBytes: Int = maxDownloadBytes,
+                                session: URLSession = KlipyClient.session) async throws -> Data {
         guard url.scheme == "https" else { throw KlipyError.badResponse }
-        let (stream, response) = try await session.bytes(from: url)
-        if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
-            throw KlipyError.http(http.statusCode)
+        let collector = DownloadCollector(maxBytes: maxBytes)
+        // The session's own config (20 s for the whole download) applies; chunks arrive through the delegate.
+        let task = session.dataTask(with: url)
+        collector.task = task
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Data, Error>) in
+                collector.start(task, continuation: continuation)
+            }
+        } onCancel: {
+            task.cancel()
         }
-        if response.expectedContentLength > Int64(maxBytes) { throw KlipyError.tooLarge }
-        var data = Data()
-        if response.expectedContentLength > 0 { data.reserveCapacity(Int(response.expectedContentLength)) }
-        for try await byte in stream {
-            data.append(byte)
-            if data.count > maxBytes { throw KlipyError.tooLarge }
-        }
-        return data
     }
 
     /// Most bytes a GIF download may be (a little over the paste limit, for results that misstate size).
@@ -206,5 +212,54 @@ public enum GIFKey {
                !key.hasPrefix("$(") { return key }
         }
         return nil
+    }
+}
+
+
+/// Reads a download in the chunks the system hands over, stopping at the cap.
+final class DownloadCollector: NSObject, URLSessionDataDelegate, @unchecked Sendable {
+    private let maxBytes: Int
+    private var data = Data()
+    private var continuation: CheckedContinuation<Data, Error>?
+    private let lock = NSLock()
+    var task: URLSessionDataTask?
+
+    init(maxBytes: Int) { self.maxBytes = maxBytes }
+
+    func start(_ task: URLSessionDataTask, continuation: CheckedContinuation<Data, Error>) {
+        lock.lock(); self.continuation = continuation; lock.unlock()
+        task.delegate = self
+        task.resume()
+    }
+
+    private func finish(_ result: Result<Data, Error>) {
+        lock.lock(); let c = continuation; continuation = nil; lock.unlock()
+        c?.resume(with: result)
+    }
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse,
+                    completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {
+        if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
+            finish(.failure(KlipyError.http(http.statusCode)))
+            completionHandler(.cancel)
+        } else if response.expectedContentLength > Int64(maxBytes) {
+            finish(.failure(KlipyError.tooLarge))
+            completionHandler(.cancel)
+        } else {
+            if response.expectedContentLength > 0 { data.reserveCapacity(Int(response.expectedContentLength)) }
+            completionHandler(.allow)
+        }
+    }
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive chunk: Data) {
+        data.append(chunk)
+        if data.count > maxBytes {
+            finish(.failure(KlipyError.tooLarge))
+            dataTask.cancel()
+        }
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        if let error { finish(.failure(error)) } else { finish(.success(data)) }
     }
 }

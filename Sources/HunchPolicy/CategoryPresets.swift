@@ -1,7 +1,7 @@
 import Foundation
 import HunchCore
 
-/// The settings the built-in categories (AI, Work, Chats, Terminals, Private) start with. The user can edit
+/// The settings the built-in categories (AI, Work, Chats, Terminals, Browsers, Private) start with. The user can edit
 /// them; an edited category is saved as its own patch (`PolicyKey.category`), which then replaces
 /// the preset completely. Removing that patch restores the preset.
 public enum CategoryPresets {
@@ -57,6 +57,14 @@ public enum CategoryPresets {
         terminals.personalInfoAllowed = false
         terminals.length = .long
 
+        // Browsers (the user's rule, 2026-12-18): sites Hunch doesn't know follow their browser, so
+        // they start without screen context, learning or personal info. A site in a category of its
+        // own (automatic or the user's) takes that category instead.
+        var browsers = AppPolicyPatch()
+        browsers.screenContextAllowed = false
+        browsers.learningAllowed = false
+        browsers.personalInfoAllowed = false
+
         var personal = AppPolicyPatch()
         personal.learningAllowed = false
         personal.screenContextAllowed = false
@@ -67,7 +75,8 @@ public enum CategoryPresets {
         personal.fixAutomaticallyAllowed = false
 
         return [CategoryNames.ai: ai, CategoryNames.work: work, CategoryNames.chats: chats,
-                CategoryNames.terminals: terminals, CategoryNames.private: personal]
+                CategoryNames.terminals: terminals, CategoryNames.browsers: browsers,
+                CategoryNames.private: personal]
     }()
 
     /// The Chats tone when no conversation tone is read (crunch job 108, draft wording).

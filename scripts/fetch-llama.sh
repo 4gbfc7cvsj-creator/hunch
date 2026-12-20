@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Fetch the pinned official llama.cpp xcframework into Vendor/ and verify its SHA-256.
-# Upgrading: change TAG and SHA256 together, then re-run the eval (see docs/design.md §5.4).
+# Upgrading: change TAG and SHA256 together, then re-run the eval (see docs/architecture.md §5.4).
 set -euo pipefail
 
 TAG="b11552"

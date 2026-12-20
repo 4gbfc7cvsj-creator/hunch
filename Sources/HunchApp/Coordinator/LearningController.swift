@@ -89,7 +89,8 @@ final class LearningController {
 
     /// `countsShorthand`: the conversation isn't formal (`ShorthandGate.countsTyping`), so typing here may
     /// count toward shorthand habits where the app allows shorthand.
-    func noteContext(_ context: TextContext, countsShorthand: Bool = true) {
+    /// `ownEdit`: the read shows Hunch's own change going in (autocorrect retyping), not the user's typing.
+    func noteContext(_ context: TextContext, countsShorthand: Bool = true, ownEdit: Bool = false) {
         checkPendingReply(context)
         if let previous = field, previous != context.field { send(.focusLeft(field: previous)) }
         field = context.field
@@ -107,7 +108,7 @@ final class LearningController {
         send(.textChanged(field: context.field, before: context.before,
                            appKey: AppKey.make(bundleID: context.app.bundleID, urlHost: context.urlHost),
                            countsShorthand: context.metadata.surface == .chat && countsShorthand,
-                           after: context.after, conversation: conversation(for: context)))
+                           after: context.after, conversation: conversation(for: context), ownEdit: ownEdit))
     }
 
     /// The conversation `context` is in, hashed (`ConversationKey`): what learned words and saved sentences

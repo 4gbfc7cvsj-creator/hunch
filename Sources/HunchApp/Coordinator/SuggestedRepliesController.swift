@@ -86,10 +86,27 @@ final class SuggestedRepliesController {
 
     var isShowing: Bool { picker != nil }
 
+    /// Dictation or voice conversation is running: the bubble closes and none is offered meanwhile,
+    /// so it doesn't cover their ridge (the user's ask, 2026-12-19).
+    private var voiceHolds = Set<String>()
+
+    func holdForVoice(_ who: String, _ on: Bool) {
+        guard on else {
+            voiceHolds.remove(who)
+            return
+        }
+        let first = voiceHolds.isEmpty
+        voiceHolds.insert(who)
+        guard first else { return }
+        end("voice started", "closed: dictation or voice conversation started")
+        reset()
+    }
+
     // MARK: Inputs (from the suggestion coordinator)
 
     /// A read of the focused field. `geometry` is where the caret is drawn (`effectGeometry`).
     func noteContext(_ context: TextContext, geometry: CaretGeometry, policy: AppPolicy, suggestionsOn: Bool) {
+        guard voiceHolds.isEmpty else { return }
         if let current = target?.context.field, current != context.field {
             if current.pid == context.field.pid, current.elementHash == context.field.elementHash {
                 Self.log("replies: same box, new field generation \(current.generation) → \(context.field.generation)")
@@ -101,9 +118,9 @@ final class SuggestedRepliesController {
         }
         let s = settings()
         guard SuggestedRepliesGate.mayOffer(featureOn: s.suggestedRepliesEnabled, suggestionsOn: suggestionsOn,
-                                            context: context, policy: policy) else {
+                                            screenGlobally: s.screenContextEnabled, context: context, policy: policy) else {
             let why = SuggestedRepliesGate.whyNot(featureOn: s.suggestedRepliesEnabled, suggestionsOn: suggestionsOn,
-                                                  context: context, policy: policy)
+                                                  screenGlobally: s.screenContextEnabled, context: context, policy: policy)
             // "Field has text" only on the box's first read (it changes with every key).
             let typed = why.hasPrefix("field has text")
             if loggedWhyNot?.field != context.field || (!typed && loggedWhyNot?.why != why) {
@@ -145,7 +162,7 @@ final class SuggestedRepliesController {
         let delay = Duration.milliseconds(max(0, delayMs))
         timer = Task { [weak self] in
             try? await Task.sleep(for: delay)
-            guard !Task.isCancelled, let self else { return }
+            guard !Task.isCancelled, let self, self.voiceHolds.isEmpty else { return }
             self.timer = nil
             self.start(trigger: "\(trigger), after \(delayMs) ms idle in the empty field")
         }
@@ -294,13 +311,25 @@ final class SuggestedRepliesController {
                     .init("Learned replies", learnedLine),
                     .init("To the bubble", "\(total) ms from asking"),
                 ])
-                let geometry = await Self.withBackdrop(now.geometry, pid: field.pid)
-                guard !Task.isCancelled, self.generation == number else { return }
+                let sampled = await Self.withBackdrop(now.geometry, pid: field.pid)
+                // The sample takes 50-300 ms: the window may have moved or the field changed meanwhile.
+                guard !Task.isCancelled, self.generation == number,
+                      let geometry = self.currentGeometry(for: field, keeping: sampled) else { return }
                 self.end("replaced", "replaced: the screen changed and new replies took its place")
                 self.show(suggestion.replies, at: geometry, id: id)
                 return
             }
             let learnedReplies = learned?.suggestion?.replies ?? []
+            // Their newest message only closes the exchange ("ok thanks!"): nothing to answer, and the model
+            // isn't asked. The writer's own habit for it (learned) still shows.
+            if learnedReplies.isEmpty, ReplyGuard.finishedExchange(text) {
+                Self.log("replies: their newest message closes the exchange, none offered")
+                self.asking = nil
+                self.end("replaced", "closed: the exchange on screen is finished")
+                self.hideBubble()
+                Self.noteFate(id, .replies(summary: "no bubble", detail: "no bubble: their newest message closes the exchange"))
+                return
+            }
             var input = await self.coordinator.writeInput(context: target.context, textBefore: "", textAfter: "")
             input.screenContext = text
             input.screenTokenLimit = screenTokens
@@ -311,9 +340,22 @@ final class SuggestedRepliesController {
             request.replies?.learned = learnedReplies
             let modelStarted = ContinuousClock.now
             do {
-                // Off by default (`ReplyGate`, job 57): ask first whether anything waits for a reply.
-                if ReplyGate.enabled, learnedReplies.isEmpty, let local = writer as? LocalWriter,
-                   let chance = try await local.replyWaitingChance(screen: text) {
+                // Ask first whether anything waits for a reply (`ReplyGate`, job 57), and with `ReplyKind` on (the
+                // default), in the same question what kind of message it is: its instructions join the prompt.
+                var kindChances: [ReplyKind: Double]?
+                if ReplyGate.enabled, ReplyKind.enabled, learnedReplies.isEmpty, let local = writer as? LocalWriter {
+                    kindChances = try await local.replyKindChances(screen: text)
+                    if let kindChances {
+                        request.replies?.kind = ReplyKind.sure(kindChances)
+                        let shares = ReplyKind.allCases.map { "\($0.letter)\(Int(((kindChances[$0] ?? 0) * 100).rounded()))" }
+                        Self.log("replies: kind \(request.replies?.kind?.rawValue ?? "unsure") (\(shares.joined(separator: " ")))")
+                    }
+                }
+                let gateChance: Double? = if let kindChances { ReplyKind.waitingChance(kindChances) }
+                    else if ReplyGate.enabled, learnedReplies.isEmpty, let local = writer as? LocalWriter {
+                        try await local.replyWaitingChance(screen: text)
+                    } else { nil }
+                if let chance = gateChance {
                     guard !Task.isCancelled, self.generation == number, self.target?.context.field == field else { return }
                     if chance < ReplyGate.floor {
                         self.asking = nil
@@ -336,8 +378,9 @@ final class SuggestedRepliesController {
                 // A weak last reply (the model nearly stopped before it, or was much less sure of it).
                 let (scored, dropped) = ReplyScoring.keep(parsed, scores: (writer as? LocalWriter)?.lastReplyScores ?? [])
                 // Never the model talking about its task, or a reply that repeats their message.
-                let (modelReplies, guarded) = ReplyGuard.filter(scored, screen: text)
-                if !guarded.isEmpty { Self.log("replies: \(guarded.count) dropped (task talk or repeats their message)") }
+                let mine = ReplyGuard.myNewestLine(text) + (self.screen?.sentMessages(for: now.context).suffix(1) ?? [])
+                let (modelReplies, guarded) = ReplyGuard.filter(scored, screen: text, mine: mine)
+                if !guarded.isEmpty { Self.log("replies: \(guarded.count) dropped (task talk, or repeats a message)") }
                 let replies = SuggestedReplies.merge(learned: learnedReplies, model: modelReplies)
                 let total = SuggestionCoordinator.ms(since: started)
                 let model = SuggestionCoordinator.ms(since: modelStarted)
@@ -366,8 +409,9 @@ final class SuggestedRepliesController {
                     Self.noteFate(id, .replies(summary: "no bubble",
                                                detail: "no bubble: the model found nothing waiting for a reply"))
                 } else {
-                    let geometry = await Self.withBackdrop(now.geometry, pid: field.pid)
-                    guard !Task.isCancelled, self.generation == number else { return }
+                    let sampled = await Self.withBackdrop(now.geometry, pid: field.pid)
+                    guard !Task.isCancelled, self.generation == number,
+                          let geometry = self.currentGeometry(for: field, keeping: sampled) else { return }
                     self.end("replaced", "replaced: the screen changed and new replies took its place")
                     self.show(replies, at: geometry, id: id)
                 }
@@ -403,7 +447,12 @@ final class SuggestedRepliesController {
                     // A one-read blip that hid the replies: they answer this screen again.
                     if let stale = self.hiddenStale, self.picker == nil, let now = self.target {
                         self.hiddenStale = nil
-                        self.show(stale.replies, at: now.geometry, id: stale.id)
+                        // Sample the box fill again (the chips lose it otherwise), then use the newest position.
+                        let sampled = await Self.withBackdrop(now.geometry, pid: field.pid)
+                        if !Task.isCancelled, self.picker == nil, self.target?.context.field == field,
+                           let geometry = self.currentGeometry(for: field, keeping: sampled) {
+                            self.show(stale.replies, at: geometry, id: stale.id)
+                        }
                     }
                     continue
                 }
@@ -449,6 +498,19 @@ final class SuggestedRepliesController {
         font.backgroundColor = fill
         out.font = font
         log("replies: box color read from screen (lum \(String(format: "%.2f", fill.luminance)))")
+        return out
+    }
+
+    /// The target's newest geometry for `field`, with the box fill from an earlier sample
+    /// (`sampled`, which was taken from older geometry). Nil when the field is no longer the target.
+    private func currentGeometry(for field: FieldID, keeping sampled: CaretGeometry) -> CaretGeometry? {
+        guard let now = target, now.context.field == field else { return nil }
+        var out = now.geometry
+        if out.font?.backgroundColor == nil, out.font?.textColor == nil, let fill = sampled.font?.backgroundColor {
+            var font = out.font ?? FontHint()
+            font.backgroundColor = fill
+            out.font = font
+        }
         return out
     }
 
@@ -573,7 +635,10 @@ final class SuggestedRepliesController {
 
     /// Why replies can't show with these settings, for Settings; nil when they can.
     func blockedReason(_ s: HunchSettings) -> String? {
-        if !s.screenContextEnabled { return "Needs screen context (Settings → Screen) to see the message you're replying to." }
+        if !s.screenContextEnabled {
+            return "Screen Awareness is off, so quick replies show only in apps and sites whose screen context is set to "
+                + "On (Apps & Sites): they need to see the message you're replying to."
+        }
         if s.useWritingModel {
             return models.instructEntry() == nil ? "Needs an instruct writing model (Settings → Models)." : nil
         }

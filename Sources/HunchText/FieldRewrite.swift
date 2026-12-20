@@ -244,11 +244,32 @@ public enum FieldRewrite {
         // as typed everywhere ("recieve" quoted, then "typing recieve").
         let quotedWords = options.leavesQuotes ? Set(quotedTokens(context).map { core(context[$0].text).lowercased() }) : []
         let keys = a.map(key)
+        // Capitalized by the writer mid-sentence (`ManualCapital`): meant as a name (the user, 2026-12-14).
+        // The capital first (cheap); the text before the word only for the few capitalized ones, sliced from
+        // one copy of the field rather than built per word.
+        let fieldBefore = target.before + target.text
+        let beforeUTF16 = target.before.utf16.count
+        let manual: [Bool] = a.map { t in
+            guard ManualCapital.hasNameShape(t.text) else { return false }
+            let u = fieldBefore.utf16
+            let end = u.index(u.startIndex, offsetBy: beforeUTF16 + t.range.lowerBound)
+            return ManualCapital.isName(t.text, before: fieldBefore[..<end])
+        }
+        let manualIndex = Dictionary(uniqueKeysWithValues: a.enumerated().map { ($0.element.range.lowerBound, $0.offset) })
+        func isManual(_ t: Token) -> Bool { manualIndex[t.range.lowerBound].map { manual[$0] } ?? false }
+        // Rule A: a real word or name as typed ("Clint", "Grace") is never changed.
+        func realAsTyped(_ t: Token) -> Bool {
+            let c = core(t.text)
+            if NameList.contains(c) || NameList.isAmbiguous(c) || options.keptWords.contains(c.lowercased()) { return true }
+            if let i = c.firstIndex(where: { $0 == "'" || $0 == "’" }),
+               !["s", "d", "ll", "re", "ve", "m", "t"].contains(c[c.index(after: i)...].lowercased()) { return false }
+            return options.isKnownWord?(c) ?? true
+        }
         // A word that keeps its whole stretch as typed: stretches are never joined across or around it.
         func holds(_ k: Int) -> Bool {
             let t = a[k], span = (t.range.lowerBound + target.start)..<(t.range.upperBound + target.start)
             return protects(t, in: target.text) || t.range.upperBound > heldFrom || locked.contains { $0.overlaps(span) }
-                || options.keptWords.contains(core(t.text).lowercased())
+                || options.keptWords.contains(core(t.text).lowercased()) || manual[k]
         }
         for hunk in joinedAcrossOneWord(hunks(keys, b.map(key)), keys, holds: holds) {
             let orig = Array(a[hunk.a]), new = Array(b[hunk.b])
@@ -258,6 +279,17 @@ public enum FieldRewrite {
                 if reason == .reworded || reason == .tooManyWords { rejectedWords += max(orig.count, new.count) }
             }
             if orig.contains(where: { protects($0, in: target.text) }) { reject(.protected); continue }
+            // Rule A: a capitalized real word stays. Rule B: a capitalized non-word ("Deember") may only become,
+            // word for word, another word written with its capital ("December"), never an ordinary one.
+            if orig.contains(where: isManual) {
+                let o = core(orig[0].text), n = new.count == 1 ? core(new[0].text) : ""
+                let recased = n.lowercased() == o.lowercased() && n != n.lowercased()  // "Iphone" → "iPhone"
+                // The capital was the pronoun run into the next word ("Ibshould" → "I should").
+                let pronoun = new.count == 2 && CorrectionFinder.startsWithI(new.map(\.text).joined(separator: " "))
+                guard orig.count == 1, !realAsTyped(orig[0]),
+                      pronoun || (new.count == 1 && (recased || capitalOnly(n, known: options.isKnownWord)))
+                else { reject(.protected); continue }
+            }
             // The unfinished word at the caret is shown, never changed (nor anything added after it).
             if orig.contains(where: { $0.range.upperBound > heldFrom })
                 || (orig.isEmpty && hunk.a.lowerBound == a.count && target.heldTail > 0) {
@@ -681,7 +713,8 @@ public enum FieldRewrite {
         let co = core(o), cn = core(n)
         if co.lowercased() == cn.lowercased() {
             let capsChanged = co != cn
-            let punctChanged = strip(o) != strip(n)
+            // Only the marks count ("Alex" → "Alex."), not the capitals ("skylar" → "Skylar").
+            let punctChanged = marks(o) != marks(n)
             if capsChanged, !options.fixesCapitals { return .failure(.init(.capitals)) }
             if punctChanged, !options.fixesPunctuation { return .failure(.init(.punctuation)) }
             // Ending a sentence ("Alex" → "Alex.") is the writer's call: a sign-off, a list, a chat line.
@@ -701,6 +734,14 @@ public enum FieldRewrite {
             // Without Fix punctuation, only when the writer typed the apostrophe ("I'," → "I'm").
             guard options.fixesPunctuation || o.contains("'") || o.contains("’") else { return .failure(.init(.punctuation)) }
             return .success((.added, styled([n], typed: [o], options: options)))
+        }
+        // A name, place, weekday or month is never another word ("skylar" → "skyler", "monday" →
+        // "sunday", "paris" → "pairs"); its capital is the branch above.
+        if isProtectedName(co) { return .failure(.init(.reworded)) }
+        // An ambiguous name ("clint", "paris") may become only a real word one slip away ("client"): the model
+        // read it in context.
+        if NameList.isAmbiguous(co) {
+            guard editDistance(lo, ln) <= 1, options.isKnownWord.map({ $0(cn) }) ?? true else { return .failure(.init(.reworded)) }
         }
         if options.leavesShorthand, ChatShorthand.contains(lo) { return .failure(.init(.shorthand)) }
         // A "not" never goes in or out ("doesnt" → "does", "can" → "can't"): it flips what the writer meant.
@@ -828,6 +869,9 @@ public enum FieldRewrite {
     /// words ("in to" → "into"). A run-together word with a capital inside ("GaryLeffler") never
     /// goes in, nor a sentence end the writer did not type.
     static func respaced(_ typed: [String], _ model: [String], options: RewriteOptions) -> Bool {
+        // A name is never joined to or split from another word ("brooklyn" → "brook lyn").
+        let modelBare = Set(model.map { NameList.bare(core($0)) })
+        if typed.contains(where: { isProtectedName(core($0)) && !modelBare.contains(NameList.bare(core($0))) }) { return false }
         if model.count == 1, typed.count > 1, core(model[0]).dropFirst().contains(where: \.isUppercase) { return false }
         if let m = model.last, let t = typed.last, let end = m.last, ".!?".contains(end),
            !t.contains(where: { ".!?".contains($0) }) { return false }
@@ -993,6 +1037,22 @@ public enum FieldRewrite {
         "wouldnt", "shouldnt", "wont", "hasnt", "havent", "hadnt", "mustnt", "neednt", "aint", "mightnt",
     ]
 
+    /// A word written with its capital ("December", "Google", "Nashville"), not an ordinary word ("Client"):
+    /// listed, a day or month, or a word whose lowercase form is not a word. Without a dictionary: never.
+    static func capitalOnly(_ w: String, known: ((String) -> Bool)?) -> Bool {
+        guard w.first?.isUppercase == true else { return false }
+        let lower = w.lowercased()
+        if NameList.contains(lower) || NameList.isAmbiguous(lower) || CapitalFix.datedNames.contains(lower)
+            || ["may", "march"].contains(lower) { return true }
+        guard let known else { return false }
+        return known(w) && !known(lower)
+    }
+
+    /// A listed first name or place (`NameList`), or a weekday or month: only its capital may change.
+    static func isProtectedName(_ s: String) -> Bool {
+        NameList.contains(s) || CapitalFix.datedNames.contains(NameList.bare(s))
+    }
+
     static func isShortWord(_ s: String) -> Bool { shortWords.contains(core(s).lowercased().replacingOccurrences(of: "’", with: "'")) }
 
     /// The word without punctuation around it.
@@ -1053,9 +1113,9 @@ public enum FieldRewrite {
             }
             // A fixed word that starts a sentence gets its capital when capitals are fixed.
             if options.fixesCapitals, kind == .word || kind == .spacing,
+               core(first.text).first?.isLowercase == true,
                isSentenceStart(tokenIndex: hunk.a.lowerBound + ra.lowerBound, tokens: a, text: target.text,
-                               before: target.before),
-               core(first.text).first?.isLowercase == true {
+                               before: target.before) {
                 repl = capitalizedFirst(repl)
             }
             return RewriteEdit(range: (first.range.lowerBound + base)..<(last.range.upperBound + base),

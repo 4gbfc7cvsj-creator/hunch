@@ -107,7 +107,8 @@ public final class LocalWriter: WriteGenerating, WritePrefilling {
                                        progress: { text in
                 partial(clean(text))
             }, finished: { reason, count in capture?.set(stop: reason, tokens: count) },
-                                       trace: isReplies ? { steps.append($0) } : nil)
+                                       trace: isReplies ? { steps.append($0) } : nil,
+                                       lengthCurve: request.replies.flatMap { r in r.lengthCurve?.forKind(r.kind) })
             if isReplies {
                 self.lastReplyScoresBox.withLock { $0 = ReplyScoring.score(steps) }
                 self.lastNoneChanceBox.withLock { $0 = steps.first?.noneLogProb.map { Double(exp($0)) } }
@@ -243,6 +244,24 @@ public final class LocalWriter: WriteGenerating, WritePrefilling {
         }
     }
 
+    /// `ReplyKind`: each kind's chance for the newest message on screen (one prefill, nothing generated).
+    /// Nil for a base model (no chat markers).
+    public func replyKindChances(screen: String) async throws -> [ReplyKind: Double]? {
+        var known = lastProfile.withLock { $0 }
+        if known == nil, case .ready(_, let loaded) = await host.state() { known = loaded }
+        guard let profile = known, let markers = profile.markers else { return nil }
+        let segments = ReplyKind.segments(screen: screen, markers: markers)
+        let addBOS = profile.addsBOS
+        return try await host.withSession(nextID()) { session in
+            let tokens = try session.tokenize(segments, addBOS: addBOS)
+            _ = try session.syncPrompt(tokens, plan: ReusePlan(action: .coldPrefill, tokensToDecode: tokens.count))
+            var lp: [Float] = []
+            try session.logProbs(.primary, into: &lp)
+            let vocab = session.vocabulary
+            return ReplyKind.chances(logProbs: lp) { String(decoding: vocab.bytes(TokenID($0)), as: UTF8.self) }
+        }
+    }
+
     /// `HUNCH_WRITER_COPY=0` turns copy decoding off (A/B measurements).
     static let copyDecoding = ProcessInfo.processInfo.environment["HUNCH_WRITER_COPY"] != "0"
 
@@ -252,7 +271,7 @@ public final class LocalWriter: WriteGenerating, WritePrefilling {
     static func decode(_ session: any LanguageModelSession, maxTokens: Int, stops: [String],
                        penalty: Float = LocalWriter.penalty, copying target: [TokenID] = [],
                        progress: (String) -> Void, finished: ((StopCause, Int) -> Void)? = nil,
-                       trace: ((ReplyStep) -> Void)? = nil) throws -> String {
+                       trace: ((ReplyStep) -> Void)? = nil, lengthCurve: ReplyLengthCurve? = nil) throws -> String {
         if !target.isEmpty, trace == nil, session.reuseCapability != .checkpoint,
            let speculative = session as? any SpeculativeSession {
             return try copyDecode(speculative, copying: target, maxTokens: maxTokens, stops: stops, penalty: penalty,
@@ -261,6 +280,8 @@ public final class LocalWriter: WriteGenerating, WritePrefilling {
         let vocab = session.vocabulary
         // Suggested replies: each chosen token's log-prob and the chance of ending the turn there.
         let stopIDs: [Int] = trace == nil ? [] : endOfGenerationIDs(vocab)
+        // Quick replies' length curve: the tokens that end a reply get a bonus that grows with its words.
+        let enders: [Int] = lengthCurve == nil ? [] : replyEndIDs(vocab)
         var logProbs: [Float] = []
         var bytes: [UInt8] = []
         var recent: [TokenID] = []
@@ -273,6 +294,15 @@ public final class LocalWriter: WriteGenerating, WritePrefilling {
             try session.logProbs(.primary, into: &logProbs)
             if penalty > 0 {
                 for t in Set(recent.suffix(penaltyWindow)) where Int(t) < logProbs.count { logProbs[Int(t)] -= penalty }
+            }
+            // The trace keeps the model's own log-probs (confidence, stop chance), not the length bonus's.
+            var bonus: Float = 0
+            if let lengthCurve {
+                bonus = lengthCurve.endBonus(words: ReplyLengthCurve.words(inLastLine: Substring(text())))
+            }
+            let unbiased = bonus > 0 ? logProbs : []
+            if bonus > 0 {
+                for i in enders where i < logProbs.count { logProbs[i] += bonus }
             }
             var best: TokenID = -1
             var bestScore = -Float.infinity
@@ -287,6 +317,10 @@ public final class LocalWriter: WriteGenerating, WritePrefilling {
             guard best >= 0, !vocab.traits(best).contains(.endOfGeneration) else {
                 cause = .endOfGeneration
                 break
+            }
+            if bonus > 0 {
+                logProbs = unbiased
+                bestScore = logProbs[Int(best)]
             }
             if let trace {
                 let stop = stopIDs.lazy.filter { $0 < logProbs.count }.map { logProbs[$0] }.max() ?? -.infinity
@@ -428,6 +462,18 @@ public final class LocalWriter: WriteGenerating, WritePrefilling {
 
     /// End-of-turn token ids, found once per vocabulary (by size: one model family shares them).
     private static let stopIDCache = Mutex<[Int: [Int]]>([:])
+    /// Tokens that end a quick reply (`ReplyLengthCurve.endsReply`), per vocabulary size.
+    static func replyEndIDs(_ vocab: any VocabularyTable) -> [Int] {
+        if let ids = replyEndIDCache.withLock({ $0[vocab.count] }) { return ids }
+        let ids = (0..<vocab.count).filter {
+            let traits = vocab.traits(TokenID($0))
+            return !traits.contains(.unused) && !traits.contains(.control) && ReplyLengthCurve.endsReply(vocab.bytes(TokenID($0)))
+        }
+        replyEndIDCache.withLock { $0[vocab.count] = ids }
+        return ids
+    }
+    static let replyEndIDCache = Mutex<[Int: [Int]]>([:])
+
     static func endOfGenerationIDs(_ vocab: any VocabularyTable) -> [Int] {
         if let ids = stopIDCache.withLock({ $0[vocab.count] }) { return ids }
         let ids = (0..<vocab.count).filter { vocab.traits(TokenID($0)).contains(.endOfGeneration) }

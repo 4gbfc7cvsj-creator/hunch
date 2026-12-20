@@ -129,13 +129,14 @@ public final class ContextReader: ContextReading {
         let desc = client.string(element, AXName.description)
         // AXDescription carries aria-label / accessibility labels; fold it into `title` so the
         // gate's sensitive-marker check sees it too (ElementProbe has no separate label field).
-        let combinedTitle = [title, desc].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " ")
+        // Chromium apps put the same aria-label in both: FieldLabel keeps it once.
+        let combinedTitle = FieldLabel.combine(title, desc)
         let probe = ElementProbe(
             role: role,
             subrole: subrole,
             roleDescription: client.string(element, AXName.roleDescription),
             identifier: client.string(element, AXName.identifier),
-            title: combinedTitle.isEmpty ? nil : combinedTitle,
+            title: combinedTitle,
             placeholder: client.string(element, AXName.placeholder),
             protectedContent: client.bool(element, AXName.protectedContent),
             isEditable: EditabilityRule.isEditable(
@@ -718,7 +719,8 @@ public final class ContextReader: ContextReading {
         if let known = discordBuildCache[pid] { return known }
         let build = DiscordBuild.detect(bundleURL: NSRunningApplication(processIdentifier: pid)?.bundleURL)
         if discordBuildCache.count > 16 { discordBuildCache.removeAll() }
-        discordBuildCache[pid] = build
+        // An unreadable bundle (not known yet at launch) is looked at again next time, not remembered.
+        if build != .unknown { discordBuildCache[pid] = build }
         return build
     }
 

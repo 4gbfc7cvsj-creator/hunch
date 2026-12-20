@@ -106,6 +106,16 @@ public struct CommandZWindow: Sendable, Equatable {
         return .fix(fix)
     }
 
+    /// After a fix was put back or changed: whether Command+Z's window ends there. Only a word picked
+    /// in the menu under a fix (`pickedID`, no Command+Z behind it) is the user's own edit and hands
+    /// Command+Z back to the app. A Command+Z (`commandZ`, its window) keeps it, also when it picked
+    /// the newest fix in reach after typing on: Hunch's change reopened the window, so the next
+    /// Command+Z steps back to the fix before (review 5 U1). `pickedID` is the id the revert was
+    /// asked for, never the one Command+Z resolved.
+    public static func endsAfterRevert(pickedID: Int?, commandZ: CommandZWindow?) -> Bool {
+        commandZ == nil && pickedID != nil
+    }
+
     /// Text added at the end from `last` to `before` (read windows that start later tolerated), nil
     /// when anything else changed.
     static func appended(from last: String, to before: String) -> String? {

@@ -325,3 +325,49 @@ and Australian word list.  It is under the following copyright:
   OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
   SUCH DAMAGE.
 ```
+
+## Names and places list
+
+Hunch's list of first names and places (`Sources/HunchText/NameListData.swift`, built by
+`scripts/make-name-list.py`) is derived from:
+
+- **GeoNames** (https://www.geonames.org/): city, country and first-level region names. Licensed under
+  Creative Commons Attribution 4.0 (https://creativecommons.org/licenses/by/4.0/). Changes: only names
+  are kept, split into lowercase words, and everyday English words are removed.
+- **US Social Security Administration** baby names (https://www.ssa.gov/oact/babynames/): public domain.
+- **Office for National Statistics**, baby names in England and Wales: contains public sector information
+  licensed under the Open Government Licence v3.0
+  (https://www.nationalarchives.gov.uk/doc/open-government-licence/version/3/).
+- **Statistics Canada**, first names at birth (table 17-10-0147-01): contains information licensed under
+  the Open Government Licence – Canada (https://open.canada.ca/en/open-government-licence-canada).
+- **Wikidata** (https://www.wikidata.org/): given names by country of citizenship, CC0.
+
+## Silero VAD
+
+Voice conversation tells speech from silence with Silero VAD v5.1.2 (`ggml-silero-v5.1.2.bin`, the
+ggml conversion published by the whisper.cpp project, https://huggingface.co/ggml-org/whisper-vad).
+https://github.com/snakers4/silero-vad
+
+```
+MIT License
+
+Copyright (c) 2020-present Silero Team
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```

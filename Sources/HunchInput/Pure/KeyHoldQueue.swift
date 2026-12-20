@@ -42,6 +42,23 @@ public struct KeyHoldQueue<Event> {
         return true
     }
 
+    /// A number in typing order for a press the tap consumed itself (Command+Z taken for Hunch's undo),
+    /// so it can go back among the held presses later (`insert`) in the place it was typed.
+    public mutating func reserveOrder() -> Int {
+        defer { nextOrder += 1 }
+        return nextOrder
+    }
+
+    /// Puts a consumed press with a reserved `order` back among the held ones, ahead of every press
+    /// typed after it. True when held (posted with the rest on release); false when no hold is running
+    /// (the caller posts it itself).
+    public mutating func insert(order: Int, event: Event) -> Bool {
+        guard case .holding = mode else { return false }
+        let index = queue.firstIndex { $0.order > order } ?? queue.endIndex
+        queue.insert((order, event), at: index)
+        return true
+    }
+
     /// A replayed press (numbered `order`) reached the tap. True when it is held again (a new hold
     /// began while it was on its way): the tap consumes it.
     public mutating func replayArrived(order: Int, event: Event) -> Bool {

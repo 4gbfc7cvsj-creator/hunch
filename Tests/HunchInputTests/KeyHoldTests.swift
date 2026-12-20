@@ -168,3 +168,22 @@ import Testing
     g.arm(true, doubleTapMilliseconds: 0, followUps: 1)                      // single press: no stages
     #expect(g.followUps == 0)
 }
+
+@Test func givenBackCommandZGoesAheadOfKeysTypedAfterIt() {
+    // Command+Z taken (keys held since), then "a" typed; the undo can't run: the app must see
+    // Command+Z first, or it would undo the "a" (review 5 U2).
+    var q = KeyHoldQueue<String>()
+    q.begin(now: 0)
+    let z = q.reserveOrder()
+    let heldA = q.userKey("a")
+    #expect(heldA)
+    let heldZ = q.insert(order: z, event: "cmd-z")
+    #expect(heldZ)
+    let out = q.release(now: 5)
+    #expect(out.map(\.event) == ["cmd-z", "a"])
+    // No hold running: not held, the caller posts it.
+    var idle = KeyHoldQueue<String>()
+    let o = idle.reserveOrder()
+    let heldIdle = idle.insert(order: o, event: "cmd-z")
+    #expect(!heldIdle)
+}

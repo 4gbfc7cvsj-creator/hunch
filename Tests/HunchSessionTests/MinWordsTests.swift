@@ -32,6 +32,14 @@ import Testing
         #expect(d.send(context("Hello the", minWords: 2)).requests.count == 1)
     }
 
+    @Test func newMessageOnScreenWaitsForEnoughWordsToo() {
+        var d = Driver()
+        d.send(context("", minWords: 2))
+        #expect(d.send(.conversationChanged).requests.isEmpty)
+        d.send(context("Hello the", minWords: 2))
+        #expect(d.send(.conversationChanged).requests.count == 1)
+    }
+
     @Test func deletingBackBelowTheMinimumHidesTheGhost() {
         var d = Driver()
         d.send(context("Hello the", minWords: 2))

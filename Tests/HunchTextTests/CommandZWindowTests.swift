@@ -42,6 +42,37 @@ private struct Typing {
 }
 
 struct CommandZWindowTests {
+    @Test func secondCommandZAfterTypingOnStepsBackToTheOlderFix() {
+        // Two fixes; "w" typed after the newest. The first Command+Z takes back the newest in reach.
+        var t = Typing("teh ", original: "teh", replacement: "the", tail: " ")
+        t.before = "the cat sat on teh "
+        t.history.update(field: 1, before: t.before)
+        t.history.record(field: 1, beforeFix: t.before, original: "teh", replacement: "the",
+                         tail: " ", automatic: true)
+        t.before = "the cat sat on the "
+        t.history.update(field: 1, before: t.before)
+        t.window = CommandZWindow(home: t.before)
+        t.type("w")
+        guard let newest = t.targetFix,
+              let plan = FixHistory<Int>.revertPlan(newest, before: t.before) else {
+            Issue.record("expected the newest fix in reach"); return
+        }
+        #expect(newest.span == "the w")
+        // The revert went in: the window is not ended (a Command+Z, not a menu pick)...
+        #expect(!CommandZWindow.endsAfterRevert(pickedID: nil, commandZ: t.window))
+        #expect(CommandZWindow.endsAfterRevert(pickedID: newest.id, commandZ: nil))
+        let after = plan.fixedBefore(t.before)
+        #expect(after == "the cat sat on teh w")
+        t.history.remove(id: newest.id)
+        t.history.rewriteEnd(from: plan.span, to: plan.replacement + plan.tail)
+        t.before = after
+        t.history.update(field: 1, before: after)
+        // ...and Hunch's change reopened it: the second Command+Z is Hunch's, for the older fix.
+        t.window = CommandZWindow(home: after)
+        #expect(t.target == .newestMatching)
+        #expect(t.history.matching(field: 1, before: after).first?.original == "teh")
+    }
+
     @Test func untouchedIsTheOldWindow() {
         let t = Typing("we left becuase mnoday ", original: "mnoday", replacement: "monday", tail: " ")
         #expect(t.target == .newestMatching)

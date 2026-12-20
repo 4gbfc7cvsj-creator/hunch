@@ -48,6 +48,9 @@ public struct ChatPrefillFramer: PromptFramer {
         /// Keep only the screen text's last this many non-empty lines (the ones nearest the field); nil keeps all
         /// (lean experiments: Gemma 3 1B did as well with the last 6 chat lines as with the whole screen).
         var screenMaxLines: Int? = nil
+        /// Wrap the screen, clipboard and writing-sample content in matching tags (`<screen>…</screen>`),
+        /// so the model sees where each reference block ends (2026-12-17 tags eval); labels stay as they are.
+        var tagBlocks = false
 
         /// Wording v1.
         public static let v1 = Wording(
@@ -260,6 +263,15 @@ public struct ChatPrefillFramer: PromptFramer {
         }()
         public static let dynamicLength: [Wording] = [i1g1nf]
 
+        /// t1: i1g1 with the screen, clipboard and writing samples wrapped in tags (2026-12-17 tags eval).
+        public static let t1: Wording = {
+            var w = i1g1
+            w.id = "chat-prefill-t1"
+            w.tagBlocks = true
+            return w
+        }()
+        public static let tagged: [Wording] = [t1]
+
         // MARK: Lean wording for small models (2026-12-12, Gemma 3 1B). Built from the Gemma 3 vs Qwen examples
         // (docs/features/small-models-g3-results-20261211.md): the AI line got echoed ("a digital echo of my own
         // thoughts", "I am not an AI"), "write as me / match my voice" drifted into flowery filler, the screen
@@ -337,6 +349,8 @@ public struct ChatPrefillFramer: PromptFramer {
         let input = redactor.redacted(input)
         let w = wording
         let healed = Healing.split(before: input.before)
+        func open(_ tag: String) -> String { w.tagBlocks ? "<\(tag)>\n" : "" }
+        func close(_ tag: String) -> String { w.tagBlocks ? "\n</\(tag)>" : "" }
         var layout: [LayoutItem] = [
             .fixed(PromptSegment(text: markers.userOpen, kind: .control, stability: .stable)),
             .block(Block(prefix: input.surface == .code ? w.codeInstruction : w.instruction, content: "", suffix: "",
@@ -375,13 +389,13 @@ public struct ChatPrefillFramer: PromptFramer {
                                        priority: .appInstructions, stability: .perField)))
         }
         let styleBlock = styleBackground(input, counter: counter).map {
-            LayoutItem.block(Block(prefix: w.style, content: $0, suffix: "", priority: .style,
+            LayoutItem.block(Block(prefix: w.style + open("samples"), content: $0, suffix: close("samples"), priority: .style,
                                    stability: .perField, keep: .whole))
         }
         if w.samplesBeforeScreen, let styleBlock { layout.append(styleBlock) }
         if let screen = cleaned(input.screenContext).flatMap({ lastLines($0, w.screenMaxLines) }) {
-            layout.append(.block(Block(prefix: w.screen,
-                                       content: screen, suffix: "", priority: .screen,
+            layout.append(.block(Block(prefix: w.screen + open("screen"),
+                                       content: screen, suffix: close("screen"), priority: .screen,
                                        stability: .perField,
                                        // Reading order puts the lines just above the field last: keep them.
                                        keep: input.screenLineWindow ? .endLines : .end,
@@ -389,7 +403,8 @@ public struct ChatPrefillFramer: PromptFramer {
                                        lineAnchor: input.screenStartHint)))
         }
         if let clip = clipboardBackground(input) {
-            layout.append(.block(Block(prefix: w.clipboard, content: clip, suffix: "", priority: .clipboard,
+            layout.append(.block(Block(prefix: w.clipboard + open("clipboard"), content: clip, suffix: close("clipboard"),
+                                       priority: .clipboard,
                                        stability: .perField, maxContentTokens: clipboardTokenLimit)))
         }
         if !w.samplesBeforeScreen, let styleBlock { layout.append(styleBlock) }
@@ -461,7 +476,7 @@ public struct DefaultFramerRegistry: FramerRegistry {
     ] + (ChatPrefillFramer.Wording.v6Screening.filter { $0.id != ChatPrefillFramer.Wording.v6b3.id }
         + ChatPrefillFramer.Wording.v7Combinations + ChatPrefillFramer.Wording.instructionFraming.filter { $0.id != ChatPrefillFramer.Wording.i1.id }
         + ChatPrefillFramer.Wording.vocabularyNotes.filter { $0.id != ChatPrefillFramer.Wording.i1g1.id }
-        + ChatPrefillFramer.Wording.dynamicLength + ChatPrefillFramer.Wording.lean).map { ChatPrefillFramer($0) }
+        + ChatPrefillFramer.Wording.dynamicLength + ChatPrefillFramer.Wording.lean + ChatPrefillFramer.Wording.tagged).map { ChatPrefillFramer($0) }
         + (DocumentFramer.Wording.v3Screening + DocumentFramer.Wording.v4Combinations).map { DocumentFramer($0) }
 
     public init(framers: [any PromptFramer] = DefaultFramerRegistry.standardFramers) {

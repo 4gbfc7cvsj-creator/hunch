@@ -27,9 +27,16 @@ public struct UnsettledSpan<Field: Hashable & Sendable>: Sendable {
 
     /// A flagged word waiting: `stem` is the before-caret text through the word's trailing text.
     private struct Slot: Sendable {
-        var stem: String
-        var typo: AmbiguousTypo
-        var start: Int { stem.count - typo.deleteCount }
+        let stem: String
+        let typo: AmbiguousTypo
+        /// `stem.count`, counted once (the stem runs from the start of the field).
+        let stemCount: Int
+        init(stem: String, typo: AmbiguousTypo, stemCount: Int? = nil) {
+            self.stem = stem
+            self.typo = typo
+            self.stemCount = stemCount ?? stem.count
+        }
+        var start: Int { stemCount - typo.deleteCount }
     }
 
     private var field: Field?
@@ -63,52 +70,53 @@ public struct UnsettledSpan<Field: Hashable & Sendable>: Sendable {
                               finding: (String) -> CorrectionFinding?) -> Step? {
         if self.field != field { waiting = [] }
         follow(field: field, before: before)
-        if let n = settledThrough, n > 0, n <= before.count { settle(through: String(before.prefix(n)), before: before) }
+        let total = before.count  // counted once per read
+        if let n = settledThrough, n > 0, n <= total { settle(throughCount: n, total: total) }
         // Return (or Send) approves what is shown: words before a line break are settled as typed.
         if let lineBreak = unchecked.lastIndex(where: \.isNewline) {
             unchecked = String(unchecked[unchecked.index(after: lineBreak)...])
         }
         keepValidWaiting(before)
-        if let trigger = contextSettledTrigger(before) { return .choose(trigger) }
-        var stems = finishedStems(before)
+        if let trigger = contextSettledTrigger(before, total: total) { return .choose(trigger) }
+        var stems = finishedStems(before, total: total)
         if stems.count > Self.maxWords {
-            settle(through: stems[stems.count - Self.maxWords - 1], before: before)
+            settle(throughCount: stems[stems.count - Self.maxWords - 1].count, total: total)
             stems.removeFirst(stems.count - Self.maxWords)
         }
-        for stem in stems {
-            guard checkWords else { settle(through: stem, before: before); continue }
+        for (stem, stemCount) in stems {
+            guard checkWords else { settle(throughCount: stemCount, total: total); continue }
             switch finding(stem) {
             case .fix(let p)?:
-                settle(through: stem, before: before)
-                guard p.deleteCount <= stem.count else { continue }
-                let tail = p.trailing + String(before.dropFirst(stem.count))
+                settle(throughCount: stemCount, total: total)
+                guard p.deleteCount <= stemCount else { continue }
+                let tail = p.trailing + String(before.dropFirst(stemCount))
                 return .fix(SpanFix(before: before, word: p.misspelled, replacement: p.replacement, tail: tail))
             case .ambiguous(let typo)?:
-                guard typo.deleteCount <= stem.count else { settle(through: stem, before: before); continue }
-                let slot = Slot(stem: stem, typo: typo)
+                guard typo.deleteCount <= stemCount else { settle(throughCount: stemCount, total: total); continue }
+                let slot = Slot(stem: stem, typo: typo, stemCount: stemCount)
                 // A slip across words covers the words before: it replaces their waits. One that
                 // starts inside a waiting group whose first word is itself a slip ("w ith", then
                 // "ith utilities") would split it: the group is chosen first (this word as typed after
                 // it), and this word is looked at again on the next read. A group that only took a fine
                 // word along ("note th") gives way ("th at").
-                if let last = waiting.last, last.stem.count - last.typo.trailing.count > slot.start, slot.start > last.start,
+                if let last = waiting.last, last.stemCount - last.typo.trailing.count > slot.start, slot.start > last.start,
                    last.typo.leadIsSlip, let trigger = trigger(before) {
                     return .choose(trigger)
                 }
-                while let last = waiting.last, last.stem.count - last.typo.trailing.count > slot.start {
+                while let last = waiting.last, last.stemCount - last.typo.trailing.count > slot.start {
                     waiting.removeLast()
                 }
                 if waiting.count == Self.maxSlots, let trigger = trigger(before) {
                     return .choose(trigger)  // this word is looked at again on the next read
                 }
-                settle(through: stem, before: before)
+                settle(throughCount: stemCount, total: total)
                 waiting.append(slot)
             case nil:
-                settle(through: stem, before: before)
+                settle(throughCount: stemCount, total: total)
                 if let trigger = trigger(before) { return .choose(trigger) }
             }
         }
-        if let trigger = contextSettledTrigger(before) { return .choose(trigger) }
+        if let trigger = contextSettledTrigger(before, total: total) { return .choose(trigger) }
         guard checkWords, let last = unchecked.last, !last.isWhitespace, !last.isLetter, !last.isNumber,
               unchecked.contains(where: { $0.isLetter }) else { return nil }
         // A sentence ended right at the caret ("reiew." at the end of a message): a settling point.
@@ -153,12 +161,12 @@ public struct UnsettledSpan<Field: Hashable & Sendable>: Sendable {
             switch Self.finding(at: before, open: open, finding: finding) {
             case .ambiguous(let typo)? where typo.deleteCount <= before.count:
                 let slot = Slot(stem: before, typo: typo)
-                if let last = waiting.last, last.stem.count - last.typo.trailing.count > slot.start, slot.start > last.start,
+                if let last = waiting.last, last.stemCount - last.typo.trailing.count > slot.start, slot.start > last.start,
                    last.typo.leadIsSlip {
                     // Splits a group whose first word is a slip: the group goes first (see `read`).
                     return trigger(before, end: before.count).map { .choose($0) }
                 }
-                while let last = waiting.last, last.stem.count - last.typo.trailing.count > slot.start {
+                while let last = waiting.last, last.stemCount - last.typo.trailing.count > slot.start {
                     waiting.removeLast()
                 }
                 if waiting.count == Self.maxSlots {
@@ -210,7 +218,7 @@ public struct UnsettledSpan<Field: Hashable & Sendable>: Sendable {
         let old = String(fullOld.dropLast(unseen)), new = String(fullNew.dropLast(unseen))
         guard old != new else { return }
         let editStart = lastBefore.count - old.count
-        waiting.removeAll { $0.stem.count > editStart }
+        waiting.removeAll { $0.stemCount > editStart }
         lastBefore = String(lastBefore.dropLast(old.count)) + new
         if old.count <= unchecked.count {
             unchecked = String(unchecked.dropLast(old.count)) + new
@@ -226,15 +234,15 @@ public struct UnsettledSpan<Field: Hashable & Sendable>: Sendable {
     private mutating func keepValidWaiting(_ before: String) {
         waiting.removeAll { !before.hasPrefix($0.stem) }
         guard let last = waiting.last else { return }
-        let added = before.dropFirst(last.stem.count)
-        if added.contains(where: \.isNewline) || added.count > Self.maxTail { waiting = [] }
+        let added = before.dropFirst(last.stemCount)
+        if added.contains(where: \.isNewline) || added.prefix(Self.maxTail + 1).count > Self.maxTail { waiting = [] }
     }
 
     /// The trigger when the word after the waiting ones was already looked at (it was fixed, or
     /// settled without a look).
-    private mutating func contextSettledTrigger(_ before: String) -> StretchTrigger? {
-        guard let last = waiting.last, let end = Self.contextWordEnd(before, after: last.stem.count, finishedOnly: true),
-              end < before.count - unchecked.count else { return nil }
+    private mutating func contextSettledTrigger(_ before: String, total: Int) -> StretchTrigger? {
+        guard let last = waiting.last, let end = Self.contextWordEnd(before, after: last.stemCount, finishedOnly: true),
+              end < total - unchecked.count else { return nil }
         return trigger(before)
     }
 
@@ -257,7 +265,7 @@ public struct UnsettledSpan<Field: Hashable & Sendable>: Sendable {
     /// `end`: where the context ends (default: the end of the first word after them).
     private mutating func trigger(_ before: String, end fixedEnd: Int? = nil) -> StretchTrigger? {
         guard let last = waiting.last,
-              let end = fixedEnd ?? Self.contextWordEnd(before, after: last.stem.count), end >= last.stem.count
+              let end = fixedEnd ?? Self.contextWordEnd(before, after: last.stemCount), end >= last.stemCount
         else { return nil }
         let slots = waiting
         waiting = []
@@ -308,17 +316,18 @@ public struct UnsettledSpan<Field: Hashable & Sendable>: Sendable {
         if !before.hasSuffix(unchecked) { unchecked = Self.lastWordRegion(before) }
     }
 
-    /// Marks everything up to the end of `stem` (a prefix of `before`) as looked at.
-    private mutating func settle(through stem: String, before: String) {
-        let rest = max(0, before.count - stem.count)
+    /// Marks everything up to the end of a prefix of `before` (`count` characters of its `total`) as looked at.
+    private mutating func settle(throughCount count: Int, total: Int) {
+        let rest = max(0, total - count)
         if rest < unchecked.count { unchecked = String(unchecked.suffix(rest)) }
     }
 
     /// The stems of the finished words in the unchecked part: `before` up to and including the first
     /// space after each word. Words ended by a line break are settled without a look.
-    private mutating func finishedStems(_ before: String) -> [String] {
+    private mutating func finishedStems(_ before: String, total: Int) -> [(stem: String, count: Int)] {
         let head = before.dropLast(unchecked.count)
-        var stems: [String] = []
+        let headCount = max(0, total - unchecked.count)
+        var stems: [(stem: String, count: Int)] = []
         var consumed = 0
         var lastSettled = 0
         let chars = Array(unchecked)
@@ -335,7 +344,7 @@ public struct UnsettledSpan<Field: Hashable & Sendable>: Sendable {
             }
             i += 1
             consumed = i
-            stems.append(head + String(chars[0..<consumed]))
+            stems.append((head + String(chars[0..<consumed]), headCount + consumed))
         }
         // A word ended by a line break (and nothing finished after it) is settled now.
         if lastSettled > consumed { unchecked = String(chars[lastSettled...]) }

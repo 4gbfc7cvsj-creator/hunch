@@ -117,6 +117,8 @@ public struct PromptInput: Sendable, Equatable {
     /// Interface lines next to the field (status boxes, toolbars) left out of `screenContext`.
     /// Diagnostics only.
     public var screenInterfaceDropped = 0
+    /// `screenContext` was read through Accessibility, not a screenshot. Diagnostics only.
+    public var screenReadByAccessibility = false
     /// Most tokens of `screenContext` a framer puts in the prompt (the lines nearest the field are
     /// kept); nil = only the overall prompt budget limits it.
     public var screenTokenLimit: Int?
@@ -266,6 +268,8 @@ public struct ScreenExcerpt: Sendable, Equatable {
     public var footerZone: [FooterZoneLine] = []
     /// Lines dropped on this read because they match a learned footer.
     public var learnedFootersDropped = 0
+    /// Read through Accessibility (`AXChatScreen`) instead of a screenshot.
+    public var readByAccessibility = false
     public init(text: String, capturedAt: ContinuousClock.Instant, signature: UInt64) {
         self.text = text
         self.capturedAt = capturedAt

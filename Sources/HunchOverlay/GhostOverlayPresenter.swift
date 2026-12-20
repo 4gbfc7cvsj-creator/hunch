@@ -452,6 +452,7 @@ public final class GhostOverlayPresenter: GhostPresenting {
     private var isOnScreen: Bool { embedded ? !container.isHidden : panel.isVisible }
 
     public func present(_ presentation: GhostPresentation) {
+        endFade()
         var text = presentation.text.replacingOccurrences(of: "\n", with: " ")
         let caret = presentation.geometry.caretRect
         guard !text.isEmpty else { hide(); return }
@@ -680,6 +681,8 @@ public final class GhostOverlayPresenter: GhostPresenting {
     public func hide() {
         mirror.hide()
         orderOut()
+        endFade()
+        if view.layer?.mask != nil { SweepMask.remove(from: view) }
         // Nothing to animate while hidden; a quick redraw carries on from the clock, not the timer.
         decodeTimer?.invalidate()
         decodeTimer = nil
@@ -688,6 +691,39 @@ public final class GhostOverlayPresenter: GhostPresenting {
             isShown = false
             hiddenAt = Date()
         }
+    }
+
+    /// Dictation's cleaning-up sweep on the ghost's line (`ProcessingSweep`; a steady dim with
+    /// `reduceMotion`), until it's turned off, the ghost is hidden, or new text is presented.
+    public func setPulse(_ on: Bool, reduceMotion: Bool) {
+        guard on, isOnScreen else { return SweepMask.remove(from: view) }
+        SweepMask.apply(to: view, lines: [view.bounds], reduceMotion: reduceMotion)
+    }
+
+    /// Fades the ghost out over `duration`, then hides it (dictation's text landing under it). The
+    /// floating panel only; embedded, it just hides.
+    public func fadeOut(duration: TimeInterval) {
+        guard !embedded else { return hide() }
+        guard isOnScreen else { return }
+        let fading = fadeGeneration
+        NSAnimationContext.runAnimationGroup({ context in
+            context.duration = duration
+            context.timingFunction = CAMediaTimingFunction(name: .easeOut)
+            panel.animator().alphaValue = 0
+        }, completionHandler: { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self, self.fadeGeneration == fading else { return }
+                self.hide()
+            }
+        })
+    }
+
+    private var fadeGeneration = 0
+
+    /// A fade still running is called off (its end hides nothing) and the panel is opaque again.
+    private func endFade() {
+        fadeGeneration += 1
+        if panel.alphaValue != 1 { panel.alphaValue = 1 }
     }
 
     /// The next text plays the pop-in whatever was shown before (a ghost reused for new text).

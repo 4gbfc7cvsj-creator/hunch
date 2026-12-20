@@ -14,8 +14,10 @@ public enum HistoryObservation: Sendable {
     /// `after`: the text after the caret, when known; it tells typing (it stays) from a caret move.
     /// `conversation`: the hashed `ConversationKey` of the window, nil when there is none or window titles
     /// aren't allowed as context; credits learned words and saved sentences to the conversation.
+    /// `ownEdit`: the text changed because Hunch is changing it (autocorrect retyping a word and what
+    /// follows): not the user's typing, so no emoji are counted from it.
     case textChanged(field: FieldID, before: String, appKey: String? = nil, countsShorthand: Bool = false,
-                     after: String? = nil, conversation: String? = nil)
+                     after: String? = nil, conversation: String? = nil, ownEdit: Bool = false)
     case dismissed(field: FieldID)
     /// The user kept a flagged word instead of taking the spelling fix.
     case correctionSkipped(field: FieldID, word: String)
@@ -128,14 +130,15 @@ public actor HistoryService {
             if styleCaptureEnabled { styleAccepts[field] = (text, now) }
             if shorthandFields[field] != nil { shorthandAccepts[field] = text }
             emojiAccepts[field] = (text, now)
-            events = tracker.accepted(field: field, text: text, at: now)
-        case let .textChanged(field, before, appKey, countsShorthand, after, conversation):
+            // Credited to the conversation it went into, even if it settles after a chat switch (U5).
+            events = tracker.accepted(field: field, text: text, conversation: fieldConversations[field], at: now)
+        case let .textChanged(field, before, appKey, countsShorthand, after, conversation, ownEdit):
             if let appKey { fieldApps[field] = appKey }
             // Unlike the app, the conversation can change under one field (a chat app's one compose box).
             fieldConversations[field] = conversation
             observeStyle(field: field, text: before, appKey: appKey, conversation: conversation, at: now)
             observeShorthand(field: field, text: before, counts: countsShorthand, at: now)
-            observeEmoji(field: field, text: before, after: after, at: now)
+            observeEmoji(field: field, text: before, after: after, at: now, counts: !ownEdit)
             events = tracker.textChanged(field: field, before: before, at: now)
         case let .dismissed(field): events = tracker.dismissed(field: field, at: now)
         case let .focusLeft(field):
@@ -154,7 +157,7 @@ public actor HistoryService {
         defer { if case let .focusLeft(field) = observation { fieldApps[field] = nil; fieldConversations[field] = nil } }
         guard !events.isEmpty else { return }
         for e in events { model.apply(e, now: now, scorer: scorer, appKey: fieldApps[e.field],
-                                    conversation: fieldConversations[e.field],
+                                    conversation: e.conversationCaptured ? e.conversation : fieldConversations[e.field],
                                     spelling: spelling, likelyTypo: likelyTypo) }
         markChanged()
     }
@@ -250,6 +253,8 @@ public actor HistoryService {
 
     /// Total positive mass recorded for a normalized word (test and diagnostics helper).
     func appsForTesting(of key: String) -> [String: Float] { model.entries[key]?.apps ?? [:] }
+
+    func conversationsForTesting(of key: String) -> [String: Float] { model.entries[key]?.conversations ?? [:] }
 
     func totalMass(of key: String) -> Float { model.entries[key]?.posMass ?? 0 }
 
@@ -531,9 +536,12 @@ public actor HistoryService {
     /// before the caret shares with the last read, with the text after the caret unchanged (a caret move
     /// changes it). Shrinking counts only for a ":" pick (":fire" → "🔥"); a skin tone added to the last
     /// emoji is the same emoji. Emoji that came in with an accepted suggestion are the model's.
-    private func observeEmoji(field: FieldID, text: String, after: String?, at now: Date) {
+    /// `counts` false (Hunch's own retyping): the text is still followed, so the next read compares with
+    /// what Hunch left, but nothing is counted.
+    private func observeEmoji(field: FieldID, text: String, after: String?, at now: Date, counts: Bool = true) {
         let previous = emojiFields[field]
         emojiFields[field] = (text, after)
+        guard counts else { return }
         var accepted: String?
         if let a = emojiAccepts[field] {
             if now.timeIntervalSince(a.at) <= Self.emojiAcceptWindow { accepted = a.text } else { emojiAccepts[field] = nil }

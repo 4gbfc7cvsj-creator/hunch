@@ -32,6 +32,8 @@ public final class LocalCompletionEngine: CompletionEngine {
     private let confidenceFloor: Float?
     /// The host's last `.ready` profile, kept across idle releases (the host has none while released).
     let lastProfile = Mutex<ModelProfile?>(nil)
+    /// The model `lastProfile` was read for.
+    let lastProfileEntry = Mutex<ModelEntryID?>(nil)
     /// The last logged prompt's screen block (prompt.log's screen-change note; debug logging only).
     let lastScreen = Mutex<String?>(nil)
     let cache = SessionCache()
@@ -156,6 +158,11 @@ public final class LocalCompletionEngine: CompletionEngine {
 
     /// Pure: what a request does with the host in `state`. `knowsProfile` = the engine kept a
     /// `.ready` profile from earlier (needed to frame the prompt before the job runs).
+    func remember(_ profile: ModelProfile, for entry: ModelEntryID) {
+        lastProfile.withLock { $0 = profile }
+        lastProfileEntry.withLock { $0 = entry }
+    }
+
     static func admission(for state: ModelLoadState, knowsProfile: Bool) -> HostAdmission {
         switch state {
         case .loading: .waitForHost
@@ -179,7 +186,7 @@ public final class LocalCompletionEngine: CompletionEngine {
             // after the load and the user sees a suggestion without typing another key.
             try await host.withSession(request.id) { _ in }
             state = await host.state()
-            if case .ready(_, let loaded) = state { lastProfile.withLock { $0 = loaded } }
+            if case .ready(let id, let loaded) = state { remember(loaded, for: id) }
             admission = Self.admission(for: state, knowsProfile: lastProfile.withLock { $0 } != nil)
             // Another load started meanwhile (a model swap): give up; the next keystroke retries.
             if admission == .waitForHost { throw LlamaError.loading }
@@ -187,8 +194,9 @@ public final class LocalCompletionEngine: CompletionEngine {
         // A request that waited for the load (or whose job reloads) pays for it: a cold serve.
         let needsLoad = waited || admission == .reloadInJob
         // Remember the profile across idle releases, when the host has no `.ready` profile to read.
-        if case .ready(_, let loaded) = state { lastProfile.withLock { $0 = loaded } }
+        if case .ready(let id, let loaded) = state { remember(loaded, for: id) }
         guard let profile = lastProfile.withLock({ $0 }) else { throw LlamaError.notLoaded }
+        let profileEntry = lastProfileEntry.withLock { $0 }
         let framer = registry.framer(for: profile, override: framerOverride)
         // The diagnostic console records only while its window is open (one atomic read otherwise).
         let capture: PromptCapture? = !prewarmOnly && DiagnosticRecorder.shared.isEnabled ? PromptCapture() : nil
@@ -266,6 +274,13 @@ public final class LocalCompletionEngine: CompletionEngine {
             ? PartialChecker(input: input, decode: decode, postProcessor: postProcessor, learnedWords: learnedWords, deliver: partial) : nil
         defer { checker?.stop() }
         let job: @Sendable (any LanguageModelSession) throws -> JobOutput = { session in
+            // Framed for another model: a gentle Dynamic Power swap (or a retarget while released) ran
+            // between this request's state read and its job, so the profile, framer and BOS above are the
+            // old model's. Give up like a superseded request; the next one frames for the new model.
+            // A reload of the same model (idle or memory pressure) keeps its entry and runs.
+            if let expected = profileEntry, let actual = session.modelEntryID, actual != expected {
+                throw CancellationError()
+            }
             let reloaded = cache.adopt(session) || needsLoad
 
             // Framing + tokenizing (the tokenizer is executor-confined, hence inside the job).

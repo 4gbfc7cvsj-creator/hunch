@@ -65,11 +65,18 @@ struct WeekdaySlipTests {
         }
     }
 
-    /// Any word the system knows only with its capital, typed in lowercase, is left alone (no list):
-    /// the system's first guess for "paris" is "Paris", so "pairs" is never put in. A real typo stays fixed.
+    /// Any word the system knows only with its capital, typed in lowercase, is never fixed at once:
+    /// "paris" is an ambiguous place (one slip from "pairs"), so the model chooses in context, strictly,
+    /// with no fallback; "Paris" is a choice where capitals are on. A real typo stays fixed.
     @Test func lowercaseNameIsLeftAloneButTyposAreFixed() {
-        #expect(found("flying to paris ", caps: false) == nil)
-        #expect(found("flying to paris ", caps: true) == nil)
+        for caps in [false, true] {
+            guard case .ambiguous(let typo)? = found("flying to paris ", caps: caps) else {
+                Issue.record("expected the model to choose"); continue
+            }
+            #expect(typo.fallback == nil && typo.preferred == nil)
+            #expect(typo.candidates.contains("pairs"))
+            #expect(typo.candidates.contains("Paris") == caps)
+        }
         #expect(fix("see you on nata ", caps: false) == "data")
     }
 }

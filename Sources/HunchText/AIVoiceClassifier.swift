@@ -411,3 +411,15 @@ public struct DefaultAIVoiceClassifier: AIVoiceClassifying {
         return start
     }
 }
+
+/// Write for me's check on a finished draft: the writer made to say they are an AI ("As an AI
+/// language model, I…", "I'm just a bot"), as suggestions are checked (`DefaultAIVoiceClassifier`).
+/// Only self-identification: a draft may well open "Sure," or "Here's". Never when the writer's own
+/// request or text is about AI or bots (a role play, a post about chatbots).
+public enum DraftVoiceGuard {
+    /// `before`: the field's text before the draft. `request`: what the writer asked for or selected.
+    public static func selfIdentifies(_ draft: String, before: String, request: String) -> Bool {
+        if DefaultAIVoiceClassifier.discussesAI(request) { return false }
+        return DefaultAIVoiceClassifier().verdict(before: before, completion: draft) == .selfIdentification
+    }
+}
