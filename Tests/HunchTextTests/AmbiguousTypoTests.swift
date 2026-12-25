@@ -151,3 +151,48 @@ struct FixAlternativesTests {
         #expect(finder().alternatives(for: "fo teh", head: "", current: "of the").isEmpty)
     }
 }
+
+/// `learnedMustCompete`: a learned word no longer beats a likelier everyday word.
+struct LearnedMustCompeteTests {
+    private struct Dict: SpellChecking {
+        let good: Set<String> = ["that", "saying", "the", "project"]
+        func isMisspelled(_ word: String, languages: [String]) -> Bool { !good.contains(word.lowercased()) }
+        func isKnownPrefix(_ partial: String, languages: [String]) -> Bool { true }
+    }
+    private struct Sure: CorrectionSuggesting {
+        let fixes = ["tht": "that", "saing": "saying", "zephr": "zebra"]
+        func correction(for word: String, context: String, languages: [String]) -> String? { fixes[word] }
+    }
+    private func finding(_ before: String, known: Set<String>, on: Bool) -> CorrectionFinding? {
+        let everyday: Set<String> = ["that", "saying", "the", "project"]
+        var f = CorrectionFinder(spellChecker: Dict(), suggester: Sure(), languages: ["en"], knownWords: known,
+                                 guesser: StubGuesser([:], default: ("en", 0.9)),
+                                 isCommonWord: { everyday.contains($0) }, isEverydayWord: { everyday.contains($0) })
+        f.learnedMustCompete = on
+        return f.finding(before: before, deferAmbiguous: true)
+    }
+    private func fixed(_ f: CorrectionFinding?) -> String? { if case .fix(let p)? = f { p.replacement } else { nil } }
+
+    @Test func aShortLearnedFragmentIsNeverOffered() {
+        #expect(fixed(finding("I was saing ", known: ["ing"], on: false)) == "ing")
+        #expect(fixed(finding("I was saing ", known: ["ing"], on: true)) == "saying")
+    }
+
+    @Test func aFragmentDoesNotHideALongerLearnedWord() {
+        #expect(fixed(finding("ask zephr ", known: ["zep", "zephyr"], on: true)) == "zephyr")
+        #expect(fixed(finding("ask zephr ", known: ["zep", "zephyrs"], on: true)) == "zephyrs")
+    }
+
+    @Test func theModelChoosesBetweenAnEverydayWordAndALearnedOneAsNear() throws {
+        #expect(fixed(finding("I think tht ", known: ["thtr"], on: false)) == "thtr")
+        guard case .ambiguous(let typo)? = finding("I think tht ", known: ["thtr"], on: true) else {
+            Issue.record("expected ambiguous"); return
+        }
+        #expect(typo.candidates == ["that", "thtr"])
+        #expect(typo.fallback == "that")
+    }
+
+    @Test func aLearnedNameStillWinsWhenNothingEverydayIsAsNear() {
+        #expect(fixed(finding("ask zephr ", known: ["zephyr"], on: true)) == "zephyr")
+    }
+}

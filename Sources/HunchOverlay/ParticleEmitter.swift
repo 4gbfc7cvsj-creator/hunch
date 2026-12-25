@@ -240,7 +240,7 @@ public final class ParticleEmitter {
     }
 
     /// The shapes, centered on the origin, `size` across.
-    static func path(_ shape: ParticleShape, size s: CGFloat) -> CGPath {
+    nonisolated static func path(_ shape: ParticleShape, size s: CGFloat) -> CGPath {
         let p = CGMutablePath()
         switch shape {
         case .petal:

@@ -248,14 +248,15 @@ public struct VocabularyModel: Codable, Sendable, Equatable {
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        entries = try c.decode([String: VocabEntry].self, forKey: .entries)
-        lastConsolidated = try c.decodeIfPresent(Date.self, forKey: .lastConsolidated)
-        style = try c.decodeIfPresent(StyleLibrary.self, forKey: .style) ?? StyleLibrary()
-        slips = try c.decodeIfPresent([String: SlipRecord].self, forKey: .slips) ?? [:]
-        replies = try c.decodeIfPresent(LearnedReplies.self, forKey: .replies) ?? LearnedReplies()
-        shorthand = (try? c.decodeIfPresent(ShorthandHabits.self, forKey: .shorthand)) ?? ShorthandHabits()
-        chatHabits = (try? c.decodeIfPresent(ChatHabits.self, forKey: .chatHabits)) ?? ChatHabits()
-        emoji = (try? c.decodeIfPresent(EmojiUsage.self, forKey: .emoji)) ?? EmojiUsage()
+        // One damaged record, or one damaged part, costs only itself (`SafeLoad`).
+        entries = c.part(LenientDictionary<VocabEntry>.self, forKey: .entries, in: decoder)?.values ?? [:]
+        lastConsolidated = c.part(Date.self, forKey: .lastConsolidated, in: decoder)
+        style = c.part(StyleLibrary.self, forKey: .style, in: decoder) ?? StyleLibrary()
+        slips = c.part(LenientDictionary<SlipRecord>.self, forKey: .slips, in: decoder)?.values ?? [:]
+        replies = c.part(LearnedReplies.self, forKey: .replies, in: decoder) ?? LearnedReplies()
+        shorthand = c.part(ShorthandHabits.self, forKey: .shorthand, in: decoder) ?? ShorthandHabits()
+        chatHabits = c.part(ChatHabits.self, forKey: .chatHabits, in: decoder) ?? ChatHabits()
+        emoji = c.part(EmojiUsage.self, forKey: .emoji, in: decoder) ?? EmojiUsage()
     }
 
     public init() {}

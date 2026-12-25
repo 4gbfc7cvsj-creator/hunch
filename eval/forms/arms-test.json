@@ -1,0 +1,4 @@
+[
+  {"id": "base", "mode": "app"},
+  {"id": "form", "mode": "app", "formNote": "app"}
+]

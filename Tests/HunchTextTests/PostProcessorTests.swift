@@ -460,3 +460,16 @@ private func runScreen(_ raw: String, before: String, screen: String) -> PostOut
                                                          allowNewlines: false, maxWords: 8))
     if case .show(let text) = outcome { Issue.record("shown: \(text)") }
 }
+
+// MARK: - Too short to be worth a key press
+
+@Test func aFewLettersAreNotShownInTheApp() {
+    var app = DefaultPostProcessor()
+    app.minCharacters = DefaultPostProcessor.appMinCharacters
+    #expect(run("ing", before: "I am go", using: app) == .suppress(.tooShort))
+    #expect(run(" it.", before: "I will send", using: app) == .suppress(.tooShort))
+    #expect(run("ing home", before: "I am go", using: app) == .show("ing home"))
+    #expect(run("day.", before: "See you on Mon", using: app) == .show("day."))
+    #expect(run("好的", before: "我覺得", using: app) == .show("好的"))
+    #expect(run("ing", before: "I am go") == .show("ing"))
+}

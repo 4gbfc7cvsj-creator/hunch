@@ -53,6 +53,7 @@ public actor ScreenContextProvider: ScreenContextProviding {
         inFlight = true
         defer { inFlight = false }
         store.throttle.recordCapture(field: field, at: now)
+        let epoch = store.epoch
 
         let captured = await Self.captureAndRecognize(
             pid: app.pid, fieldFrame: fieldFrame, caretRect: caretRect, ownPid: ownPid,
@@ -72,7 +73,8 @@ public actor ScreenContextProvider: ScreenContextProviding {
         }
         let columnSource = givenField != nil ? "field" : column != nil ? "caret" : "none"
         // Re-check after the awaits: the gate may have changed while we were capturing.
-        guard !IsSecureEventInputEnabled() else { return nil }
+        // A clear meanwhile (screen context turned off, a private place) drops this capture too.
+        guard !IsSecureEventInputEnabled(), store.epoch == epoch else { return nil }
 
         // List chats: avatars are read from the capture beside each header, while it is in hand.
         let avatarNotes = PromptDebugLog.isEnabled ? ImageAvatarSource.Notes() : nil
@@ -127,7 +129,7 @@ public actor ScreenContextProvider: ScreenContextProviding {
         pid: pid_t, fieldFrame: CGRect?, caretRect: CGRect, ownPid: pid_t,
         stillAllowed: @Sendable () -> Bool
     ) async -> (lines: [OCRLine], window: CGRect, image: CGImage, band: CGRect)? {
-        guard let content = try? await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: true)
+        guard let content = await ScreenCapture.content()
         else { return nil }
         let anchorRect = fieldFrame.flatMap { $0.isEmpty ? nil : $0 } ?? caretRect
         let center = CGPoint(x: anchorRect.midX, y: anchorRect.midY)
@@ -165,7 +167,7 @@ public actor ScreenContextProvider: ScreenContextProviding {
 
         guard stillAllowed() else { return nil }
         // The image lives only for this read: OCR, then avatar fingerprints in list chats (`excerpt`).
-        guard let whole = try? await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config)
+        guard let whole = await ScreenCapture.image(filter, config)
         else { return nil }
         let image: CGImage
         if band == window.frame {

@@ -53,6 +53,11 @@ struct CapitalFixTests {
         #expect(fix("I ") == nil)
     }
 
+    /// Capitals off (chats): "i" stays as typed.
+    @Test func loneIStaysWithCapitalsOff() {
+        for typed in ["then i ", "then i, ", "so i'm ", "so i\u{2019}ve ", "I "] { #expect(fix(typed, finder(caps: false)) == nil) }
+    }
+
     @Test func dayAndMonthNames() {
         #expect(fix("see you monday ") == "Monday")
         #expect(fix("on friday, ") == "Friday")

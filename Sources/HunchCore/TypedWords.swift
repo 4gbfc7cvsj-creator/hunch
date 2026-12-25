@@ -8,6 +8,15 @@ public enum TypedWords {
         surface == .code ? codeUnitsOnCurrentLine(before) : onCurrentLine(before)
     }
 
+    /// Words of the sentence being typed, when it isn't the line's first: 0 right after the previous
+    /// sentence's end mark and space. Nil in the line's first sentence and in code.
+    public static func inNewSentence(_ before: String, surface: SurfaceKind) -> Int? {
+        guard surface != .code else { return nil }
+        let line = before.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline).last ?? ""
+        let sentence = SentenceEnds.lastSentence(of: line)
+        return sentence.startIndex == line.startIndex ? nil : onCurrentLine(String(sentence))
+    }
+
     /// Code floor: prose words are the wrong unit (`x =`, `if (` are two tokens, `return` is one
     /// keyword). A unit is a token (a run of identifier characters, or a run of other symbols) or
     /// three non-whitespace characters, whichever counts more, so `return`, `x =` and `if (` all

@@ -40,12 +40,13 @@ extension AutocorrectFollowUp {
     /// The caret was moved back over unchanged text (a click into the fixed word): put it back at
     /// `home`, through Accessibility, else with Right (Chromium refuses the caret move). The read
     /// there, or nil (logged).
-    private func caretBackToEnd(field: FieldID, home: String, fix: RecordedFix, from read: TextContext,
+    func caretBackToEnd(field: FieldID, home: String, fix: RecordedFix, from read: TextContext,
                                 app: AppIdentity) async -> TextContext? {
         let atHome: (TextContext) -> Bool = {
             $0.selectionLength == 0 && CatchUpPlan.unchanged(before: $0.before, originalBefore: home)
         }
-        let utf16 = home.utf16.count - read.before.utf16.count
+        let utf16 = CaretMove.text(home: home, before: read.before, after: read.after)?.utf16.count
+            ?? home.utf16.count - read.before.utf16.count
         let expected = String(home.suffix(fix.anchor.count + fix.span.count))
         if await hooks.moveCaretForward(field, utf16, expected), let moved = await awaitRead(field, until: atHome) {
             return moved
@@ -75,30 +76,46 @@ extension AutocorrectFollowUp {
         return moved
     }
 
-    /// A word was picked in the menu under a fixed word: the word as typed (revert), another
-    /// candidate, or one the user typed. `settle`: the menu had the keyboard; give the host a moment
-    /// to take it back first.
-    func changeMarked(id: Int, to word: String, settle: Bool, field: FieldID?, app: AppIdentity?, policy: AppPolicy?) {
+    /// A word was picked in the bubble over an underlined word: another candidate, or the word as typed.
+    /// Nil: ✕, a word not fixed stays as typed.
+    func changeMarked(id: Int, to word: String?, field: FieldID?, app: AppIdentity?, policy: AppPolicy?) {
+        guard let word else {
+            leaveAsTyped(id: id)
+            return
+        }
         guard !busy else {
             Self.log("revert: busy, menu choice dropped")
             return
         }
         hooks.holdKeys()
-        revert(id: id, to: word, settle: settle, field: field, app: app, policy: policy)
+        if id >= FixHistory<FieldID>.firstOpenID {
+            pickOpen(id: id, word: word, field: field, app: app, policy: policy)
+        } else {
+            revert(id: id, to: word, field: field, app: app, policy: policy)
+        }
     }
 
-    /// What the menu under fix `id` offers: the word as typed, the fix, and the other words it could
-    /// be (`alternatives` gets the typed word, the text before it and the fix in place).
+    /// What the bubble over word `id` offers: its guesses, or, for a fixed one, the word as typed and the
+    /// other words it could be (`alternatives` gets the typed word, the text before it and the fix in place).
     func choices(id: Int, alternatives: (_ typed: String, _ head: String, _ current: String) -> [String]) -> FixChoices? {
+        if let open = openWords.entry(id: id) {
+            guard let home = openWords.home, home.hasSuffix(open.span) else { return nil }
+            return FixChoices(typed: open.original, alternatives: open.guesses, isOpen: true)
+        }
         guard let fix = history.entry(id: id), let home = history.home, home.hasSuffix(fix.span),
               let field = history.trackedField else { return nil }
         menuSnapshot = (field, fix, home)
         let head = String(home.dropLast(fix.span.count))
         let others = FixHistory<FieldID>.isSingleWord(fix.original)
-            ? alternatives(fix.original, head, fix.replacement) : []
-        return FixChoices(typed: fix.original, current: fix.replacement, alternatives: others)
+            ? FixHistory<FieldID>.near(alternatives(fix.original, head, fix.replacement), to: fix.original) : []
+        return FixChoices(typed: fix.original, alternatives: others)
     }
 
+    /// The bubble over a word is open: no suggestion next to it.
+    var isOfferingFix: Bool { hooks.isOfferingFix() }
+
+    /// Whether word `id` is still followed in the field.
+    func isTracked(id: Int) -> Bool { history.entry(id: id) != nil || openWords.entry(id: id) != nil }
 
     /// Puts back fix `id` (nil: the newest still there), or puts `word` in its place. Checks the
     /// field holds exactly the fix and what was typed after it, with the text before it unchanged;
@@ -108,7 +125,7 @@ extension AutocorrectFollowUp {
     /// the app then); never once it started changing the text.
     /// `reach`: Command+Z's window (`CommandZWindow`), checked against the fresh read: typed on since
     /// Hunch's change, only the newest fix in reach goes back; out of reach, nothing (the app's undo).
-    func revert(id: Int?, to word: String? = nil, settle: Bool = false, field: FieldID?, app: AppIdentity?,
+    func revert(id: Int?, to word: String? = nil, field: FieldID?, app: AppIdentity?,
                 policy: AppPolicy?, reach: CommandZWindow? = nil, giveBackIfUntouched: (() -> Void)? = nil) {
         guard !busy else { return }
         guard let field, let app, let policy else {
@@ -125,22 +142,7 @@ extension AutocorrectFollowUp {
                 giveBack?()
                 finish(field: field)
             }
-            // The menu had the keyboard: wait for the host to take it back (reads fail until then).
-            var first: TextContext?
-            if settle, !(await hooks.ensureFrontmost(app)) {
-                Self.log("revert: \(app.bundleID) not frontmost after the menu")
-                return
-            }
-            if settle {
-                let deadline = ContinuousClock.now + .milliseconds(800)
-                while ContinuousClock.now < deadline {
-                    if let read = await hooks.readNow(field), read.field == field { first = read; break }
-                    try? await Task.sleep(for: .milliseconds(40))
-                }
-            } else {
-                first = await hooks.readNow(field)
-            }
-            guard var fresh = first, fresh.field == field, fresh.selectionLength == 0,
+            guard var fresh = await hooks.readNow(field), fresh.field == field, fresh.selectionLength == 0,
                   !fresh.hasMarkedText else {
                 Self.log("revert: no usable read")
                 return
@@ -176,6 +178,13 @@ extension AutocorrectFollowUp {
                 return
             }
             let fix = candidate.fix
+            // Far behind the end of the text, the click put the caret in the word: changed right there.
+            if menuPick, Self.isFar(fix), let word {
+                guard await changeInPlace(fix, to: word, home: candidate.home, fresh: fresh, field: field, app: app,
+                                          policy: policy, tone: word == fix.original ? .putBack : .fixed) else { return }
+                menuPicked(fix, target: word, home: candidate.home, field: field)
+                return
+            }
             if candidate.caretBack > 0 {
                 guard let moved = await caretBackToEnd(field: field, home: candidate.home, fix: fix, from: fresh,
                                                        app: app) else {
@@ -184,6 +193,8 @@ extension AutocorrectFollowUp {
                 fresh = moved
             }
             let target = word ?? fix.original
+            // Back to the word as typed: the grey pulse. Another word picked in the menu: a fix.
+            let tone: FixPulse.Tone = target == fix.original ? .putBack : .fixed
             let plan: CatchUpPlan
             switch FixHistory<FieldID>.revertStep(fix, before: fresh.before, to: word) {
             case .success(let made):
@@ -205,28 +216,15 @@ extension AutocorrectFollowUp {
             // Short tails: delete back to the word and type it again with what follows, the way
             // automatic fixes go in (works in every host, Chromium too). Long ones: select it.
             let done = plan.keyboardAllowed
-                ? await retypeBehindCaret(plan, fresh: fresh, field: field, app: app, policy: policy)
-                : await replaceBehindCaret(plan, fresh: fresh, app: app, policy: policy)
+                ? await retypeBehindCaret(plan, fresh: fresh, field: field, app: app, policy: policy, tone: tone)
+                : await replaceBehindCaret(plan, fresh: fresh, app: app, policy: policy, tone: tone)
             guard done else {
                 Self.log("revert: not applied")
                 return
             }
-            undo.reset()
-            disarmUndo()
             let isRevert = target == fix.original
-            if isRevert {
-                history.remove(id: fix.id)
-                editApplied(field: field, after: plan.fixedBefore(fresh.before), from: plan.span,
-                            to: plan.replacement + plan.tail)
-                reverted(fix, field: field, after: plan.fixedBefore(fresh.before))
-                onFixMoment?(-1, field)
-            } else {
-                // Still a fix of what was typed: kept, so it can be changed again.
-                history.replace(id: fix.id, with: target)
-                editApplied(field: field, after: plan.fixedBefore(fresh.before), from: plan.span,
-                            to: plan.replacement + plan.tail, historyDone: true)
-                changed(fix, to: target)
-            }
+            changedFix(fix, target: target, after: plan.fixedBefore(fresh.before), from: plan.span,
+                       to: plan.replacement + plan.tail, field: field)
             // A pick in the menu under a word is the user's own edit: Command+Z is the app's again.
             // (Not a Command+Z that picked an older fix in reach: `editApplied` reopened its window, so
             // a second Command+Z steps back again.)
@@ -234,6 +232,31 @@ extension AutocorrectFollowUp {
             Self.log("revert: applied (\(isRevert ? "reverted" : "changed") \(fix.automatic ? "automatic" : "taken") fix, "
                      + "\(plan.tailCharacters) after it)")
         }
+    }
+
+    /// The bookkeeping for a fix put back or changed to `target`: `from`, at the end of the text, is now `to`.
+    private func changedFix(_ fix: RecordedFix, target: String, after: String, from: String, to: String, field: FieldID) {
+        undo.reset()
+        disarmUndo()
+        if target == fix.original {
+            history.remove(id: fix.id)
+            editApplied(field: field, after: after, from: from, to: to)
+            reverted(fix, field: field, after: after)
+            onFixMoment?(-1, field)
+        } else {
+            // Still a fix of what was typed: kept, so it can be changed again.
+            history.replace(id: fix.id, with: target)
+            editApplied(field: field, after: after, from: from, to: to, historyDone: true)
+            changed(fix, to: target)
+        }
+    }
+
+    /// The same after a change in place (`changeInPlace`).
+    private func menuPicked(_ fix: RecordedFix, target: String, home: String, field: FieldID) {
+        let to = target + fix.tail
+        changedFix(fix, target: target, after: String(home.dropLast(fix.span.count)) + to, from: fix.span, to: to, field: field)
+        endCommandZ("menu pick")
+        Self.log("revert: applied in place (\(fix.tail.count) after it)")
     }
 
     /// A fix was changed to another word the user picked or typed: the word as typed was a slip,
@@ -279,8 +302,8 @@ extension AutocorrectFollowUp {
 
     /// Deletes `plan.span` before the caret and types the new word and the tail again. True when
     /// the field then shows it.
-    private func retypeBehindCaret(_ plan: CatchUpPlan, fresh: TextContext, field: FieldID, app: AppIdentity,
-                                   policy: AppPolicy) async -> Bool {
+    func retypeBehindCaret(_ plan: CatchUpPlan, fresh: TextContext, field: FieldID, app: AppIdentity,
+                                   policy: AppPolicy, tone: FixPulse.Tone) async -> Bool {
         guard let shown = await replaceTail(original: fresh.before, deleting: plan.span.count,
                                             typing: plan.replacement + plan.tail,
                                             expecting: plan.fixedBefore(fresh.before),
@@ -288,7 +311,7 @@ extension AutocorrectFollowUp {
             return false
         }
         await highlight(field: field, back: plan.replacement.utf16.count + plan.tailUTF16,
-                        length: plan.replacement.utf16.count, when: shown)
+                        length: plan.replacement.utf16.count, tone: tone, when: shown)
         return true
     }
 }

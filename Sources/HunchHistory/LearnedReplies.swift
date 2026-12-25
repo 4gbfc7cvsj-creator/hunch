@@ -60,6 +60,13 @@ public struct LearnedReplies: Codable, Sendable, Equatable {
 
     public init() {}
 
+    private enum CodingKeys: String, CodingKey { case questions }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        questions = c.part(LenientArray<LearnedQuestion>.self, forKey: .questions, in: decoder)?.values ?? []
+    }
+
     /// Recent sends weigh more: an answer's weight halves every three weeks.
     static let halfLifeDays: Float = 21
     /// An answer not sent for this long is dropped; a question not seen for this long is forgotten.

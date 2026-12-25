@@ -22,7 +22,8 @@ struct SuiteConfig: Codable {
     /// window title, About me, writing samples, screen budget) plus a realistic clipboard mix.
     var profile: String?
     /// Context to turn off in the default profile, for ablations: "screen", "windowTitle", "clipboard",
-    /// "about", "styleExamples", "learned" (learned words, phrases and notes as of each case).
+    /// "about", "styleExamples", "learned" (learned words, phrases and notes as of each case), "styleEchoes" (writing
+    /// samples with any accepted suggestion text; needs learned on).
     var contextOff: [String]?
     /// Learned words, phrases and vocabulary notes from your real history as of each case's time, as
     /// the app sends them (`LearnedAsOf`, read only). On by default (when Personalize is on in the
@@ -478,5 +479,6 @@ func suiteLiveProfile(_ s: HunchSettings, off: Set<String>) -> ReplayProfile {
                   languages: ["en", "zh-Hant"], preferredHan: "traditional", screenTokenLimit: s.screenContextTokenLimit,
                   persona: nil, clipboardFrom: off.contains("clipboard") ? nil : "eval/replay/persona.json",
                   learnedAsOf: s.learning.enabled && s.learning.strength > 0 && !off.contains("learned") ? true : nil,
-                  learnedStrength: s.learning.strength)
+                  learnedStrength: s.learning.strength,
+                  styleEchoBelow: off.contains("styleEchoes") ? 0.001 : nil)
 }

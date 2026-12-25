@@ -9,9 +9,11 @@ import SwiftUI
 final class LearningPaneModel {
     private(set) var entryCount: Int?
     private(set) var readOnly = false
+    private(set) var keyDamaged = false
     private(set) var deleteError: String?
     @ObservationIgnored var countProvider: (() async -> Int)?
     @ObservationIgnored var readOnlyProvider: (() async -> Bool)?
+    @ObservationIgnored var keyDamagedProvider: (() async -> Bool)?
     @ObservationIgnored var deleteAll: (() async throws -> Void)?
     @ObservationIgnored var listProvider: (() async -> [LearnedWordInfo])?
     @ObservationIgnored var renameEntry: ((String, String) async throws -> Void)?
@@ -60,6 +62,7 @@ final class LearningPaneModel {
     func refresh() async {
         entryCount = await countProvider?()
         readOnly = await readOnlyProvider?() ?? false
+        keyDamaged = await keyDamagedProvider?() ?? false
     }
 
     func delete() async {
@@ -141,7 +144,7 @@ struct PersonalizationPane: View {
             }
             // Each context section shows only while its feature is on in General.
             if model.settings.enabled {
-                Section("Suggestions Context") {
+                Section("Suggestions context") {
                     Toggle(isOn: model.bind(\.windowTitleContextEnabled)) {
                         SettingLabel("Window title", info: "The app's name and, in browsers, the website are always used so suggestions fit where you're writing. The window title is more specific and more private; it stays on this Mac.")
                     }
@@ -151,7 +154,7 @@ struct PersonalizationPane: View {
                     }
                     .searchAnchor("personalization.clipboard")
                     Toggle(isOn: screen.enabled) {
-                        SettingLabel("Screen Awareness", info: "Use text near the cursor to improve suggestions, read the conversation for quick replies, and find where you're typing in apps that don't report it. With this off, apps and sites set to On in \(SettingsLinks.md("Apps & Sites", "apps.screenContext")) still use it.")
+                        SettingLabel("Screen awareness", info: "Use text near the cursor to improve suggestions, read the conversation for quick replies, and find where you're typing in apps that don't report it. With this off, apps and sites set to On in \(SettingsLinks.md("Apps & Sites", "apps.screenContext")) still use it.")
                     }
                     .searchAnchor("personalization.screenAwareness")
                     Toggle(isOn: model.bind(\.learning.enabled)) {
@@ -169,13 +172,13 @@ struct PersonalizationPane: View {
                                    value: Self.strengthLevels[Int(strengthIndex.wrappedValue)].name,
                                    detailAsInfo: true)
                         .searchAnchor("personalization.wordChoice")
-                        .disabled(!model.settings.learning.enabled)
+                        .dependentRow(enabled: model.settings.learning.enabled)
                     }
                     Toggle(isOn: model.bind(\.learning.styleExamplesEnabled)) {
                         SettingLabel("Learn writing style", info: "Shows the model the two saved sentences most relevant to what you're writing, so suggestions sound like you. Sentences are saved by \u{201C}Learn words and phrases\u{201D}; turning this off keeps saving them.")
                     }
                     .searchAnchor("personalization.learnStyle")
-                    .disabled(!model.settings.learning.enabled)
+                    .dependentRow(enabled: model.settings.learning.enabled)
                 }
             }
             if model.settings.dictation.enabled {
@@ -188,7 +191,10 @@ struct PersonalizationPane: View {
                     Text("Learned data")
                 }
                 .searchAnchor("personalization.learnedData")
-                if learning.readOnly {
+                if learning.keyDamaged {
+                    Text("The key that unlocks your learned data is damaged, so Hunch can't read or save it. It learns in memory only until you use Show\u{2026} \u{2192} Delete Everything Learned to start over.")
+                        .font(.caption).foregroundStyle(.orange)
+                } else if learning.readOnly {
                     Text("Your saved history couldn't be unlocked this session (Keychain unavailable). Hunch is learning in memory only and won't overwrite it.")
                         .font(.caption).foregroundStyle(.orange)
                 }

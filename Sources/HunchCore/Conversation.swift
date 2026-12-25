@@ -143,7 +143,13 @@ public struct ReplyWatch: Sendable {
     public var settle: Double
     public var respondingSettle: Double
     /// What was read (or was there from the start) of each message, by `ChatMessage.key`.
-    private var read: [String: (text: String, spoken: String)] = [:]
+    private var read: [String: (text: String, spoken: String, at: Int)] = [:]
+    /// Every message seen in this conversation (`isSameChat`), the read at which it first showed.
+    private var known: [String: (text: String, at: Int)] = [:]
+    /// Counts the reads of this chat, for telling a repeated text ("ok") from one already handled.
+    private var reads = 0
+    /// How many messages this chat showed at the last read.
+    private var lastCount = 0
     private var pending: (fresh: [ChatMessage], since: Double)?
 
     /// `baseline`: the messages on screen when the conversation started; none of them is read.
@@ -155,12 +161,45 @@ public struct ReplyWatch: Sendable {
 
     /// Marks messages as handled without reading them (the user's own, just sent).
     public mutating func markSeen(_ messages: [ChatMessage]) {
-        for m in messages { read[m.key] = (m.text, m.spoken) }
+        for m in messages { read[m.key] = (m.text, m.spoken, reads) }
+        note(messages)
     }
 
+    private mutating func note(_ messages: [ChatMessage]) {
+        for m in messages where known[m.key] == nil { known[m.key] = (m.text, reads) }
+        lastCount = messages.count
+    }
+
+    /// Whether `messages` are still the conversation this watch follows, not another chat opened in the
+    /// same window: they share a message that is unlikely to be in two chats (the app's id, or a text of
+    /// some length, grown or not), or half of them (or of
+    /// what showed last time) are known. Nothing known yet (the mode
+    /// started in an empty chat): only a few messages can be its start.
+    public func isSameChat(_ messages: [ChatMessage]) -> Bool {
+        guard !messages.isEmpty else { return true }
+        guard !known.isEmpty else { return messages.count <= Self.maxFirstMessages }
+        var shared = 0
+        for m in messages {
+            if known[m.key] != nil {
+                if !m.id.isEmpty || m.text.count >= Self.minContinued { return true }
+                shared += 1
+            } else if m.id.isEmpty, known.values.contains(where: {
+                $0.text.count >= Self.minContinued && m.text.hasPrefix($0.text)
+            }) {
+                return true
+            }
+        }
+        return shared > 0 && shared * 2 >= min(messages.count, lastCount)
+    }
+
+    static let maxFirstMessages = 4
+
     /// The part of `m` not read yet: all of it, the words added since it was read, or nil.
-    func unread(_ m: ChatMessage) -> ChatMessage? {
+    /// `after`: the user's message it answers. Without ids a text said before ("ok") counts as new when
+    /// that message came after it was last handled.
+    func unread(_ m: ChatMessage, after mine: ChatMessage? = nil) -> ChatMessage? {
         guard let old = read[m.key] ?? earlierRead(of: m) else { return m }
+        if m.id.isEmpty, m.text == old.text, let mine, let since = known[mine.key]?.at, since > old.at { return m }
         guard m.text != old.text, m.text.hasPrefix(old.text) else { return nil }
         let added = m.text.dropFirst(old.text.count).trimmingCharacters(in: .whitespacesAndNewlines)
         guard added.count > 1 else { return nil }
@@ -174,9 +213,9 @@ public struct ReplyWatch: Sendable {
     /// A message with no id is keyed by its text, so one that grew has a new key: find what was read
     /// of it as the longest earlier text it continues (a reply that paused, or one still being written
     /// when the mode started, whose rest is then read). Short texts don't count ("OK" starts many).
-    private func earlierRead(of m: ChatMessage) -> (text: String, spoken: String)? {
+    private func earlierRead(of m: ChatMessage) -> (text: String, spoken: String, at: Int)? {
         guard m.id.isEmpty else { return nil }
-        var best: (text: String, spoken: String)?
+        var best: (text: String, spoken: String, at: Int)?
         for (key, old) in read where key.hasPrefix("text:") && old.text.count >= Self.minContinued
             && old.text.count < m.text.count && m.text.hasPrefix(old.text) {
             if old.text.count > best?.text.count ?? 0 { best = old }
@@ -189,13 +228,21 @@ public struct ReplyWatch: Sendable {
     /// A read of the chat at `now`. Returns the new reply's messages (oldest first, `spoken` holding
     /// only what is new) once, when it is finished; nil while there is none or it is still being written.
     public mutating func observe(_ messages: [ChatMessage], responding: Bool, now: Double) -> [ChatMessage]? {
+        // Another chat is open in the window: nothing there is read; this one goes on when it's back.
+        guard isSameChat(messages) else {
+            pending = nil
+            return nil
+        }
+        reads += 1
+        note(messages)
         // The newest run of the other side's messages, after the user's last one.
         var tail: [ChatMessage] = []
+        var mine: ChatMessage?
         for m in messages.reversed() {
-            if m.author == .me { break }
+            if m.author == .me { mine = m; break }
             tail.insert(m, at: 0)
         }
-        let fresh = tail.compactMap(unread)
+        let fresh = tail.compactMap { unread($0, after: mine) }
         guard !fresh.isEmpty else {
             pending = nil
             return nil

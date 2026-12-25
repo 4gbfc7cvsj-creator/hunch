@@ -1,4 +1,5 @@
 import AppKit
+import HunchCore
 
 /// One item's representations, in the order the pasteboard reported them.
 public struct PasteboardSnapshot: Sendable, Equatable {
@@ -80,6 +81,8 @@ public final class ClipboardSwap {
     private struct Pending {
         var original: PasteboardSnapshot
         var ourChangeCount: Int
+        /// Nil for a paste whose restore is timed (`scheduleRestore`).
+        var holder: ClipboardHolder?
     }
 
     private let board: any PasteboardAccess
@@ -90,17 +93,24 @@ public final class ClipboardSwap {
 
     public var hasPendingRestore: Bool { pending != nil }
 
-    /// Puts `text` on the clipboard. Returns false (with the original contents put back) on failure.
-    public func stage(_ text: String) -> Bool {
-        stage { $0.writeTransient(text) }
+    /// A paste someone is still waiting to see land needs what is on the clipboard now.
+    public var isHeld: Bool {
+        guard let pending else { return false }
+        return pending.holder != nil && board.changeCount == pending.ourChangeCount
+    }
+
+    /// Puts `text` on the clipboard, until `release` when there is a `holder`. Returns false (with the
+    /// original contents put back) on failure.
+    public func stage(_ text: String, holder: ClipboardHolder? = nil) -> Bool {
+        stage(holder) { $0.writeTransient(text) }
     }
 
     /// Puts one item of these representations (an image file) on the clipboard.
-    public func stage(entries: [PasteboardSnapshot.Entry]) -> Bool {
-        stage { $0.writeTransient(entries: entries) }
+    public func stage(entries: [PasteboardSnapshot.Entry], holder: ClipboardHolder? = nil) -> Bool {
+        stage(holder) { $0.writeTransient(entries: entries) }
     }
 
-    private func stage(_ write: (any PasteboardAccess) -> Int?) -> Bool {
+    private func stage(_ holder: ClipboardHolder?, _ write: (any PasteboardAccess) -> Int?) -> Bool {
         restoreTask?.cancel()
         restoreTask = nil
         let original: PasteboardSnapshot
@@ -114,24 +124,31 @@ public final class ClipboardSwap {
             board.restore(original)
             return false
         }
-        pending = Pending(original: original, ourChangeCount: ours)
+        pending = Pending(original: original, ourChangeCount: ours, holder: holder)
         return true
     }
 
-    public func scheduleRestore(after delay: Duration) {
+    /// Restores after `delay`, or later: once `landed` says the paste is in the field, `limit` at most.
+    /// A busy app can take longer than any fixed delay to read the clipboard.
+    public func scheduleRestore(after delay: Duration, limit: Duration = .zero,
+                                landed: (@MainActor () -> Bool)? = nil) {
         restoreTask?.cancel()
+        let end = ContinuousClock.now + limit
         restoreTask = Task { [weak self] in
             try? await Task.sleep(for: delay)
+            while !Task.isCancelled, let landed, ContinuousClock.now < end, !landed() {
+                try? await Task.sleep(for: .milliseconds(50))
+            }
             guard !Task.isCancelled else { return }
             self?.restoreNow()
         }
     }
 
-    /// Forgets the user's contents: what we wrote stays on the clipboard.
-    public func keepStaged() {
-        restoreTask?.cancel()
-        restoreTask = nil
-        pending = nil
+    /// Ends `holder`'s hold: the user's contents come back, or with `restore` false what we wrote stays.
+    /// Nothing happens when a later paste took the clipboard over.
+    public func release(_ holder: ClipboardHolder, restore: Bool) {
+        guard pending?.holder == holder else { return }
+        if restore { restoreNow() } else { pending = nil }
     }
 
     /// Restores the user's contents if the clipboard still holds exactly what we wrote.

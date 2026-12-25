@@ -97,7 +97,9 @@ public struct ScreenWords: Sendable, Equatable {
     /// Words of names seen beside the text (a window title, the senders of the messages on screen) that
     /// the dictionary doesn't know or that are shaped like a name or term ("Saoirse", "McKenna", "Q3"):
     /// one sighting is enough, unlike `init(text:)`'s plain words, since a name there is a name.
-    public init(names: [String], isMisspelled: (String) -> Bool) {
+    /// `isTitle`: a window title, often a document's first line: only capitalized words count, so a typo
+    /// there ("notes on teh budget") isn't kept from being fixed in the text.
+    public init(names: [String], isTitle: Bool = false, isMisspelled: (String) -> Bool) {
         var out = Set<String>()
         for name in names {
             for piece in name.split(whereSeparator: { !($0.isLetter || $0.isNumber || $0 == "'" || $0 == "’") }) {
@@ -108,7 +110,7 @@ public struct ScreenWords: Sendable, Equatable {
                 let lower = token.lowercased()
                 let shaped = token.contains(where: \.isNumber)
                     || (token.dropFirst().contains(where: \.isUppercase) && letters.contains(where: \.isLowercase))
-                if shaped || isMisspelled(lower) { out.insert(lower) }
+                if shaped || ((!isTitle || token.first?.isUppercase == true) && isMisspelled(lower)) { out.insert(lower) }
             }
         }
         self.words = out

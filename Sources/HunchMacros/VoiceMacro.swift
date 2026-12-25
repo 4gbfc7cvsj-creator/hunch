@@ -47,6 +47,7 @@ public enum VoiceMacro {
             for word in words {
                 guard let rest = after(word, in: text, needsMark: false) else { continue }
                 var query = trimEnd(rest.trimmingCharacters(in: .whitespaces))
+                query = spokenNumbers(query)
                 if kind == .math { query = spokenMath(query) }
                 if kind == .units { query = spokenUnits(query) }
                 guard !query.isEmpty else { continue }
@@ -94,11 +95,68 @@ public enum VoiceMacro {
         return out.trimmingCharacters(in: .whitespaces)
     }
 
+    private static let numberWords: Set<String> = [
+        "zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve",
+        "thirteen", "fourteen", "fifteen", "sixteen", "seventeen", "eighteen", "nineteen", "twenty", "thirty", "forty",
+        "fifty", "sixty", "seventy", "eighty", "ninety", "hundred", "thousand", "million",
+    ]
+
+    /// Number words as digits, as speech-to-text often writes small ones: "in three days" → "in 3 days",
+    /// "twenty-five times two" → "25 times 2". A run that doesn't read as one number stays as it is.
+    static func spokenNumbers(_ s: String) -> String {
+        let words = s.split(separator: " ").map(String.init)
+        guard words.contains(where: { $0.lowercased().split(separator: "-").allSatisfy { numberWords.contains(String($0)) } })
+        else { return s }
+        let reader = NumberFormatter()
+        reader.numberStyle = .spellOut
+        reader.locale = Locale(identifier: "en_US")
+        func isNumber(_ w: String) -> Bool {
+            let parts = w.lowercased().split(separator: "-")
+            return !parts.isEmpty && parts.allSatisfy { numberWords.contains(String($0)) }
+        }
+        // "one hundred and five"
+        func joins(_ k: Int) -> Bool {
+            words[k].lowercased() == "and" && k > 0 && k + 1 < words.count && isNumber(words[k + 1])
+                && ["hundred", "thousand", "million"].contains(words[k - 1].lowercased())
+        }
+        var out: [String] = []
+        var i = 0
+        while i < words.count {
+            var end = i
+            while end < words.count, isNumber(words[end]) || joins(end) { end += 1 }
+            guard end > i else { out.append(words[i]); i += 1; continue }
+            let run = words[i..<end].flatMap { $0.lowercased().split(separator: "-").map(String.init) }.filter { $0 != "and" }
+            out.append(value(run, reader: reader) ?? words[i..<end].joined(separator: " "))
+            i = end
+        }
+        // "2 point 5" → "2.5"
+        return out.joined(separator: " ")
+            .replacingOccurrences(of: "([0-9]) point ([0-9])", with: "$1.$2", options: .regularExpression)
+    }
+
+    /// "twenty five" → "25". The formatter wants its own spelling ("twenty-five"), so tens and ones are joined.
+    /// Digits said one by one ("two three") are no number: the formatter would read 203.
+    private static func value(_ run: [String], reader: NumberFormatter) -> String? {
+        let scales: Set<String> = ["hundred", "thousand", "million"]
+        for (word, next) in zip(run, run.dropFirst()) where !scales.contains(word) && !word.hasSuffix("ty") {
+            // After "nineteen" a ten may follow ("nineteen ninety nine"); after a single digit only "hundred" and up.
+            let year = (word.hasSuffix("teen") || ["ten", "eleven", "twelve"].contains(word)) && next.hasSuffix("ty")
+            guard scales.contains(next) || year else { return nil }
+        }
+        var spelled = ""
+        for (k, word) in run.enumerated() {
+            let afterTens = k > 0 && run[k - 1].hasSuffix("ty") && !word.hasSuffix("ty")
+                && !["hundred", "thousand", "million"].contains(word)
+            spelled += k == 0 ? word : (afterTens ? "-" : " ") + word
+        }
+        return reader.number(from: spelled).map { "\($0.intValue)" }
+    }
+
     /// Spoken operators as symbols: "15 times 4" → "15 * 4", "2 to the power of 8" → "2 ^ 8".
     static func spokenMath(_ s: String) -> String {
         var out = " " + s.lowercased() + " "
         let words: [(String, String)] = [
-            ("to the power of", "^"), ("multiplied by", "*"), ("divided by", "/"), ("percent", "%"),
+            ("the square root of", "sqrt"), ("square root of", "sqrt"), ("to the power of", "^"), ("multiplied by", "*"), ("divided by", "/"), ("percent", "%"),
             ("plus", "+"), ("minus", "-"), ("times", "*"), ("squared", "^ 2"), ("cubed", "^ 3"),
             ("加", "+"), ("減", "-"), ("减", "-"), ("乘以", "*"), ("乘", "*"), ("除以", "/"),
         ]

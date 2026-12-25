@@ -53,7 +53,7 @@ public struct DictationFramer: Sendable {
         case .light:
             "\n\nThis is a light cleanup: only add punctuation and capital letters and remove the filler. Leave "
                 + "every other word as I said it, even when the grammar is wrong (\"me and him was\" stays)."
-        case .standard:
+        case .standard, .thorough:
             "\n\nAlso fix grammar and split run-on sentences. Keep my words, tone and level of formality."
         case .polished:
             "\n\nAlso fix grammar, split run-on sentences, cut verbal padding (\"so basically\", \"the thing is\", "
@@ -140,6 +140,14 @@ public struct DictationFramer: Sendable {
 
         """
 
+    static let settledPrefix = """
+
+        Already written in this same dictation, right before the transcript. It is final: do not change, \
+        repeat or answer it. The transcript continues it, so keep its tone, names, spelling and capitals \
+        (start with a capital only if it ends a sentence):
+
+        """
+
     static let outputRule = """
 
 
@@ -219,6 +227,11 @@ public struct DictationFramer: Sendable {
             blocks.append(Block(prefix: Self.beforePrefix, content: before, suffix: "", priority: .afterCaret,
                                 stability: .perField, keep: .end, maxContentTokens: 120))
         }
+        // Last: it changes with every chunk, so the prompt before it stays cached.
+        if let settled = Self.trimmed(context.settledText) {
+            blocks.append(Block(prefix: Self.settledPrefix, content: settled, suffix: "", priority: .afterCaret,
+                                stability: .perKeystroke, keep: .end, maxContentTokens: 260))
+        }
         guard !blocks.isEmpty else { return }
         layout.append(.fixed(PromptSegment(text: Self.referenceIntro, kind: .control, stability: .stable)))
         layout += blocks.map(LayoutItem.block)
@@ -260,9 +273,12 @@ public struct DictationFramer: Sendable {
 
     /// whisper.cpp's initial prompt: whisper reads it as text that came before, so the spellings it
     /// lists are more likely to be heard, and a Traditional Chinese sentence keeps Mandarin from
-    /// coming out in Simplified characters. Whisper uses at most about 224 tokens of it.
-    public static func whisperPrompt(spellings: [String], traditionalChinese: Bool, maxCharacters: Int = 400)
-        -> String? {
+    /// coming out in Simplified characters. Whisper uses at most about 224 tokens of it, the last ones.
+    /// `names` (from the window title and the screen) come after the spellings, skipping any that
+    /// doesn't fit `maxWithNames` characters in all; with the Chinese sentence in front, `maxCharacters`,
+    /// so it isn't cut off (measured: `docs/features/quality-tests-results-20261222.md`).
+    public static func whisperPrompt(spellings: [String], names: [String] = [], traditionalChinese: Bool,
+                                     maxCharacters: Int = 400, maxWithNames: Int = 700) -> String? {
         var parts: [String] = []
         if traditionalChinese { parts.append("以下是繁體中文的句子。") }
         var list = ""
@@ -270,6 +286,14 @@ public struct DictationFramer: Sendable {
             let next = list.isEmpty ? word : list + ", " + word
             guard next.count <= maxCharacters else { break }
             list = next
+        }
+        let limit = traditionalChinese ? maxCharacters : max(maxCharacters, maxWithNames)
+        var listed = Set(list.components(separatedBy: ", ").map { $0.lowercased() })
+        for name in unique(names) where !listed.contains(name.lowercased()) {
+            let next = list.isEmpty ? name : list + ", " + name
+            guard next.count <= limit else { continue }
+            list = next
+            listed.insert(name.lowercased())
         }
         if !list.isEmpty { parts.append(list + ".") }
         return parts.isEmpty ? nil : parts.joined(separator: " ")

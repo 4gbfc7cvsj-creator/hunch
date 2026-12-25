@@ -24,6 +24,18 @@ import Testing
         #expect(profile.displayName == "Gemma-4-E4B-It")
     }
 
+    /// The larger Gemma 4 templates end the generation prompt with an empty thought block; E2B/E4B only mention
+    /// the channel where they write real thinking.
+    @Test func largerGemma4GetsTheEmptyThoughtBlock() {
+        func markers(_ template: String) -> ChatMarkers? {
+            detector.detect(GGUFSummary(version: 3, architecture: "gemma4", name: "Gemma 4 12B It", chatTemplate: template),
+                            fileName: "gemma-4-12B-it.gguf").markers
+        }
+        let thinking = #"{{- '<|turn>model\n' -}}{{- '<|channel>thought\n' + thinking_text + '\n<channel|>' -}}"#
+        #expect(markers(thinking)?.reasoningOff == nil)
+        #expect(markers(thinking + #"{{- '<|channel>thought\n<channel|>' -}}"#)?.reasoningOff == "<|channel>thought\n<channel|>")
+    }
+
     @Test func chatTemplateAloneDoesNotImplyInstruct() {
         let summary = GGUFSummary(version: 3, architecture: "gemma4", name: "Gemma 4 E4B",
                                   chatTemplate: "<|turn>user ...")

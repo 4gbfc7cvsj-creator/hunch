@@ -54,6 +54,41 @@ struct PassPlanTests {
         #expect(plan([], original: text) == .failure(.fieldChanged))
     }
 
+    // MARK: changedSpans
+
+    /// The text a span points at in `after`.
+    private func word(_ span: PassPlan.Span, in after: String) -> String {
+        let units = Array(after.utf16)
+        let start = units.count - span.back
+        return String(decoding: units[start..<(start + span.length)], as: UTF16.self)
+    }
+
+    @Test func spansCoverOnlyTheChangedWords() throws {
+        let text = "i realy like it and thnk so "
+        let p = try plan([edit("realy", "really", in: text), edit("thnk", "think", in: text)], original: text).get()
+        #expect(p.changedSpans.map { word($0, in: p.after) } == ["really", "think"])
+        #expect(p.changedSpans.first == PassPlan.Span(back: p.after.utf16.count - 2, length: 6))
+    }
+
+    @Test func spansFollowTextTypedSinceThePass() throws {
+        let text = "i realy think "
+        let p = try plan([edit("realy", "really", in: text)], original: text, fresh: text + "so").get()
+        #expect(p.changedSpans.map { word($0, in: p.after) } == ["really"])
+    }
+
+    @Test func spansLeaveOutSpacesAndDroppedWords() throws {
+        let text = "the the cat sat onthe mat "
+        let p = try plan([edit("the ", "", in: text), edit("onthe", "on the", in: text)], original: text).get()
+        #expect(p.after == "the cat sat on the mat ")
+        #expect(p.changedSpans.map { word($0, in: p.after) } == ["on the"])
+    }
+
+    @Test func spansCountUTF16() throws {
+        let text = "hi 👋 teh end "
+        let p = try plan([edit("teh", "the", in: text)], original: text).get()
+        #expect(p.changedSpans.map { word($0, in: p.after) } == ["the"])
+    }
+
     @Test func stretchLongerThanTheLimitIsNotRetyped() {
         let text = "teh " + String(repeating: "a ", count: 200)
         #expect(text.count > PassPlan.maxStretch)

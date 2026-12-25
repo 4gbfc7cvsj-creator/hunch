@@ -35,6 +35,12 @@ struct CorrectionFinderTests {
         var on = f
         on.leavesQuotes = false
         #expect(on.proposal(before: "I typed \"recieve ")?.replacement == "receive")
+        // Quoted words found for underlining are still no fix to show at the caret (terminals).
+        var flagged = f
+        flagged.flagsQuotes = true
+        #expect(flagged.proposal(before: "I typed \"the recieve ") == nil)
+        #expect(flagged.finding(before: "I typed \"the recieve ", deferAmbiguous: false)?.misspelled == "recieve")
+        #expect(flagged.proposal(before: "I typed \"hello\" and recieve ")?.replacement == "receive")
         // An inch mark is no quote.
         #expect(f.proposal(before: "a 5\" screen, recieve ")?.replacement == "receive")
     }
@@ -121,6 +127,18 @@ struct CorrectionFinderTests {
         let plain = CorrectionFinder(spellChecker: FakeSpell([]), suggester: FakeSuggester(), languages: ["en"],
                                      knownWords: [], guesser: english)
         #expect(plain.confidence(typed: "gguf", fixed: "gruff") == .sure)
+    }
+
+    /// Strong leaves an unsure fix to its reread; the user's own Text Replacements never wait.
+    @Test func onlyUnsureFixesWaitForTheReread() {
+        var f = CorrectionFinder(spellChecker: FakeSpell([]), suggester: FakeSuggester(), languages: ["en"], knownWords: ["Kubernetes"],
+                                 guesser: english, isCommonWord: { ["the", "file"].contains($0) })
+        f.textReplacements = TextReplacements(["zbx": "zorblax"])
+        #expect(f.waitsForReread(typed: "gguf", fixed: "gruff"))
+        #expect(!f.waitsForReread(typed: "teh", fixed: "the"))
+        #expect(!f.waitsForReread(typed: "kuberentes", fixed: "Kubernetes"))
+        #expect(!f.waitsForReread(typed: "i", fixed: "I"))
+        #expect(!f.waitsForReread(typed: "zbx", fixed: "zorblax"))
     }
 
     @Test func guardsReturnNil() {

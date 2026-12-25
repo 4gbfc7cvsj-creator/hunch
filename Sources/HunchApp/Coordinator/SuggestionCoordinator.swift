@@ -43,6 +43,8 @@ final class SuggestionCoordinator {
     private let setEditableFocus: (Bool) -> Void
     let screen: ScreenContextController?
     let requestFreshContext: () -> Void
+    /// A read of the focused field delivered even when it is unchanged (`requestFreshReadNow`).
+    let requestForcedContext: () -> Void
     let learning: LearningController?
     let clipboard: ClipboardContextController?
     private let inputMethodKind: () -> InputMethodKind
@@ -56,6 +58,11 @@ final class SuggestionCoordinator {
     private var queuedAccepts: [AcceptAction] = []
     private var publishedTabBlock = false
     private var insertVerifier: Task<Void, Never>?
+    private var insertReadBack = InsertReadBack()
+    /// The monitor holds the keys typed since an accept, until its text is posted.
+    private var acceptHoldsKeys = false
+    /// Emoji, fixes and macros taken with the accept key that are still going in.
+    private var replacementInserts = 0
     /// How long to wait for the field to show the composition gone after the Escape press. Zhuyin
     /// finalizes (rather than drops) the composition on Escape, so usually nothing changes and the
     /// accept goes ahead once this short wait is over.
@@ -67,6 +74,8 @@ final class SuggestionCoordinator {
     static let commitCompositionBySwitchingInputSource = false
     /// How long to wait for an inserted suggestion to show up in the field.
     static let insertVerifyTimeout: Duration = .milliseconds(800)
+    /// How long to wait after that for one more read, before an insert counts as lost.
+    static let insertLostReadTimeout: Duration = .milliseconds(300)
 
     /// Replacement mode (emoji triggers and autocorrect): the text just before the caret should be
     /// replaced rather than continued. Shown and accepted outside the model session; Tab deletes
@@ -174,7 +183,9 @@ final class SuggestionCoordinator {
     private let ownPID = ProcessInfo.processInfo.processIdentifier
     /// Tells when a shown fix was skipped (typed past or Escape), so the word can be learned.
     var correctionSkips = CorrectionSkipTracker<FieldID>()
-    /// Autocorrect catch-up and "Apply Corrections Automatically" (set by the app delegate).
+    /// Whether the field's text is arriving without key presses (dictation): no suggestions meanwhile.
+    var keylessText = KeylessText()
+    /// Autocorrect catch-up and automatic fixes (set by the app delegate).
     /// Suggested replies in empty fields (set by the app).
     var replies: SuggestedRepliesController?
 
@@ -187,14 +198,18 @@ final class SuggestionCoordinator {
             // After a fix behind the caret, the read it skipped is handled (a misspelled word right
             // after the fixed one is then checked too).
             autocorrect?.onFinished = { [weak self] expected in self?.replaySkippedRead(expectedBefore: expected) }
+            autocorrect?.onPauseMissed = { [weak self] in
+                guard let self, let context = self.latestContext?.context, !self.dictationHolds() else { return }
+                self.scheduleRewrite(context, policy: self.policy(bundleID: context.app.bundleID, urlHost: context.urlHost))
+            }
             autocorrect?.onEditStarted = { [weak self] in self?.send(.editBehindCaret) }
             autocorrect?.onFixMoment = { [weak self] delta, field in self?.noteFixMoment(delta, field: field) }
         }
     }
-    /// The keyboard monitor's recent key presses with their timing ("Apply Corrections Automatically" weighs
+    /// The keyboard monitor's recent key presses with their timing (automatic fixes weighs
     /// swaps and doubles with them), and how to forget them (set by the app delegate).
     var keyTimingSnapshot: (() -> KeyTimingLog)?
-    /// Words the user often mistypes ("Apply Corrections Automatically"), set on each finder copy.
+    /// Words the user often mistypes (automatic fixes), set on each finder copy.
     var slipProfileSnapshot: (() -> SlipProfile?)?
     /// The learned words used in an app (its `AppKey`) or its category, offered as fixes first.
     var learnedHereSnapshot: ((String?) -> Set<String>?)?
@@ -205,6 +220,9 @@ final class SuggestionCoordinator {
 
     /// Strong strength: the pause before the whole-field rewrite rereads the paragraph.
     var rewriteTimer: Task<Void, Never>?
+    /// Clicks and arrow keys start no reread, only typing.
+    var rereadGate = RereadGate()
+    var rereadField: FieldID?
     /// A sentence end starts a pass after this short beat instead of the full pause.
     static let rewriteSentenceBeat: Duration = .milliseconds(150)
 
@@ -297,7 +315,8 @@ final class SuggestionCoordinator {
         return latest
     }
     /// The latest read for an insert waiting on the field (Write for me's draft, an Ask answer, a model
-    /// command's result): also where only macros are on, since they work with suggestions off.
+    /// command's result): also where only macros are on, since they work with
+    /// the general Suggestions switch off.
     var latestInsertContext: TextContext? {
         guard let latest = latestContext?.context,
               InsertReadGate.allows(settings: settings(),
@@ -310,10 +329,14 @@ final class SuggestionCoordinator {
     /// The Docs box last logged as skipped for having no screen context (one log line per field).
     private var docsNoScreenLogged: FieldID?
 
-    /// Wait before asking the model: the typing pause from Settings (0...1000 ms; 0 = none).
+    /// Wait before asking the model: the typing pause from Settings (0...1000 ms; 0 = none). Counted from the
+    /// field read, some 15 to 50 ms after the key: counting from the key made 21 % more requests in a replay
+    /// for no clear gain (docs/features/overnight-improvements-20261222.md).
     var requestDelay: Duration {
         .milliseconds(min(max(settings().suggestionPauseMs, 0), 1000))
     }
+    /// The last key press the accept shortcuts didn't take (perf.log: how long the field read took).
+    private(set) var lastKeyDown: ContinuousClock.Instant?
     /// Well inside the arbiter's 1.5 s freshness window.
     static let republishInterval: Duration = .milliseconds(500)
 
@@ -327,6 +350,7 @@ final class SuggestionCoordinator {
          inserter: any TextInserting, policies: any AppPolicyResolving, settings: @escaping () -> HunchSettings,
          noteTyping: @escaping () -> Void, setEditableFocus: @escaping (Bool) -> Void = { _ in },
          screen: ScreenContextController? = nil, requestFreshContext: @escaping () -> Void = {},
+         requestForcedContext: (() -> Void)? = nil,
          learning: LearningController? = nil, clipboard: ClipboardContextController? = nil,
          corrections: (() -> CorrectionFinder)? = nil, learnedWords: (() -> Set<String>)? = nil,
          inputMethodKind: @escaping () -> InputMethodKind = { .plainLayout },
@@ -345,6 +369,7 @@ final class SuggestionCoordinator {
         self.corrections = corrections
         self.clipboard = clipboard
         self.requestFreshContext = requestFreshContext
+        self.requestForcedContext = requestForcedContext ?? requestFreshContext
         self.learning = learning
         self.engine = engine
         self.keyboard = keyboard
@@ -421,7 +446,10 @@ final class SuggestionCoordinator {
                 cancelDirectCommand()
             }
             if !inOwnPanel, dictationHolds() {
+                keylessText.noteOwnInsert()
                 setEditableFocus(true)
+                // Dictating into another field: the last field's undo and marks end, as when focus leaves.
+                if let previous = latestBefore?.field, previous != context.field { autocorrect?.focusEnded() }
                 latestRawGeometry = (context.field, rawGeometry)
                 latestContext = (context, rawGeometry)
                 latestBlock = nil
@@ -525,7 +553,7 @@ final class SuggestionCoordinator {
             let shell = context.metadata.surface == .shell
             // Autocorrect alone (suggestions off) still needs the model for its choices: load it on a
             // new field the same way, with the field's own text only.
-            if !suggestionsOn, !shell, correctionMode(policy).usesModel, autocorrect?.fixesAutomatically(policy) == true {
+            if !suggestionsOn, !shell, correctionMode(policy).usesModel, autocorrect?.looksBehindCaret(policy) == true {
                 prewarmIfNewField(context, policy: policy, autocorrectOnly: true)
             }
             // A spreadsheet formula: no emoji, no fixes, and the session asks for nothing.
@@ -540,12 +568,20 @@ final class SuggestionCoordinator {
                 send(.blocked)
                 return
             }
+            if autocorrect?.isOfferingFix == true {
+                send(.blocked)
+                return
+            }
             if context.hostSuggestionShowing, !hostSuggestionLogged {
                 Self.perf("skip: host suggestion showing app=\(context.urlHost ?? context.app.bundleID)")
             }
             hostSuggestionLogged = context.hostSuggestionShowing
             prewarmIfNewField(context, policy: policy)
             caretLocator.locateTypedTextIfNeeded(context, geometry: rawGeometry, policy: policy)
+            if keylessText.isArriving(field: context.field, before: context.before, after: context.after) {
+                send(.blocked)
+                return
+            }
             // Code editors and terminals suggest code; elsewhere a link, path or identifier gets no prose.
             let codeSurface = shell || [.code, .terminal].contains(context.metadata.surface)
             send(.context(context, geometry, midLineEnabled: policy.midLineEnabled,
@@ -612,6 +648,8 @@ final class SuggestionCoordinator {
                 dismissStyleTag()
             }
             noteTyping()
+            lastKeyDown = .now
+            keylessText.noteKey()
             screen?.noteTyping()
             learning?.noteTyping()
             outcomes.keyDown(isCharacter: isCharacter)
@@ -646,6 +684,9 @@ final class SuggestionCoordinator {
             }
             send(.secureInputChanged(on))
         case .accept(let action):
+            acceptHoldsKeys = true
+            defer { releaseAcceptKeysIfDone() }
+            keylessText.noteKey()
             tearDownMirror()
             dismissStyleTag()
             if let emoji = emojiGhost {
@@ -667,6 +708,23 @@ final class SuggestionCoordinator {
                 }
             }
             send(.accept(action, settings().wordUnits))
+        }
+    }
+
+    /// Lets the keys typed since the accept go to the app, once everything it inserts is posted.
+    private func releaseAcceptKeysIfDone() {
+        guard acceptHoldsKeys, !compositionBusy, !session.hasPendingInsert, replacementInserts == 0 else { return }
+        acceptHoldsKeys = false
+        keyboard.releaseAcceptHold()
+    }
+
+    /// Runs the insert of an accepted emoji, fix or macro; keys typed meanwhile wait for it.
+    func insertReplacement(_ insert: @escaping @MainActor () async -> Void) {
+        replacementInserts += 1
+        Task {
+            await insert()
+            replacementInserts -= 1
+            releaseAcceptKeysIfDone()
         }
     }
 
@@ -733,13 +791,16 @@ final class SuggestionCoordinator {
             DrawDebugLog.note("ime tab: proceed=\(proceed) ghostVisible=\(self.session.visibleGhost != nil) remainingLen=\(self.session.visibleGhost?.remaining.count ?? -1)")
             if proceed { self.send(.accept(action, options)) }
             for next in queued { self.send(.accept(next, options)) }
+            self.releaseAcceptKeysIfDone()
         }
     }
 
     /// After an accept insert: the field should show the inserted text before the caret. When it
     /// still shows exactly what it showed before the insert, the host dropped the text; give the
-    /// ghost back. Anything unclear (the user typed on, a different field) restores nothing.
-    private func verifyInsert(_ text: String, field: FieldID?, preBefore: String?) {
+    /// ghost back. Anything unclear (the user typed on, a different field, no fresh read, a host not
+    /// known to report inserts in time: `InsertReadBack`) restores nothing, or a second Tab would type
+    /// the words twice.
+    private func verifyInsert(_ text: String, app: AppIdentity, urlHost: String?, field: FieldID?, preBefore: String?) {
         insertVerifier?.cancel()
         guard let field, let preBefore else { return }
         insertVerifier = Task { [weak self] in
@@ -749,12 +810,42 @@ final class SuggestionCoordinator {
                 try? await Task.sleep(for: .milliseconds(100))
                 guard !Task.isCancelled, let self else { return }
                 guard let latest = self.latestBefore, latest.field == field else { return }
-                if latest.before.suffix(text.count + 40).contains(text) { return }
+                if InsertReadBack.shows(text, before: latest.before, preBefore: preBefore) {
+                    self.insertReadBack.noteShown(app: app, urlHost: urlHost)
+                    return
+                }
             }
-            guard !Task.isCancelled, let self, let latest = self.latestBefore,
-                  latest.field == field, latest.before == preBefore else { return }
+            guard !Task.isCancelled, self?.latestBefore?.before == preBefore else { return }
+            // Unchanged reads aren't delivered, so the text above may be an old one: ask for one that is.
+            let asked = ContinuousClock.now
+            self?.requestForcedContext()
+            var fresh: String?
+            while ContinuousClock.now - asked < Self.insertLostReadTimeout, fresh == nil {
+                try? await Task.sleep(for: .milliseconds(30))
+                guard !Task.isCancelled, let self else { return }
+                if let latest = self.latestContext?.context, latest.field == field, latest.capturedAt >= asked {
+                    fresh = latest.before
+                }
+            }
+            guard !Task.isCancelled, let self else { return }
+            guard self.insertReadBack.isLost(app: app, urlHost: urlHost, preBefore: preBefore, fresh: fresh) else {
+                DrawDebugLog.note("insert not seen len=\(text.count) freshRead=\(fresh != nil): not given back")
+                return
+            }
             DrawDebugLog.note("insert lost len=\(text.count): field unchanged after verify window")
             self.send(.insertLost(text))
+        }
+    }
+
+    /// For a paste about to be made: whether the field shows `text` yet, so the user's clipboard can come
+    /// back (`UnicodeEventInserter.landingCheck`). True when there is no field to read it from.
+    func pasteLanding(_ text: String) -> @MainActor () -> Bool {
+        guard let start = latestContext?.context else { return { true } }
+        return { [weak self] in
+            guard let self, let now = self.latestContext?.context, now.field == start.field else { return true }
+            if InsertReadBack.shows(text, before: now.before, preBefore: start.before) { return true }
+            self.requestFreshContext()
+            return false
         }
     }
 
@@ -767,6 +858,17 @@ final class SuggestionCoordinator {
     /// A conversation's tone (`ThreadTone`) kept per conversation (`ConversationKey`), read again when the
     /// number of messages on screen changes (`ThreadToneCache`).
     private var threadTones = ThreadToneCache()
+
+    /// Fields read as part of an official form (`OfficialForm`), kept while the app runs.
+    private var officialForms = OfficialForm.Memory()
+
+    /// Whether `context`'s field belongs to an official form. The window title is only read here, on the Mac; it goes
+    /// into a prompt only where window titles are allowed as context.
+    func officialForm(for context: TextContext, screen excerpt: String?) -> OfficialForm.Reading {
+        officialForms.reading(key: "\(context.field.pid):\(context.field.elementHash):\(context.urlHost ?? "")",
+                              screen: excerpt, label: context.metadata.label ?? context.metadata.placeholder,
+                              title: context.windowTitle, host: context.urlHost, surface: context.metadata.surface)
+    }
 
     /// The tone and picked style the newest suggestion request saw, for the field it was for: they turn
     /// "Allow chat shorthand" off in a formal conversation (`ShorthandGate`). Nil until a request runs.
@@ -873,15 +975,25 @@ final class SuggestionCoordinator {
                                   policy: context.map { policy(bundleID: $0.app.bundleID, urlHost: $0.urlHost) })
     }
 
-    /// A word was picked in the menu under a fixed word (the typed word reverts it).
-    func changeMarkedFix(id: Int, to word: String, settle: Bool) {
+    /// A word was picked in the bubble over an underlined word (the typed word reverts a fix; nil leaves an
+    /// unfixed one as typed).
+    func changeMarkedFix(id: Int, to word: String?) {
         let context = latestContext?.context
-        autocorrect?.changeMarked(id: id, to: word, settle: settle, field: context?.field, app: context?.app,
+        autocorrect?.changeMarked(id: id, to: word, field: context?.field, app: context?.app,
                                   policy: context.map { policy(bundleID: $0.app.bundleID, urlHost: $0.urlHost) })
     }
 
-    /// What the menu under a fixed word offers: the other words the finder sees for the typed word
-    /// in this field's context.
+    /// The bubble over an underlined word opened: a suggestion showing or on its way makes room.
+    func fixBubbleOpened() { send(.blocked) }
+
+    /// The text under the lines scrolled: they are placed again.
+    func fixMarksScrolled() {
+        guard let field = latestContext?.context.field else { return }
+        autocorrect?.marks.placeAgain(field: field)
+    }
+
+    /// What the bubble over an underlined word offers: an unfixed one's guesses, or for a fixed one the
+    /// other words the finder sees for the typed word in this field's context.
     func fixChoices(id: Int) -> FixChoices? {
         guard let autocorrect, let context = latestContext?.context else { return nil }
         let policy = policy(bundleID: context.app.bundleID, urlHost: context.urlHost)
@@ -1030,7 +1142,7 @@ final class SuggestionCoordinator {
     /// (the same holds as for typing; the next read after those asks as usual).
     func conversationChanged() {
         if compositionBusy || autocorrect?.busy == true || autocorrect?.isChoosing == true { return }
-        if directCommandStart() != nil || emojiGhost != nil { return }
+        if directCommandStart() != nil || emojiGhost != nil || autocorrect?.isOfferingFix == true { return }
         send(.conversationChanged)
     }
 
@@ -1046,6 +1158,7 @@ final class SuggestionCoordinator {
     /// goes now, not at the next read.
     func holdForDictation() {
         rewriteTimer?.cancel()
+        autocorrect?.pauseForDictation()
         clearEmoji()
         send(.blocked)
     }
@@ -1160,10 +1273,12 @@ final class SuggestionCoordinator {
                 guard let self else { return }
                 let policy = self.policy(bundleID: app.bundleID, urlHost: urlHost)
                 let shell = self.latestSurface == .shell
-                self.arbiter.publish(ArbiterSnapshot(field: field, hasGhost: true, publishedAt: mach_absolute_time(),
-                                                     tabAllowed: self.tabAllowed && !shell, holdOnly: true,
-                                                     shellKeys: shell, wordKey: policy.acceptWordKey,
-                                                     fullKey: policy.acceptFullKey))
+                var snapshot = ArbiterSnapshot(field: field, hasGhost: true, publishedAt: mach_absolute_time(),
+                                               tabAllowed: self.tabAllowed && !shell, holdOnly: true,
+                                               shellKeys: shell, wordKey: policy.acceptWordKey,
+                                               fullKey: policy.acceptFullKey)
+                snapshot.burstOnly = !self.session.holdIsForEdit
+                self.arbiter.publish(snapshot)
             }
             publishHold()
             keyboard.setAcceptTapEnabled(true)
@@ -1215,8 +1330,10 @@ final class SuggestionCoordinator {
                     self?.send(.insertFinished(success: false))
                 } else {
                     self?.send(.insertFinished(success: true))
-                    self?.verifyInsert(text, field: preBefore?.field, preBefore: preBefore?.before)
+                    self?.verifyInsert(text, app: app, urlHost: urlHost, field: preBefore?.field,
+                                       preBefore: preBefore?.before)
                 }
+                self?.releaseAcceptKeysIfDone()
             }
         }
     }

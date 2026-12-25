@@ -112,15 +112,21 @@ public final class UnicodeEventInserter: TextInserting {
     private let environment: InsertionEnvironment
     private let interChunkDelay: Duration
     private let pasteRestoreDelay: Duration
+    private let pasteLandLimit: Duration
+    /// Called as a text is pasted; the check it returns says whether the field shows that text yet (true
+    /// too when there is no telling). The user's clipboard comes back after that.
+    public var landingCheck: (@MainActor (String) -> @MainActor () -> Bool)?
 
     public init(poster: (any KeyEventPosting)? = nil, pasteboard: (any PasteboardAccess)? = nil,
                 environment: InsertionEnvironment = .live,
-                interChunkDelay: Duration = .milliseconds(2), pasteRestoreDelay: Duration = .milliseconds(300)) {
+                interChunkDelay: Duration = .milliseconds(2), pasteRestoreDelay: Duration = .milliseconds(300),
+                pasteLandLimit: Duration = .seconds(2)) {
         self.poster = poster ?? CGKeyEventPoster()
         self.clipboard = ClipboardSwap(board: pasteboard ?? SystemPasteboard())
         self.environment = environment
         self.interChunkDelay = interChunkDelay
         self.pasteRestoreDelay = pasteRestoreDelay
+        self.pasteLandLimit = pasteLandLimit
     }
 
     public func insert(_ text: String, into app: AppIdentity, mode: InsertionMode, chunkSize: Int) async -> InsertionOutcome {
@@ -129,40 +135,45 @@ public final class UnicodeEventInserter: TextInserting {
 
     public func insert(_ text: String, into app: AppIdentity, mode: InsertionMode, chunkSize: Int,
                        workarounds: InsertionWorkarounds) async -> InsertionOutcome {
-        await insert(text, into: app, mode: mode, chunkSize: chunkSize, workarounds: workarounds, holdClipboard: false)
+        await insert(text, into: app, mode: mode, chunkSize: chunkSize, workarounds: workarounds, holder: nil)
     }
 
     public func insertHoldingClipboard(_ text: String, into app: AppIdentity, mode: InsertionMode, chunkSize: Int,
-                                       workarounds: InsertionWorkarounds) async -> InsertionOutcome {
-        await insert(text, into: app, mode: mode, chunkSize: chunkSize, workarounds: workarounds, holdClipboard: true)
+                                       workarounds: InsertionWorkarounds,
+                                       holder: ClipboardHolder) async -> InsertionOutcome {
+        await insert(text, into: app, mode: mode, chunkSize: chunkSize, workarounds: workarounds, holder: .some(holder))
     }
 
-    public func releaseClipboard(restore: Bool) {
-        if restore { clipboard.restoreNow() } else { clipboard.keepStaged() }
+    public func releaseClipboard(restore: Bool, holder: ClipboardHolder) {
+        clipboard.release(holder, restore: restore)
     }
 
     private func insert(_ text: String, into app: AppIdentity, mode: InsertionMode, chunkSize: Int,
-                        workarounds: InsertionWorkarounds, holdClipboard: Bool) async -> InsertionOutcome {
+                        workarounds: InsertionWorkarounds, holder: ClipboardHolder?,
+                        pauses: Bool = true) async -> InsertionOutcome {
         guard !text.isEmpty else { return .inserted }
         if let reason = blockReason(for: app) { return .failed(reason) }
 
         switch mode {
         case .unicodeEvents:
             let runs = InsertionTextTransform.runs(text, workarounds: workarounds, chunkSize: chunkSize)
-            let typed = await type(runs, app: app)
+            let typed = await type(runs, app: app, pauses: pauses)
             if typed.posted == runs.count { return .inserted }
             if let reason = typed.abortReason { return .failed(reason) }
             // Posting failed part-way: paste what's left.
             let rest = InsertionTextTransform.text(of: runs[typed.posted...])
-            return paste(rest, matchStyle: false, hold: holdClipboard) ? .fellBack(.paste) : .failed("could not post key events")
+            return paste(rest, matchStyle: false, holder: holder) ? .fellBack(.paste) : .failed("could not post key events")
         case .paste, .pasteMatchStyle:
-            if paste(text, matchStyle: mode == .pasteMatchStyle, hold: holdClipboard) {
+            // Write for me, dictation or a macro still waits for its own paste to land: typed instead, so the
+            // app doesn't get this text for that paste. Not with line breaks: typed, they would send a chat.
+            let mustType = holder == nil && clipboard.isHeld && !text.contains(where: \.isNewline)
+            if !mustType, paste(text, matchStyle: mode == .pasteMatchStyle, holder: holder) {
                 // Some hosts add a stray character or newline after a paste; take it back.
                 if workarounds.backspaceAfterPaste, blockReason(for: app) == nil { _ = poster.postDeleteBackward() }
                 return .inserted
             }
             let runs = InsertionTextTransform.runs(text, workarounds: workarounds, chunkSize: chunkSize)
-            let typed = await type(runs, app: app)
+            let typed = await type(runs, app: app, pauses: pauses)
             if typed.posted == runs.count { return .fellBack(.unicodeEvents) }
             return .failed(typed.abortReason ?? "could not paste or post key events")
         }
@@ -175,25 +186,27 @@ public final class UnicodeEventInserter: TextInserting {
     }
 
     public func replace(deletingBackward count: Int, with text: String, into app: AppIdentity, mode: InsertionMode,
-                        chunkSize: Int, workarounds: InsertionWorkarounds) async -> InsertionOutcome {
+                        chunkSize: Int, workarounds: InsertionWorkarounds, pauses: Bool) async -> InsertionOutcome {
         // Re-check before every Backspace, then insert right away (no pause), so focus or Secure
         // Input can't change between deleting the trigger and typing its replacement.
         for _ in 0..<max(0, count) {
             if let reason = blockReason(for: app) { return .failed(reason) }
             guard poster.postDeleteBackward() else { return .failed("could not post Backspace") }
         }
-        return await insert(text, into: app, mode: mode, chunkSize: chunkSize, workarounds: workarounds)
+        return await insert(text, into: app, mode: mode, chunkSize: chunkSize, workarounds: workarounds, holder: nil,
+                            pauses: pauses)
     }
 
     public func replaceHoldingClipboard(deletingBackward count: Int,
                                         withPasteboard entries: [(type: String, data: Data)],
-                                        into app: AppIdentity) async -> InsertionOutcome {
+                                        into app: AppIdentity, holder: ClipboardHolder) async -> InsertionOutcome {
         for _ in 0..<max(0, count) {
             if let reason = blockReason(for: app) { return .failed(reason) }
             guard poster.postDeleteBackward() else { return .failed("could not post Backspace") }
         }
         if let reason = blockReason(for: app) { return .failed(reason) }
-        guard clipboard.stage(entries: entries.map { PasteboardSnapshot.Entry(type: $0.type, data: $0.data) }) else {
+        guard clipboard.stage(entries: entries.map { PasteboardSnapshot.Entry(type: $0.type, data: $0.data) },
+                              holder: holder) else {
             return .failed("could not write the clipboard")
         }
         guard poster.postPaste(matchStyle: false) else {
@@ -226,11 +239,12 @@ public final class UnicodeEventInserter: TextInserting {
         return nil
     }
 
-    private func type(_ runs: [InsertionTextTransform.Run], app: AppIdentity) async -> (posted: Int, abortReason: String?) {
+    private func type(_ runs: [InsertionTextTransform.Run], app: AppIdentity,
+                      pauses: Bool) async -> (posted: Int, abortReason: String?) {
         var posted = 0
         for run in runs {
             if posted > 0 {
-                try? await Task.sleep(for: interChunkDelay)
+                if pauses { try? await Task.sleep(for: interChunkDelay) }
                 // Focus or secure state may change between chunks; stop rather than type elsewhere.
                 if let reason = blockReason(for: app) { return (posted, reason) }
             }
@@ -249,14 +263,17 @@ public final class UnicodeEventInserter: TextInserting {
     /// by the same changeCount check as the delayed restore.
     public func restorePendingClipboard() { clipboard.restoreNow() }
 
-    /// `hold`: no timed restore; the caller ends it with `releaseClipboard(restore:)`.
-    private func paste(_ text: String, matchStyle: Bool, hold: Bool = false) -> Bool {
-        guard clipboard.stage(text) else { return false }
+    /// With a `holder`: no timed restore; the caller ends it with `releaseClipboard(restore:holder:)`.
+    private func paste(_ text: String, matchStyle: Bool, holder: ClipboardHolder?) -> Bool {
+        let landed = holder == nil ? landingCheck?(text) : nil
+        guard clipboard.stage(text, holder: holder) else { return false }
         guard poster.postPaste(matchStyle: matchStyle) else {
             clipboard.restoreNow()
             return false
         }
-        if !hold { clipboard.scheduleRestore(after: pasteRestoreDelay) }
+        if holder == nil {
+            clipboard.scheduleRestore(after: pasteRestoreDelay, limit: pasteLandLimit, landed: landed)
+        }
         return true
     }
 }

@@ -43,7 +43,7 @@ extension HunchSettings {
         s.learning.styleExamplesEnabled = true
 
         // Autocorrect
-        s.autocorrectFixAutomatically = true
+        s.autocorrectAction = .fix
         s.autocorrectStrength = .balanced
         s.autocorrectRewritePause = 0.5
 

@@ -16,6 +16,17 @@ import Testing
         #expect(!saved.contains("showTimings") && !saved.contains("context") && !saved.contains("keepLog"))
     }
 
+    @Test func thoroughPresetSavesAndLoads() throws {
+        var settings = DictationSettings()
+        #expect(settings.preset == .standard)  // a fresh install keeps Standard
+        settings.preset = .thorough
+        let back = try JSONDecoder().decode(DictationSettings.self, from: JSONEncoder().encode(settings))
+        #expect(back.preset == .thorough)
+        // A level this build doesn't know (a newer build's) falls back to the default.
+        let unknown = try JSONDecoder().decode(DictationSettings.self, from: Data(#"{"preset":"ultra"}"#.utf8))
+        #expect(unknown.preset == .standard)
+    }
+
     @Test func cleanupContextSourcesAreFixed() {
         let d = DictationContextToggles()
         #expect(d.learnedWords && d.titleNames && d.screenNames && d.textBefore && d.appType && d.languages)

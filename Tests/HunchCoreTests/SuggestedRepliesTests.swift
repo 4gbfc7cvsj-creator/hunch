@@ -388,8 +388,26 @@ import Testing
     // A real message, several of theirs, nothing of mine before, or no labels: not judged finished.
     #expect(!ReplyGuard.finishedExchange("Me: done\nAlex Morgan: thanks! can you also send the slides?"))
     #expect(!ReplyGuard.finishedExchange("Me: done\nAlex Morgan: ok\nAlex Morgan: one more thing"))
+    // A run of one speaker is labeled once: the unlabeled line is their next message.
+    #expect(!ReplyGuard.finishedExchange("Me: I'll get milk\nAlex Morgan: ok\nwhich brand do you want?"))
+    #expect(!ReplyGuard.finishedExchange("Me: done\nAlex Morgan: ok\none more thing"))
+    #expect(ReplyGuard.finishedExchange("Me: done\nAlex Morgan: ok\nthanks!"))
+    #expect(ReplyGuard.finishedExchange("Me: done\nAlex Morgan: ok\nRead 9:43 PM"))
+    // Asked or proposed, not closed.
+    #expect(!ReplyGuard.finishedExchange("Me: when?\nAlex Morgan: 5:30 ok?"))
+    #expect(!ReplyGuard.finishedExchange("Me: almost there\nAlex Morgan: done?"))
     #expect(!ReplyGuard.finishedExchange("Alex Morgan: thanks"))
     #expect(!ReplyGuard.finishedExchange("ok thanks"))
     // The newest message is mine: that's `newestIsMine`'s case, not this one.
     #expect(!ReplyGuard.finishedExchange("Alex Morgan: thanks\nMe: np"))
+}
+
+@Test func aChoiceReplyMayCopyTheOption() {
+    let screen = "Alex Morgan: Which one?\n- Keep the old layout for existing users only\n- Switch everyone over right now"
+    let replies = ["Keep the old layout for existing users only", "Switch everyone over right now"]
+    #expect(ReplyGuard.filter(replies, screen: screen, kind: .choice).kept == replies)
+}
+
+@Test func myNewestLineHasTheUnlabeledLinesOfTheRun() {
+    #expect(ReplyGuard.myNewestLine("Me: on my way\nsee you at 6\nAlex Morgan: ok\nbring snacks") == ["on my way", "see you at 6"])
 }

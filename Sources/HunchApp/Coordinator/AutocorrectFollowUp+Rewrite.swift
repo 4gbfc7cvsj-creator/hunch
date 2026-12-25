@@ -32,9 +32,15 @@ extension AutocorrectFollowUp {
                         lastKey: ContinuousClock.Instant,
                         generate: @escaping @MainActor (RewriteTarget) async -> String?,
                         score: (@MainActor (RewriteTarget, String, [String]) async -> [Float]?)? = nil) {
-        guard fixesAutomatically(policy), Self.catchUpSurface(context.metadata.surface), !busy, !rewriting,
+        if rewriting { pauseMissed = true }
+        guard looksBehindCaret(policy), Self.catchUpSurface(context.metadata.surface), !busy, !rewriting,
               choice == nil, context.selectionLength == 0, !context.hasMarkedText else { return }
+        // A shortcode or macro half typed reads as noise to the model, and the pick replaces it: the read
+        // after it starts the pause again.
+        guard !OpenShortcode.isOpen(before: context.before) else { return }
         let field = context.field
+        // Only Hunch's own change since the last correction: one visible correction per pause.
+        guard !settledReread.holds(field: field, before: context.before) else { return }
         let checked = rewriteChecked?.field == field ? rewriteChecked?.before : nil
         guard let target = RewriteTarget.find(before: context.before, checked: checked) else { return }
         var options = options
@@ -44,6 +50,7 @@ extension AutocorrectFollowUp {
         echoGuard = (field, echo)
         let sent = RewriteOwnFixes.asTyped(target, fixes: ownFixes(field: field, before: context.before))
         rewriting = true
+        pauseMissed = false
         rewriteRun += 1
         let passRun = rewriteRun
         rewriteTask = Task { @MainActor in
@@ -51,6 +58,10 @@ extension AutocorrectFollowUp {
                 if rewriteRun == passRun {
                     rewriting = false
                     rewriteTask = nil
+                    if pauseMissed, !busy {
+                        pauseMissed = false
+                        onPauseMissed?()
+                    }
                 }
             }
             let spelling = Self.spelling
@@ -63,6 +74,7 @@ extension AutocorrectFollowUp {
                     { head, continuations in await score(sent.target, head, continuations) }
                 })
             let edits: [OwnFixEdit]
+            let open: [RewriteEdit]
             switch outcome {
             case .noAnswer:
                 Self.log("rewrite: no answer")
@@ -73,6 +85,7 @@ extension AutocorrectFollowUp {
                 return
             case .edits(let made, let report):
                 edits = made
+                open = report.result.open.compactMap(sent.onCurrent)
                 if report.scans > 1 {
                     SuggestionCoordinator.perf("strong pass: \(report.scans) scans (+\(Self.ms(report.laterScans)) ms)")
                 }
@@ -95,6 +108,14 @@ extension AutocorrectFollowUp {
             func perf(_ outcome: String) {
                 SuggestionCoordinator.perf("strong pass: \(outcome), \(SuggestionCoordinator.ms(since: lastKey)) ms after the last key")
             }
+            if underlinesOnly(policy) {
+                let marked = noteReread(edits.filter { !$0.revertsFix }.map(\.edit) + open, original: context.before, field: field)
+                rewriteChecked = (field, context.before)
+                perf("underlined \(marked)")
+                return
+            }
+            // Before the changes go in: these follow them like any earlier word.
+            if marksOpenWords(policy), !open.isEmpty { noteReread(open, original: context.before, field: field) }
             guard !edits.isEmpty else {
                 rewriteChecked = (field, context.before)
                 perf("no changes")
@@ -133,6 +154,10 @@ extension AutocorrectFollowUp {
             Self.log("rewrite: no usable read")
             return nil
         }
+        guard !OpenShortcode.isOpen(before: fresh.before) else {
+            Self.log("rewrite: a shortcode was begun since the pass, nothing applied")
+            return nil
+        }
         let plan: PassPlan
         switch PassPlan.make(passEdits, original: original, fresh: fresh.before) {
         case .success(let made):
@@ -158,8 +183,15 @@ extension AutocorrectFollowUp {
         var nearestID: Int?  // the last change's entry (changes run left to right)
         for step in plan.steps {
             nearestID = nil
+            noteOpenWords(follow: step, field: field)
             // A change over Hunch's own fix replaces that fix's entry; undo gives back what was typed.
-            for id in step.removes { history.remove(id: id) }
+            // Hunch's change, not the user's: it says nothing about whether they wanted the fix.
+            for id in step.removes {
+                if let fix = history.entry(id: id) {
+                    rejections.takenOverByReread(word: fix.original, fix: fix.replacement)
+                }
+                history.remove(id: id)
+            }
             switch step.entry {
             case .takeBack(let from, let to)?:
                 // Taken back: no underline; the other entries follow the change.
@@ -174,13 +206,14 @@ extension AutocorrectFollowUp {
                 break
             }
         }
-        editApplied(field: field, after: after, from: old, to: new, historyDone: true)
+        editApplied(field: field, after: after, from: old, to: new, historyDone: true, openDone: true)
         onFixMoment?(1, field)
         lastPass = PassRecord(field: field, ids: ids, head: head, old: old, new: new)
         var echo = echoGuard?.field == field ? echoGuard!.state : RewriteEchoGuard()
         echo.noteApplied(edits, head: head, typed: new)
         echoGuard = (field, echo)
         rewriteChecked = (field, after)
+        settledReread.passApplied(field: field, original: original, fresh: fresh.before, after: after)
         undo.reset()
         disarmUndo()
         Self.log("rewrite: applied \(edits.count) changes (retyped \(old.count) → \(new.count))")
@@ -202,7 +235,8 @@ extension AutocorrectFollowUp {
         case .unavailable:
             break
         }
-        await highlight(field: field, back: new.utf16.count, length: new.utf16.count, when: shown)
+        // Only the words the pass changed, not the whole stretch it retyped.
+        await highlight(field: field, spans: plan.changedSpans.map { ($0.back, $0.length) }, tone: .fixed, when: shown)
         return after
     }
 

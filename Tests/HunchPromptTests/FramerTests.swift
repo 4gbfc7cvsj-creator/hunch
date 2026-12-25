@@ -254,7 +254,7 @@ private func isOrdered(_ prompt: FramedPrompt) -> Bool {
         #expect(registry.framer(for: unknownBase, override: "chat-prefill-v1").id == "document-v1")
         #expect(registry.framer(for: gemmaInstruct, override: "nope").id == "chat-prefill-i1g1")
         #expect(Set(registry.all.map(\.id)) == Set(["document-v1", "chat-prefill-v1", "document-v2", "chat-prefill-v2", "chat-prefill-v5"]).union((ChatPrefillFramer.Wording.v6Screening + ChatPrefillFramer.Wording.v7Combinations
-            + ChatPrefillFramer.Wording.instructionFraming + ChatPrefillFramer.Wording.vocabularyNotes + ChatPrefillFramer.Wording.dynamicLength + ChatPrefillFramer.Wording.lean + ChatPrefillFramer.Wording.tagged).map(\.id)).union((DocumentFramer.Wording.v3Screening + DocumentFramer.Wording.v4Combinations).map(\.id)))
+            + ChatPrefillFramer.Wording.instructionFraming + ChatPrefillFramer.Wording.vocabularyNotes + ChatPrefillFramer.Wording.dynamicLength + ChatPrefillFramer.Wording.lean + ChatPrefillFramer.Wording.tagged + ChatPrefillFramer.Wording.detailed).map(\.id)).union((DocumentFramer.Wording.v3Screening + DocumentFramer.Wording.v4Combinations).map(\.id)))
         #expect(registry.framer(for: gemmaInstruct, override: "chat-prefill-v2").id == "chat-prefill-v2")
         #expect(registry.framer(for: gemmaInstruct, override: "chat-prefill-i1g1nf").id == "chat-prefill-i1g1nf")
         #expect(ChatPrefillFramer.Wording.i1g1nf.instruction != ChatPrefillFramer.Wording.i1g1.instruction)

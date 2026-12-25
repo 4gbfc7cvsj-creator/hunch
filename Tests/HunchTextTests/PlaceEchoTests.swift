@@ -52,6 +52,7 @@ import HunchCore
 
     @Test func noteEchoIsDropped() {
         #expect(process("conversation is formal: write", before: "The ") == .suppress(.metaReply))
+        #expect(process("form others will read it as a record", before: "This is a ") == .suppress(.metaReply))
     }
 
     @Test func ordinaryPhrasesPass() {

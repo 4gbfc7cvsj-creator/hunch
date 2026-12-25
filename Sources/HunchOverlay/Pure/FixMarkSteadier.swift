@@ -9,11 +9,14 @@ public struct FixMarkSteadier: Sendable {
         public var id: Int
         public var typed: String
         public var rect: CGRect?
+        /// Not fixed yet: a dotted line.
+        public var isOpen: Bool
 
-        public init(id: Int, typed: String, rect: CGRect?) {
+        public init(id: Int, typed: String, rect: CGRect?, isOpen: Bool = false) {
             self.id = id
             self.typed = typed
             self.rect = rect
+            self.isOpen = isOpen
         }
     }
 
@@ -27,17 +30,18 @@ public struct FixMarkSteadier: Sendable {
     public init() {}
 
     /// The marks to draw after a refresh, `lookups` in the order to draw (words no longer fixed are
-    /// left out of it and go).
-    public mutating func place(_ lookups: [Lookup]) -> [FixMark] {
+    /// left out of it and go). `textUnchanged`: only the caret moved since the last placement (a click into
+    /// the text, where some hosts give no bounds for words after the caret): a miss moves nothing.
+    public mutating func place(_ lookups: [Lookup], textUnchanged: Bool = false) -> [FixMark] {
         var marks: [FixMark] = []
         var nextMisses: [Int: Int] = [:]
         for lookup in lookups {
             if let rect = lookup.rect {
-                marks.append(FixMark(id: lookup.id, rect: rect, typed: lookup.typed))
+                marks.append(FixMark(id: lookup.id, rect: rect, typed: lookup.typed, isOpen: lookup.isOpen))
             } else if let old = shown.first(where: { $0.id == lookup.id }),
-                      misses[lookup.id, default: 0] < Self.keptMisses {
+                      textUnchanged || misses[lookup.id, default: 0] < Self.keptMisses {
                 marks.append(old)
-                nextMisses[lookup.id] = misses[lookup.id, default: 0] + 1
+                nextMisses[lookup.id] = misses[lookup.id, default: 0] + (textUnchanged ? 0 : 1)
             }
         }
         shown = marks

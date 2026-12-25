@@ -31,9 +31,8 @@ public final class LocalCompletionEngine: CompletionEngine {
     private let costObserver: (@Sendable (RequestCost) -> Void)?
     private let confidenceFloor: Float?
     /// The host's last `.ready` profile, kept across idle releases (the host has none while released).
-    let lastProfile = Mutex<ModelProfile?>(nil)
-    /// The model `lastProfile` was read for.
-    let lastProfileEntry = Mutex<ModelEntryID?>(nil)
+    /// With the model it was read for, in one step: a swap between the two would pair them wrongly.
+    let lastProfile = Mutex<(profile: ModelProfile, entry: ModelEntryID)?>(nil)
     /// The last logged prompt's screen block (prompt.log's screen-change note; debug logging only).
     let lastScreen = Mutex<String?>(nil)
     let cache = SessionCache()
@@ -159,8 +158,7 @@ public final class LocalCompletionEngine: CompletionEngine {
     /// Pure: what a request does with the host in `state`. `knowsProfile` = the engine kept a
     /// `.ready` profile from earlier (needed to frame the prompt before the job runs).
     func remember(_ profile: ModelProfile, for entry: ModelEntryID) {
-        lastProfile.withLock { $0 = profile }
-        lastProfileEntry.withLock { $0 = entry }
+        lastProfile.withLock { $0 = (profile, entry) }
     }
 
     static func admission(for state: ModelLoadState, knowsProfile: Bool) -> HostAdmission {
@@ -195,8 +193,7 @@ public final class LocalCompletionEngine: CompletionEngine {
         let needsLoad = waited || admission == .reloadInJob
         // Remember the profile across idle releases, when the host has no `.ready` profile to read.
         if case .ready(let id, let loaded) = state { remember(loaded, for: id) }
-        guard let profile = lastProfile.withLock({ $0 }) else { throw LlamaError.notLoaded }
-        let profileEntry = lastProfileEntry.withLock { $0 }
+        guard let (profile, profileEntry) = lastProfile.withLock({ $0 }) else { throw LlamaError.notLoaded }
         let framer = registry.framer(for: profile, override: framerOverride)
         // The diagnostic console records only while its window is open (one atomic read otherwise).
         let capture: PromptCapture? = !prewarmOnly && DiagnosticRecorder.shared.isEnabled ? PromptCapture() : nil
@@ -206,6 +203,7 @@ public final class LocalCompletionEngine: CompletionEngine {
         let input: PromptInput = {
             var base = request.input
             if LeanPrompt.applies(to: profile) { LeanPrompt.apply(&base) }
+            if LargeModelPrompt.applies(to: profile) { LargeModelPrompt.apply(&base) }
             let sticky = PromptCacheSwitches.screenStickyLines
             guard screenWindow || sticky, let screen = base.screenContext else { return base }
             var i = base
@@ -223,7 +221,11 @@ public final class LocalCompletionEngine: CompletionEngine {
             }
             return i
         }()
-        let decode = request.decode
+        let decode = {
+            var d = request.decode
+            d.stopsAtUnsureStart = !ConfidenceFloor.hasCJK(request.input.before.suffix(200))
+            return d
+        }()
         let budget = promptTokenBudget
         let cache = self.cache
         let planner = self.planner
@@ -278,7 +280,7 @@ public final class LocalCompletionEngine: CompletionEngine {
             // between this request's state read and its job, so the profile, framer and BOS above are the
             // old model's. Give up like a superseded request; the next one frames for the new model.
             // A reload of the same model (idle or memory pressure) keeps its entry and runs.
-            if let expected = profileEntry, let actual = session.modelEntryID, actual != expected {
+            if let actual = session.modelEntryID, actual != profileEntry {
                 throw CancellationError()
             }
             let reloaded = cache.adopt(session) || needsLoad

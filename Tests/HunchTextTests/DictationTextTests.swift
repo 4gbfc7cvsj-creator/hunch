@@ -24,6 +24,47 @@ import Testing
         #expect(!DictationText.isEmptySpeech("Um, hi"))
     }
 
+    @Test func dropsFillerSoundsBeforeChunkCleanup() {
+        #expect(DictationText.droppingFillers("Um. So I think we should go.") == "So I think we should go.")
+        #expect(DictationText.droppingFillers("I was, um, thinking about it.") == "I was thinking about it.")
+        #expect(DictationText.droppingFillers("Uh, can you send it? Umm, by Friday.") == "can you send it? by Friday.")
+        #expect(DictationText.droppingFillers("It's fine, I guess, uh.") == "It's fine, I guess.")
+        #expect(DictationText.droppingFillers("Hmm... let me check. Erm, okay.") == "let me check. okay.")
+        #expect(DictationText.droppingFillers("I was um... thinking") == "I was thinking")
+        // Words that only look like fillers stay.
+        for said in ["Mm-hmm, that works.", "Bring an umbrella.", "Er hat gesagt, dass es geht.", "The UHD screen.",
+                     "Hummus is good.", "我們明天 呃 三點開會"] {
+            #expect(DictationText.droppingFillers(said) == said)
+        }
+        #expect(DictationText.droppingFillers("Um.") == "")
+        // Units, names in capitals, and "um" where it is a word.
+        for said in ["Cut it to 5 mm.", "Make it 12mm wide.", "The HMM model."] {
+            #expect(DictationText.droppingFillers(said) == said)
+        }
+        let german = "Wir treffen uns um drei Uhr."
+        #expect(DictationText.droppingFillers(german, language: "de") == german)
+        #expect(DictationText.droppingFillers("Also, uh, um drei Uhr.", language: "de") == "Also um drei Uhr.")
+        #expect(DictationText.droppingFillers("We meet, um, at three.", language: "en") == "We meet at three.")
+    }
+
+    @Test func aPhraseKeepsWordsThatOnlyLookInvented() {
+        #expect(DictationText.scrubTranscript("Thanks for watching.", keepsPhantoms: true) == "Thanks for watching.")
+        #expect(DictationText.scrubTranscript("[BLANK_AUDIO]", keepsPhantoms: true) == "")
+    }
+
+    @Test func breaksAtAChunksEdgesAreKept() {
+        #expect(DictationText.keepingBreaks("That's the plan.", raw: "That's the plan. New paragraph.") == "That's the plan.\n\n")
+        #expect(DictationText.keepingBreaks("Next is the budget.", raw: "New line. Next is the budget.") == "\nNext is the budget.")
+        #expect(DictationText.keepingBreaks("我們走吧。", raw: "換行，我們走吧。") == "\n我們走吧。")
+        // The cleanup took the words as words.
+        for said in ["I need a new line.", "New line items are in."] {
+            #expect(DictationText.keepingBreaks(said, raw: said) == said)
+        }
+        #expect(DictationText.keepingBreaks("The new line items are in.", raw: "New line items are in.") == "The new line items are in.")
+        #expect(DictationText.isOnlyLayout("New paragraph."))
+        #expect(!DictationText.isOnlyLayout("New paragraph, please."))
+    }
+
     @Test func acceptsAnOrdinaryCleanup() {
         let said = "um so can you send me the the slides by thursday no wait friday"
         #expect(DictationText.check("Can you send me the slides by Friday?", transcript: said, textBefore: nil)

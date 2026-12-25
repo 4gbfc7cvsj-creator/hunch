@@ -11,6 +11,10 @@ struct EffectsGrid: View {
     let styles: [PopInAnimation]
     let selected: PopInAnimation
     let appearance: AppearanceSettings
+    /// Narrower tiles fit more in a row (the welcome tour's).
+    var tileMinWidth = Self.defaultTileMinWidth
+    /// Return picks the tile under the keyboard cursor. Off in the welcome tour, where it continues.
+    var returnSelects = true
     let select: (PopInAnimation) -> Void
 
     /// Bumped to replay a tile's name.
@@ -24,7 +28,7 @@ struct EffectsGrid: View {
     @FocusState private var focused: Bool
     @Environment(\.colorScheme) private var scheme
 
-    static let tileMinWidth: CGFloat = 118
+    static let defaultTileMinWidth: CGFloat = 118
     static let tileHeight: CGFloat = 58
     static let spacing: CGFloat = 8
     /// Seconds between the selected tile's plays.
@@ -32,7 +36,7 @@ struct EffectsGrid: View {
 
     private var columns: Int {
         guard width > 0 else { return 4 }
-        return max(2, Int((width + Self.spacing) / (Self.tileMinWidth + Self.spacing)))
+        return max(2, Int((width + Self.spacing) / (tileMinWidth + Self.spacing)))
     }
 
     var body: some View {
@@ -47,7 +51,7 @@ struct EffectsGrid: View {
         .focused($focused)
         .focusEffectDisabled()
         .onKeyPress(keys: [.leftArrow, .rightArrow, .upArrow, .downArrow, .space, .return]) { press in
-            handle(press.key)
+            press.key == .return && !returnSelects ? .ignored : handle(press.key)
         }
         .onChange(of: focused) { if !focused { usingKeys = false } }
         .task { await playLoop() }
@@ -109,8 +113,8 @@ struct EffectsGrid: View {
     /// effects without one, so the tiles show the effects whatever the Color setting. On light tiles a
     /// pale color (Winter's ice, Stardust's gold) is darkened until it reads.
     static func nameColor(_ recipe: PopInRecipe, dark: Bool) -> Color {
-        guard recipe.finalColorOn else { return .primary }
-        var (r, g, b) = (recipe.finalColor.red, recipe.finalColor.green, recipe.finalColor.blue)
+        guard let c = recipe.finalColor(onLight: !dark) else { return .primary }
+        var (r, g, b) = (c.red, c.green, c.blue)
         let luma = 0.2126 * r + 0.7152 * g + 0.0722 * b
         if !dark, luma > maxLightLuma {
             let keep = maxLightLuma / luma

@@ -151,6 +151,8 @@ public enum DiagnosticSections {
         ].compactMap { $0 }))
         sections.append(DiagnosticSection("Text before the caret",
                                           [item(nil, context.textBefore.map(r))].compactMap { $0 }))
+        sections.append(DiagnosticSection("Already dictated (read only)",
+                                          [item(nil, context.settledText.map(r))].compactMap { $0 }))
         sections.append(DiagnosticSection("Screen context",
                                           [item("Names from the screen", context.screenNames.isEmpty ? nil : context.screenNames.joined(separator: ", "))]
                                               .compactMap { $0 }))

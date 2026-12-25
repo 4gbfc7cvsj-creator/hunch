@@ -302,10 +302,12 @@ func runAutocorrectCommand(_ args: [String]) async -> Int32 {
                                             slipProfile: try parsed.value("--slip-profile").map(loadSlipProfile),
                                             confusedWords: !parsed.flags.contains("--no-confused-words"),
                                             confusedMargin: parsed.value("--confused-margin").flatMap(Float.init),
+                                            // `--learned-wins`: `CorrectionFinder.learnedMustCompete` off.
                                             // `--learned`: the user's learned words, as the app (spelled right, and
                                             // candidates for a slip, this case's app's first). `--learned-global`:
                                             // every learned word an equal candidate (before app-aware offers).
                                             learned: parsed.flags.contains("--learned") ? loadLearnedPlaces() : nil,
+                                            learnedCompete: !parsed.flags.contains("--learned-wins"),
                                             learnedPerApp: !parsed.flags.contains("--learned-global"))
     } catch {
         printErr("error: \(error)")
@@ -368,7 +370,7 @@ private func executeAutocorrect(model: String?, cases: [AutocorrectCase], reads:
                                 outDir: String, settleAtReturn: Bool, leaveShorthand: Bool, fixPunctuation: Bool = false, timing: Bool,
                                 timedSwaps: Bool, fixedMs: Double?, slipProfile: SlipProfile? = nil,
                                 confusedWords: Bool = true, confusedMargin: Float? = nil,
-                                learned places: LearnedWordPlaces? = nil, learnedPerApp: Bool = true) async throws -> Int32 {
+                                learned places: LearnedWordPlaces? = nil, learnedCompete: Bool = true, learnedPerApp: Bool = true) async throws -> Int32 {
     let learned = places?.words ?? []
     let checker: any SpellChecking = learned.isEmpty ? SystemSpellChecker.cached()
         : LearnedWordsChecker(base: SystemSpellChecker.cached(), words: learned)
@@ -377,6 +379,7 @@ private func executeAutocorrect(model: String?, cases: [AutocorrectCase], reads:
                                   isEverydayWord: { CommonEnglish.isEveryday($0) },
                                   lexicon: FuzzyLexicon(words: CommonEnglish.lexiconWords()))
     finder.leavesShorthand = leaveShorthand
+    finder.learnedMustCompete = learnedCompete
     finder.fixesPunctuation = fixPunctuation
     finder.doubleSpace = fixPunctuation ? .collapse : .off
     finder.fixesCapitals = !CommandLine.arguments.contains("--no-caps")  // on, like the app's default

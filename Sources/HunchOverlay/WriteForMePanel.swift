@@ -27,8 +27,16 @@ final class KeyPanel: NSPanel {
     override var canBecomeMain: Bool { false }
 
     override func sendEvent(_ event: NSEvent) {
-        if event.type == .keyDown, onKey?(event) == true { return }
+        if event.type == .keyDown, !Self.belongsToInputMethod(event.modifierFlags, responder: firstResponder),
+           onKey?(event) == true { return }
         super.sendEvent(event)
+    }
+
+    /// A word is being composed (Zhuyin, Pinyin, Japanese…): Return, Escape, Tab and the arrows pick or
+    /// drop its candidates, so the panel must not take them. ⌘ shortcuts stay the panel's.
+    static func belongsToInputMethod(_ modifiers: NSEvent.ModifierFlags, responder: NSResponder?) -> Bool {
+        guard !modifiers.contains(.command), let text = responder as? NSTextView else { return false }
+        return text.hasMarkedText()
     }
 }
 
@@ -178,7 +186,7 @@ public final class WriteForMePanel: NSObject, NSTextFieldDelegate {
         spokenRow.isHidden = true
 
         hint.font = .systemFont(ofSize: 10)
-        hint.textColor = .tertiaryLabelColor
+        hint.textColor = .secondaryLabelColor
         insertButton.target = self
         insertButton.action = #selector(insertPressed)
         insertButton.keyEquivalent = "\r"

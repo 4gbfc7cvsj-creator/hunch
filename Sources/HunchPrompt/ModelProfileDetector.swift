@@ -16,6 +16,14 @@ public enum KnownChatMarkers {
         bos: "<bos>", systemOpen: "<|turn>system\n", userOpen: "<|turn>user\n", turnClose: "<turn|>\n",
         assistantOpen: "<|turn>model\n", reasoningOff: nil)
 
+    /// Gemma 4 12B and 26B-A4B. VERIFIED 2026-12-23 against their `tokenizer.chat_template`: as `gemma4`, but with
+    /// thinking off the generation prompt also carries an empty thought block. E2B and E4B leave it out.
+    public static let gemma4EmptyThought: ChatMarkers = {
+        var m = gemma4
+        m.reasoningOff = "<|channel>thought\n<channel|>"
+        return m
+    }()
+
     /// Gemma 2/3. UNVERIFIED (written from knowledge of the public format; check against a real
     /// template before relying on it).
     public static let gemma3 = ChatMarkers(
@@ -131,7 +139,11 @@ public struct DefaultModelProfileDetector: ModelProfileDetecting {
 
     static func markers(family: ModelFamily, architecture: String?, template: String?) -> ChatMarkers? {
         if let template, !template.isEmpty {
-            if template.contains("<|turn>") { return KnownChatMarkers.gemma4 }
+            if template.contains("<|turn>") {
+                // The template source spells the newline as an escape inside a string literal.
+                let emptyThought = template.contains(#"<|channel>thought\n<channel|>"#)
+                return emptyThought ? KnownChatMarkers.gemma4EmptyThought : KnownChatMarkers.gemma4
+            }
             if template.contains("<start_of_turn>") { return KnownChatMarkers.gemma3 }
             if template.contains("<|im_start|>") {
                 return template.contains("<think>") ? KnownChatMarkers.chatMLThinkingOff : KnownChatMarkers.chatML

@@ -48,4 +48,11 @@ public enum CorrectionGate {
         case let found: found
         }
     }
+
+    /// `finding` without a fix that `waits` for Strong's reread (typed word, fix). A waiting typo stays: the
+    /// model's pick is checked once it's made. One in quotes stays too: it is only underlined.
+    public static func leavingForReread(_ finding: CorrectionFinding?, waits: (String, String) -> Bool) -> CorrectionFinding? {
+        if case .fix(let p)? = finding, !p.quoted, waits(p.misspelled, p.replacement) { return nil }
+        return finding
+    }
 }

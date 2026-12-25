@@ -8,8 +8,8 @@ import HunchCore
 
     @Test func titleStartRanksFirst() {
         let sugg = titles("sugg")
-        #expect(sugg.prefix(5).allSatisfy { $0.hasPrefix("Sugg") })
-        #expect(sugg.prefix(5).contains("Suggestions"))
+        #expect(sugg.prefix(4).allSatisfy { $0.hasPrefix("Sugg") })
+        #expect(sugg.prefix(4).contains("Suggestions"))
         // Both length rows lead (Dynamic length ties and is shorter).
         #expect(Set(titles("length").prefix(2)) == ["Suggestion length", "Dynamic length"])
     }
@@ -19,6 +19,7 @@ import HunchCore
         #expect(titles("gpu").contains("Dynamic Power Mode"))
         #expect(titles("llm").contains("Language Model"))
         #expect(titles("whisper").contains("Speech to Text"))
+        #expect(titles("red underline").contains("Hide macOS\u{2019}s red lines"))
     }
 
     @Test func everyWordMustMatch() {
@@ -58,9 +59,9 @@ import HunchCore
         #expect(!SettingsSearch.Requirement.strongAutocorrect.isMet(s))
         // The reread pause shows only with Strong and automatic fixes (code-review-3 P2-14).
         s.autocorrectStrength = .strong
-        s.autocorrectFixAutomatically = false
+        s.autocorrectAction = .show
         #expect(!SettingsSearch.Requirement.strongAutocorrect.isMet(s))
-        s.autocorrectFixAutomatically = true
+        s.autocorrectAction = .fix
         #expect(SettingsSearch.Requirement.strongAutocorrect.isMet(s))
     }
 

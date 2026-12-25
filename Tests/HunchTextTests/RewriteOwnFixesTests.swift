@@ -116,6 +116,13 @@ struct RewriteOwnFixesTests {
         #expect(RewriteOwnFixes.asTyped(target, fixes: fixes).target.text == text)
     }
 
+    @Test func aPassNeverBringsBackALowercaseI() {
+        let text = "I saw it When I left"
+        let f = fix("When I", typed: "wehn i", in: text)
+        #expect(pass(text, fixes: [f], revised: "I saw it when i left").out == "I saw it when I left")
+        #expect(pass(text, fixes: [f], revised: "I saw it wehn i left", kept: .revert).out == "I saw it wehn I left")
+    }
+
     @Test func capitalsOffComparesWithoutCase() {
         var chat = RewriteOptions()
         chat.fixesCapitals = false

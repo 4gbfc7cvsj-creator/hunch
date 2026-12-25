@@ -55,4 +55,17 @@ struct CorrectionGateTests {
         #expect(CorrectionGate.sparing(nil, dismissed: ["teh"]) == nil)
         #expect(CorrectionGate.isDismissed("TEH", dismissed: ["teh"]))
     }
+
+    @Test func aWaitingFixIsLeftForTheReread() {
+        var p = CorrectionProposal(misspelled: "gguf", replacement: "gruff", deleteCount: 5, trailing: " ")
+        let typo = CorrectionFinding.ambiguous(AmbiguousTypo(misspelled: "gguf", candidates: ["gruff"], fallback: nil,
+                                                             deleteCount: 5, trailing: " "))
+        #expect(CorrectionGate.leavingForReread(.fix(p), waits: { _, _ in true }) == nil)
+        #expect(CorrectionGate.leavingForReread(.fix(p), waits: { _, _ in false }) == .fix(p))
+        #expect(CorrectionGate.leavingForReread(typo, waits: { _, _ in true }) == typo)
+        #expect(CorrectionGate.leavingForReread(nil, waits: { _, _ in true }) == nil)
+        // In quotes it is only underlined, never put in: nothing to wait for.
+        p.quoted = true
+        #expect(CorrectionGate.leavingForReread(.fix(p), waits: { _, _ in true }) == .fix(p))
+    }
 }

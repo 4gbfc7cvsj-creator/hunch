@@ -26,15 +26,37 @@ public enum NeverTouch {
     /// Suggestions wait: the caret sits right after a link, email, path, identifier or code in prose,
     /// or inside code, where a ghost of prose would only be in the way. A field that holds nothing but
     /// the token (an address bar, a file name box) is left as it is: there the token is the whole input.
+    /// Prose that only has the shape goes on as usual: names ("GitHub", "iPhone") and choices ("he/she/they").
     public static func suggestionsWait(before text: String) -> Bool {
         if insideCode(text) { return true }
         guard let last = text.last, !last.isWhitespace else { return false }
         let chunk = lastChunk(of: text)
         guard text.dropLast(chunk.count).contains(where: { !$0.isWhitespace }) else { return false }
         switch kind(of: chunk) {
-        case .url, .email, .path, .identifier, .code: return true
+        case .url, .email, .code: return true
+        case .path: return !isSlashedChoice(chunk)
+        case .identifier: return !isNameShaped(chunk)
         default: return false
         }
+    }
+
+    /// Words between slashes ("he/she/they"), not a path: no start of one ("/", "~", "."), no backslash,
+    /// and nothing but letters in between.
+    private static func isSlashedChoice(_ chunk: String) -> Bool {
+        let t = chunk.trimmingCharacters(in: CharacterSet(charactersIn: ".,;:!?\"'()[]{}“”‘’"))
+        let parts = t.split(separator: "/", omittingEmptySubsequences: false)
+        return !chunk.hasPrefix(".") && parts.count >= 3
+            && parts.dropLast().allSatisfy { !$0.isEmpty && $0.allSatisfy(\.isLetter) }
+            && parts.last!.allSatisfy(\.isLetter)
+    }
+
+    /// Capitals inside a word the way names have them: a capital first ("GitHub", "McKenna"), one small
+    /// letter before it ("iPhone", "eBay"), or an operating system ("macOS"). "fetchUser" and anything
+    /// with an underscore are code.
+    private static func isNameShaped(_ chunk: String) -> Bool {
+        let letters = chunk.filter { $0.isLetter || $0 == "_" }
+        guard !letters.contains("_"), let first = letters.first else { return false }
+        return first.isUppercase || letters.dropFirst().first?.isUppercase == true || letters.hasSuffix("OS")
     }
 
     /// The whitespace-free chunk at the end of `text`.

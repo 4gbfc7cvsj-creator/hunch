@@ -37,7 +37,7 @@ public enum CategoryMigration {
         }
         clear(\.enabled); clear(\.excludeSearchFields); clear(\.suggestedRepliesAllowed)
         clear(\.acceptFullKey); clear(\.midLineEnabled); clear(\.autocorrectEnabled); clear(\.autocorrectStrength)
-        clear(\.fixAutomaticallyAllowed); clear(\.leavesChatShorthand); clear(\.autoCapitalizationAllowed); clear(\.appliesTextReplacements)
+        clear(\.fixAutomaticallyAllowed); clear(\.autocorrectAction); clear(\.leavesChatShorthand); clear(\.autoCapitalizationAllowed); clear(\.appliesTextReplacements)
         clear(\.fixesPunctuation)
         clear(\.fixConfusedWordsAllowed)
         clear(\.fixesQuotes)

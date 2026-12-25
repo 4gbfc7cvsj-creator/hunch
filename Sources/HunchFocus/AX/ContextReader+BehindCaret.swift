@@ -140,6 +140,25 @@ extension ContextReader {
         }
     }
 
+    /// The element's frame inside the scroll areas around it, up to the window (AppKit coordinates).
+    func visibleArea(_ element: AXUIElement, field: FieldID, pass: SecureGatePass) -> CGRect? {
+        guard pass.isValid(for: field), var area = client.frame(element) else { return nil }
+        var at = element
+        for _ in 0..<Self.maxScrollParents {
+            guard let parent = client.element(at, AXName.parent) else { break }
+            let role = client.string(parent, AXName.role)
+            if role == "AXScrollArea" || role == AXName.window, let frame = client.frame(parent) {
+                area = area.intersection(frame)
+            }
+            if role == AXName.window || role == AXName.application { break }
+            at = parent
+        }
+        guard !area.isNull else { return .zero }
+        return CaretMath.flipToAppKit(area, primaryScreenHeight: CGDisplayBounds(CGMainDisplayID()).height)
+    }
+
+    private static var maxScrollParents: Int { 24 }
+
     func boundsBehindCaret(_ element: AXUIElement, field: FieldID, pass: SecureGatePass,
                            back: Int, length: Int) -> Result<CGRect, BehindCaret.BoundsMiss> {
         guard pass.isValid(for: field), Int(bitPattern: UInt(CFHash(element))) == field.elementHash else {
@@ -148,10 +167,18 @@ extension ContextReader {
         guard let current = client.range(element, AXName.selectedTextRange) else { return .failure(.noCaret) }
         guard current.length == 0 else { return .failure(.notCollapsed) }
         let location = current.location - back
-        guard location >= 0, length > 0,
-              let raw = client.bounds(element, location: location, length: length) else { return .failure(.noBounds) }
-        guard let usable = BehindCaret.usableWordRect(raw) else { return .failure(.unusable) }
+        guard location >= 0, length > 0 else { return .failure(.noBounds) }
+        let raw = client.bounds(element, location: location, length: length)
         let screenHeight = CGDisplayBounds(CGMainDisplayID()).height
+        if let usable = BehindCaret.usableWordRect(raw), BehindCaret.fitsWord(usable, characters: length) {
+            return .success(CaretMath.flipToAppKit(usable, primaryScreenHeight: screenHeight))
+        }
+        // Chromium answers for the field with nothing or the whole box, but its text pieces know.
+        if let piece = BehindCaret.usableWordRect(client.pieceBounds(element, location: location, length: length)),
+           BehindCaret.fitsWord(piece, characters: length) {
+            return .success(CaretMath.flipToAppKit(piece, primaryScreenHeight: screenHeight))
+        }
+        guard let usable = BehindCaret.usableWordRect(raw) else { return .failure(raw == nil ? .noBounds : .unusable) }
         return .success(CaretMath.flipToAppKit(usable, primaryScreenHeight: screenHeight))
     }
 

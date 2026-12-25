@@ -144,7 +144,7 @@ public final class TextCalibrationProbe: Sendable {
         let stripCG = CGRect(x: strip.minX, y: primaryHeight - strip.maxY, width: strip.width, height: strip.height)
         let anchorCG = CGPoint(x: anchor.x, y: primaryHeight - anchor.y)
 
-        guard let content = try? await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: true)
+        guard let content = await ScreenCapture.content()
         else { DrawDebugLog.note("\(label) skipped: no shareable content"); return nil }
         let infos = content.windows.map {
             WindowInfo(id: $0.windowID, pid: $0.owningApplication?.processID ?? -1, frame: $0.frame,
@@ -172,7 +172,7 @@ public final class TextCalibrationProbe: Sendable {
         config.showsCursor = false
         config.capturesAudio = false
         guard !IsSecureEventInputEnabled(),
-              let image = try? await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config),
+              let image = await ScreenCapture.image(filter, config),
               let gray = grayscale(image)
         else { DrawDebugLog.note("\(label) skipped: capture failed"); return nil }
         return CapturedStrip(image: image, gray: gray, inside: inside,

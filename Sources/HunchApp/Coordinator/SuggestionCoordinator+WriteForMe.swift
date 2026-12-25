@@ -26,6 +26,13 @@ extension SuggestionCoordinator {
     /// Asks the focus tracker for a read now (the next context arrives through `handle`).
     func requestContextNow() { requestFreshContext() }
 
+    /// Asks for a read now that arrives even when the field is unchanged since the last one: for a
+    /// caller waiting on a read taken after some moment (dictation's insert).
+    func requestFreshReadNow() {
+        keylessText.noteOwnInsert()  // dictation's text may be in without a read while it held the field
+        requestForcedContext()
+    }
+
     /// The newest suggestion request id: a write on the shared model runs as this id, so it is the
     /// newest job there until the user types again.
     var currentRequestID: RequestID { session.newestRequestID }
@@ -43,7 +50,8 @@ extension SuggestionCoordinator {
             surface: policy.omitSurfaceContext ? .unknown : context.metadata.surface,
             globalInstructions: instructions.isEmpty ? nil : instructions,
             appInstructions: SuggestionRequestBuilder.placeInstructions(
-                policy: policy, threadTone: tone.reading.tone, styled: false),
+                policy: policy, threadTone: tone.reading.tone,
+                officialForm: officialForm(for: context, screen: excerpt).isOfficial, styled: false),
             aboutWriter: settings.usePersonalInfo && policy.personalInfoAllowed
                 ? Self.aboutWriter(aboutMe: settings.aboutMe) : nil,
             preferredLanguages: InputMethodState.shared.promptLanguages,

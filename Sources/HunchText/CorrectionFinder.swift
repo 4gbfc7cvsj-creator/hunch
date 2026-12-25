@@ -16,6 +16,9 @@ public struct CorrectionProposal: Sendable, Equatable {
     public var deleteCount: Int
     /// The whitespace/punctuation after the word, re-typed after the replacement.
     public var trailing: String
+    /// The word is inside quotes and Fix quotes is off (`CorrectionFinder.flagsQuotes`): never fixed, only
+    /// underlined.
+    public var quoted = false
 
     public init(misspelled: String, replacement: String, deleteCount: Int, trailing: String) {
         self.misspelled = misspelled
@@ -84,10 +87,15 @@ public struct AmbiguousTypo: Sendable, Equatable {
     /// candidates are its rivals. They cost the same (no keyboard slip prior), and a close call is
     /// left as typed rather than offered.
     public var confusable = false
+    /// A common word spelled right, questioned only as a slip for another ("went" for "sent"): changed on a
+    /// clear margin, and on a close call neither offered nor underlined.
+    public var spelledRight = false
     /// The word starts a sentence (and Auto-capitalization is on): whatever fix goes in gets a capital
     /// first letter ("ye" → "Yes"). The candidates stay as typed-case for scoring; `JointChoice.resolve`
     /// and the menu apply this. The typed word, kept for undo, is never changed.
     public var capitalizesFirst = false
+    /// Inside quotes with Fix quotes off, as in `CorrectionProposal.quoted`.
+    public var quoted = false
     /// `word` as it goes into the text.
     public func cased(_ word: String) -> String { capitalizesFirst ? CapitalFix.capitalizingFirst(word) : word }
 
@@ -260,6 +268,8 @@ public struct CorrectionFinder: Sendable {
     public var fixesCapitals = false
     /// Words inside quotes stay as typed (quotes are literal). Off: quoted words are fixed like any.
     public var leavesQuotes = true
+    /// With `leavesQuotes`: a wrong word inside quotes is found all the same, and flagged `quoted`.
+    public var flagsQuotes = false
     /// Strength Light: only what the system spell checker alone is sure of. A word with several
     /// possible fixes (the model would choose), two-letter words, real-word slips, confused words, timed
     /// swaps and multi-word regroupings are all left alone, so nothing ever needs the model. Punctuation, capital and text
@@ -270,6 +280,11 @@ public struct CorrectionFinder: Sendable {
     /// of these is within reach. Set on a copy per call. Nil: every learned word is equal. All
     /// learned words still count as spelled right (`knownWords`, the spell checker).
     public var learnedHere: Set<String>?
+    /// A learned word doesn't beat a likelier everyday word (measured:
+    /// `docs/features/quality-tests-results-20261222.md`). Off: the nearest learned word is always the
+    /// fix. On: one of up to three letters is never offered ("saing" → "ing"), and when the system's confident fix is an everyday
+    /// word at least as near, the model chooses between the two, the everyday word by default.
+    public var learnedMustCompete = true
 
     public init(spellChecker: any SpellChecking, suggester: any CorrectionSuggesting,
                 languages: [String], knownWords: Set<String>,
@@ -315,9 +330,17 @@ public struct CorrectionFinder: Sendable {
         return FixConfidence.of(typed: typed, fixed: fixed, isEveryday: isCommonWord, isLearned: { knownLower.contains($0) })
     }
 
+    /// Strong: an unsure fix isn't made as the word is finished; the word stays as typed and the reread at the
+    /// pause decides. The user's own Text Replacements always go in at once.
+    public func waitsForReread(typed: String, fixed: String) -> Bool {
+        confidence(typed: typed, fixed: fixed) == .unsure && textReplacements.replacement(for: typed) != fixed
+    }
+
+    /// The fix to offer at the caret. None for a word `flagsQuotes` found inside quotes: that one is only
+    /// ever underlined, by callers that look at `finding`.
     public func proposal(before: String) -> CorrectionProposal? {
-        if case .fix(let proposal) = finding(before: before, deferAmbiguous: false) { return proposal }
-        return nil
+        guard case .fix(let proposal) = finding(before: before, deferAmbiguous: false), !proposal.quoted else { return nil }
+        return proposal
     }
 
     /// Most candidates the model is asked to choose among (the typed word is scored besides).
@@ -328,6 +351,20 @@ public struct CorrectionFinder: Sendable {
     /// being fixed with the first guess. Two-letter words are checked then too, and are always
     /// ambiguous: the model also scores the word as typed, so "ui" or "js" stays.
     public func finding(before: String, deferAmbiguous: Bool) -> CorrectionFinding? {
+        let found = anyFinding(before: before, deferAmbiguous: deferAmbiguous)
+        guard leavesQuotes, flagsQuotes, let found, let (stripped, token, _) = Self.lastWord(before),
+              Self.insideQuote(String(stripped.dropLast(token.count))) else { return found }
+        switch found {
+        case .fix(var p):
+            p.quoted = true
+            return .fix(p)
+        case .ambiguous(var t):
+            t.quoted = true
+            return .ambiguous(t)
+        }
+    }
+
+    private func anyFinding(before: String, deferAmbiguous: Bool) -> CorrectionFinding? {
         let guarded = keepingManualNames(
             Self.keepingNames(Self.keepingNegation(untimedFinding(before: before, deferAmbiguous: deferAmbiguous))),
             before: before)
@@ -615,7 +652,7 @@ public struct CorrectionFinder: Sendable {
         if ManualCapital.isName(token, before: stripped.dropLast(token.count)), isRealAsTyped(token) { return nil }
         // Quotes are literal: a word inside quotes, still open or just closed, stays as typed (the
         // user, 2026-12-04; Strong leaves quoted text alone too).
-        if leavesQuotes, Self.insideQuote(String(before.dropLast(trailing.count).dropLast(token.count))) { return nil }
+        if leavesQuotes, !flagsQuotes, Self.insideQuote(String(before.dropLast(trailing.count).dropLast(token.count))) { return nil }
         // Links, paths, identifiers, code, abbreviations...: no fix path touches them (`NeverTouch`).
         if NeverTouch.insideCode(before) || NeverTouch.kind(of: NeverTouch.lastChunk(of: stripped)) != nil { return nil }
         if leavesShorthand, ChatShorthand.contains(token) { return nil }
@@ -789,7 +826,8 @@ public struct CorrectionFinder: Sendable {
         let suggested = suggester.correction(for: word, context: stripped, languages: languages)
 
         let replacement: String
-        if let learned = learnedCandidate(for: word) {
+        if let learned = learnedCandidate(for: word),
+           !(learnedMustCompete && everydayAsNear(suggested, as: learned, to: word)) {
             replacement = learned
         } else if let suggested, let cased = acceptable(suggested, for: word, token: token) {
             replacement = cased
@@ -817,9 +855,15 @@ public struct CorrectionFinder: Sendable {
                                            deleteCount: token.count + trailing.count, trailing: trailing))
         }
         let short = onlyModel || word.filter(\.isLetter).count < 3
-        if !short, let learned = learnedCandidate(for: word) { return fix(learned) }
+        let learnedNear = short ? nil : learnedCandidate(for: word)
+        if !learnedMustCompete, let learned = learnedNear { return fix(learned) }
         let options = suggester.options(for: word, context: stripped, languages: languages)
         let confident = options.confident.flatMap { acceptable($0, for: word, token: token) }
+        var learnedRival: String?
+        if let learned = learnedNear {
+            guard let confident, everydayAsNear(confident, as: learned, to: word) else { return fix(learned) }
+            if confident.lowercased() != learned.lowercased() { learnedRival = learned }
+        }
         let guesses = options.guesses.filter { EditDistance.isPlausibleGuess($0, for: word) }
             .compactMap { acceptable($0, for: word, token: token) }
         let edits = editCandidates(for: word)
@@ -839,7 +883,7 @@ public struct CorrectionFinder: Sendable {
             // ("thnk": think or thank), or is a word the user often mistypes; then the model
             // chooses, the confident fix by default (a repeat of a kept fix: that fix).
             let cost = personalCost(confident)
-            var rivals: [String] = []
+            var rivals: [String] = learnedRival.map { [$0] } ?? []
             for t in troubleCased where t.word.lowercased() != confident.lowercased() { rivals.append(t.word) }
             for r in guesses + (edits + twoSlips).map({ Self.matchCase($0, to: token, keepCapitals: fixesCapitals) }) {
                 let lower = r.lowercased()
@@ -916,10 +960,12 @@ public struct CorrectionFinder: Sendable {
         var candidates = editCandidates(for: word).filter { Self.plausibleRealWordSlip(typed: word, meant: $0) }
         if common { candidates = candidates.filter(isEverydayWord) }
         guard !candidates.isEmpty else { return nil }
-        return AmbiguousTypo(misspelled: token,
-                             candidates: candidates.prefix(Self.maxCandidates).map { Self.matchCase($0, to: token, keepCapitals: fixesCapitals) },
-                             fallback: nil, deleteCount: token.count + trailing.count, trailing: trailing,
-                             margin: common ? Self.realWordMargin : Self.strictMargin)
+        var typo = AmbiguousTypo(misspelled: token,
+                                 candidates: candidates.prefix(Self.maxCandidates).map { Self.matchCase($0, to: token, keepCapitals: fixesCapitals) },
+                                 fallback: nil, deleteCount: token.count + trailing.count, trailing: trailing,
+                                 margin: common ? Self.realWordMargin : Self.strictMargin)
+        typo.spelledRight = common
+        return typo
     }
 
     /// "Fix commonly confused words" (`ConfusedWords`): the model may swap a word for a rival in its
@@ -1548,10 +1594,18 @@ public struct CorrectionFinder: Sendable {
         return nearestLearned(to: word, among: knownLower)
     }
 
+    /// `suggested` is an everyday word at least as near to `word` as `learned` is.
+    private func everydayAsNear(_ suggested: String?, as learned: String, to word: String) -> Bool {
+        guard let near = suggested?.lowercased(), isEverydayWord?(near) ?? false else { return false }
+        return EditDistance.osa(word, near) <= EditDistance.osa(word, learned.lowercased())
+    }
+
     private func nearestLearned(to word: String, among words: Set<String>) -> String? {
         let limit = word.count <= 4 ? 1 : 2
         var best: (lower: String, distance: Int)?
         for lower in words where abs(lower.count - word.count) <= limit {
+            // Kept out before picking the nearest, so a fragment never hides a longer learned word.
+            if learnedMustCompete, lower.count <= 3 { continue }
             let d = EditDistance.osa(word, lower)
             guard d >= 1, d <= limit else { continue }
             if let b = best {

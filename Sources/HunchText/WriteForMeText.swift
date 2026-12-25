@@ -413,11 +413,15 @@ public enum DraftGaps {
 
 /// Tidies model output into text that can go straight into the field.
 public enum DraftCleanup {
-    public static func clean(_ raw: String, mode: WriteMode, shape: WriteShape) -> String {
+    /// `source` is what the user gave (`WriteRequest.source`): what they wrote themselves stays. Only what a
+    /// model adds around a draft goes.
+    public static func clean(_ raw: String, mode: WriteMode, shape: WriteShape, source: String) -> String {
+        // On a write the source is an instruction, so its look says nothing about the draft's.
+        let original = mode == .write ? "" : source.trimmingCharacters(in: .whitespacesAndNewlines)
         var text = raw.replacingOccurrences(of: "\r\n", with: "\n")
         text = text.trimmingCharacters(in: .whitespacesAndNewlines)
         // A Markdown fence around the whole draft.
-        if text.hasPrefix("```") {
+        if text.hasPrefix("```"), !original.hasPrefix("```") {
             var lines = text.components(separatedBy: "\n")
             lines.removeFirst()
             if let last = lines.last, last.trimmingCharacters(in: .whitespaces).hasPrefix("```") { lines.removeLast() }
@@ -426,22 +430,13 @@ public enum DraftCleanup {
         // A preface line such as "Here's a draft:" or "Sure! Here is the polished text:".
         if let firstBreak = text.firstIndex(of: "\n") {
             let first = text[..<firstBreak].trimmingCharacters(in: .whitespaces)
-            let lower = first.lowercased()
-            let preface = ["here's", "here is", "sure", "certainly", "of course", "okay", "ok,"]
-            // Narration that ends in the hand-off (crunch job 91, Qwen3 1.7B): "I'll reply to Mom's message with a
-            // polite and professional response. Here's the reply:". Only as the line's ending: "Sam, here's the
-            // draft agenda for Friday:" opens a real email (code-review-3 P2-6).
-            let flat = lower.replacingOccurrences(of: "\u{2019}", with: "'")
-            let handOff = ["here's the reply", "here is the reply", "here's the draft", "here is the draft",
-                           "here's the response", "here is the response", "here's the message", "here is the message",
-                           "here's my reply", "here is my reply"]
-            if first.hasSuffix(":"), preface.contains(where: { flat.hasPrefix($0) })
-                || handOff.contains(where: { flat.hasSuffix($0 + ":") }) {
+            if isPreface(first, source: source) {
                 text = String(text[firstBreak...]).trimmingCharacters(in: .whitespacesAndNewlines)
             }
         }
         // A label in front of the draft ("Reply: Sounds good"), never part of the message (job 91).
         for label in ["Reply:", "Response:", "Draft:", "Me:", "My reply:"] where text.hasPrefix(label) {
+            if original.lowercased().hasPrefix(label.lowercased()) { break }
             let rest = text.dropFirst(label.count).trimmingCharacters(in: .whitespaces)
             if !rest.isEmpty { text = rest }
             break
@@ -455,12 +450,13 @@ public enum DraftCleanup {
         }
         // Quotation marks around the whole draft.
         let pairs: [(Character, Character)] = [("\"", "\""), ("\u{201C}", "\u{201D}"), ("「", "」")]
-        for (open, close) in pairs where text.count > 2 && text.first == open && text.last == close {
+        let wasQuoted = original.first.map { "\"\u{201C}「".contains($0) } ?? false
+        for (open, close) in pairs where !wasQuoted && text.count > 2 && text.first == open && text.last == close {
             let inner = text.dropFirst().dropLast()
             if !inner.contains(open) && !inner.contains(close) { text = String(inner) }
         }
-        // Markdown bold markers the field would show literally.
-        text = text.replacingOccurrences(of: "**", with: "")
+        // Markdown bold markers the field would show literally ("2**3" in the user's own text stays).
+        if !source.contains("**") { text = text.replacingOccurrences(of: "**", with: "") }
         // At most one blank line between paragraphs, no trailing spaces.
         let lines = text.components(separatedBy: "\n").map { line -> String in
             var l = line
@@ -474,6 +470,35 @@ public enum DraftCleanup {
         }
         return out.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
     }
+
+    /// A draft's first line that only hands the draft over ("Sure! Here is the polished text:"), not one of
+    /// its own ("Here's what we decided:" over a list). A line the source opens with is the user's.
+    static func isPreface(_ line: String, source: String) -> Bool {
+        guard line.hasSuffix(":") else { return false }
+        let words = DictationText.tokens(line)
+        let opening = DictationText.tokens(String(source.prefix(line.count * 2 + 40))).prefix(words.count + 4)
+        if !words.isEmpty, Double(words.filter(opening.contains).count) >= Double(words.count) * 0.7 { return false }
+        // Narration that ends in the hand-off (crunch job 91, Qwen3 1.7B): "I'll reply to Mom's message with a
+        // polite and professional response. Here's the reply:". Only as the line's ending: "Sam, here's the
+        // draft agenda for Friday:" opens a real email (code-review-3 P2-6).
+        let flat = line.lowercased().replacingOccurrences(of: "\u{2019}", with: "'")
+        let things = ["the reply", "the draft", "the response", "the message", "my reply"]
+        if things.contains(where: { flat.hasSuffix("here's \($0):") || flat.hasSuffix("here is \($0):") }) { return true }
+        var rest = words[...]
+        while let w = rest.first, ["sure", "certainly", "of", "course", "okay", "ok", "absolutely"].contains(w) {
+            rest = rest.dropFirst()
+        }
+        if rest.isEmpty { return !words.isEmpty }
+        if ["here you go", "here it is"].contains(rest.joined(separator: " ")) { return true }
+        guard rest.first == "heres" || rest.starts(with: ["here", "is"]) else { return false }
+        // What it hands over, named right away.
+        return rest.prefix(6).contains { handedOver.contains($0) }
+    }
+
+    private static let handedOver: Set<String> = [
+        "draft", "version", "reply", "response", "message", "email", "text", "prompt", "polished", "revised",
+        "rewritten", "corrected", "improved", "edited", "cleaned", "translation", "rewrite", "revision",
+    ]
 }
 
 /// Word-level difference between a text and its polished version: the parts of the new text that

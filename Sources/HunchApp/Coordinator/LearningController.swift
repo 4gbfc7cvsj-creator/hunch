@@ -442,6 +442,9 @@ final class LearningController {
     /// unavailable); learning then stays in memory and never overwrites the file.
     var isReadOnly: Bool { get async { await service.loadState.isReadOnly } }
 
+    /// The key is damaged: unlike a locked one, only Delete All gets learning to save again.
+    var isKeyDamaged: Bool { get async { await service.loadState == .readOnlyKeyDamaged } }
+
     /// Saves pending changes (app quit).
     func flush() async { await service.flush() }
 

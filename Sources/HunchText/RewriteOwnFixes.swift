@@ -127,6 +127,21 @@ public struct AsTypedTarget: Sendable, Equatable {
         self.current = current
         self.placed = placed
     }
+
+    /// A change on the as-typed text, on the text the field holds; nil when it reaches into an own fix.
+    public func onCurrent(_ edit: RewriteEdit) -> RewriteEdit? {
+        var shift = 0
+        for p in placed {
+            if p.typedRange.upperBound <= edit.range.lowerBound {
+                shift += p.fix.range.count - p.typedRange.count
+            } else if p.typedRange.lowerBound < edit.range.upperBound {
+                return nil
+            }
+        }
+        var moved = edit
+        moved.range = (edit.range.lowerBound + shift)..<(edit.range.upperBound + shift)
+        return moved
+    }
 }
 
 /// One change of a pass on the field as it is now.
@@ -472,7 +487,7 @@ public enum RewriteOwnFixes {
         func takeBack(_ fix: OwnFix) -> Bool {
             kept == .revert || notAWord(fix) || typedRealWord(fix) || typedTerm(fix) || unsure(fix)
         }
-        guard arbitrated.contains(.keptTyped) || placed.contains(where: { takeBack($0.fix) }) else { return out }
+        guard arbitrated.contains(.keptTyped) || placed.contains(where: { takeBack($0.fix) }) else { return keepingPronounI(out) }
         let covered = Set(groups.flatMap(\.fixes))
         let keptTyped = keptAsTyped(typed, revised: revised, options: options)
         for i in placed.indices where !covered.contains(i) && keptTyped.contains(i) {
@@ -488,7 +503,20 @@ public enum RewriteOwnFixes {
             out.append(OwnFixEdit(edit: RewriteEdit(range: p.fix.range, original: p.fix.fixed, replacement: p.fix.typed, kind: .word),
                                   typed: p.fix.typed, replacesFixes: p.fix.id.map { [$0] } ?? [], revertsFix: true))
         }
-        return out.sorted { $0.edit.range.lowerBound < $1.edit.range.lowerBound }
+        return keepingPronounI(out.sorted { $0.edit.range.lowerBound < $1.edit.range.lowerBound })
+    }
+
+    /// The changes with every "I" in the field kept: a fix over more than one word ("wehn i" → "When I") is sent
+    /// as typed, so the model's copy, or taking the fix back, could bring its "i" back.
+    private static func keepingPronounI(_ edits: [OwnFixEdit]) -> [OwnFixEdit] {
+        edits.compactMap { e in
+            let kept = FieldRewrite.keepingPronounI(original: e.edit.original, replacement: e.edit.replacement)
+            guard kept != e.edit.replacement else { return e }
+            guard kept != e.edit.original else { return nil }
+            var fixed = e
+            fixed.edit.replacement = kept
+            return fixed
+        }
     }
 
     /// Words of the sentence after a disputed word that go with each reading.

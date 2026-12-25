@@ -31,7 +31,7 @@ public struct FileKeyProvider: KeyProviding {
         let fm = FileManager.default
         if fm.fileExists(atPath: url.path) {
             let data = try Data(contentsOf: url)
-            guard data.count == 32 else { throw CocoaError(.fileReadCorruptFile) }
+            guard data.count == 32 else { throw KeyProviderError.damaged }
             return SymmetricKey(data: data)
         }
         guard let legacy, !fm.fileExists(atPath: markerURL.path) else { throw KeyProviderError.notFound }

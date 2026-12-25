@@ -7,10 +7,10 @@ import Testing
 /// Opt-in: writes the intro video's effect frames. Each effect's letters are the overlay's own drawing
 /// (`GhostOverlayPresenter.snapshot`) at 60 frames a second on a clear background; its particles are
 /// planned the way `ParticleEmitter` does and written to `manifest.json` for the video page to draw.
-/// Run with `GHOSTTYPE_INTRO_FRAMES=<folder> swift test --filter IntroVideoFrames` (see
+/// Run with `HUNCH_INTRO_FRAMES=<folder> swift test --filter IntroVideoFrames` (see
 /// `scripts/intro-video/make.sh`); skipped otherwise.
 @Suite struct IntroVideoFrames {
-    static let folder = ProcessInfo.processInfo.environment["GHOSTTYPE_INTRO_FRAMES"]
+    static let folder = ProcessInfo.processInfo.environment["HUNCH_INTRO_FRAMES"]
 
     static let fps = 60.0
     static let fontSize: CGFloat = 26
@@ -20,16 +20,16 @@ import Testing
     static let padding: CGFloat = 2
     /// Suggestion strength (Settings → Appearance; 0.5 is the default): stronger, so the colors read on video.
     static let strength = 0.75
-    /// The effects beat: the same typed words, a new suggestion per effect. Paws has no color of its
-    /// own (its letters match the text), so it is drawn once per theme in that theme's text color;
-    /// its dot in the video takes the calico orange.
-    static let shots: [(style: PopInAnimation, text: String, name: String, ink: StoredColor?)] = [
-        (.paws, "light on its feet.", "paws-dark", StoredColor(hex: 0xECECF1)),
-        (.paws, "light on its feet.", "paws-light", StoredColor(hex: 0x1C1C21)),
-        (.decode, "like a simulation.", "decode", nil),
-        (.neon, "electric tonight.", "neon", nil),
-        (.wisteria, "like spring again.", "wisteria", nil),
+    /// The effects beat: the same typed words, a new suggestion per effect. Each is drawn once per
+    /// theme, in the color the effect settles in there. Paws has none of its own (its letters match the
+    /// text): it takes that theme's text color, and its dot in the video the calico orange.
+    static let shots: [(style: PopInAnimation, text: String, name: String)] = [
+        (.paws, "light on its feet.", "paws"),
+        (.cyberpunk, "like the future.", "cyberpunk"),
+        (.decode, "like a simulation.", "matrix"),
+        (.neon, "electric tonight.", "neon"),
     ]
+    static func textColor(onLight: Bool) -> StoredColor { StoredColor(hex: onLight ? 0x1C1C21 : 0xECECF1) }
 
     struct Particle: Codable {
         var shape: String
@@ -95,15 +95,19 @@ import Testing
         let unit = Double(max(0.8, min(2, Self.fontSize / 13)))
         var shots: [Shot] = []
 
-        for (k, shot) in Self.shots.enumerated() {
+        let all = Self.shots.flatMap { shot in [false, true].map { (shot, $0) } }
+        for (k, (shot, onLight)) in all.enumerated() {
             let r = PopInRecipe.preset(shot.style)
             let text = shot.text
-            let c = try #require(shot.ink ?? AppearanceSettings(animation: shot.style).effectColor)
+            let own = AppearanceSettings(animation: shot.style).effectColor(onLight: onLight)
+            let c = own ?? Self.textColor(onLight: onLight)
             let ink = NSColor(srgbRed: c.red, green: c.green, blue: c.blue, alpha: Self.strength)
             let calico = PopIn.pawColors[0]
-            let dot = shot.ink == nil ? [c.red, c.green, c.blue]
+            let dot = own != nil ? [c.red, c.green, c.blue]
                 : [Double(calico.red), Double(calico.green), Double(calico.blue)]
-            let name = shot.name
+            let name = shot.name + (onLight ? "-light" : "-dark")
+            // Clear, but still light or dark: the overlay picks its colors by the field behind it.
+            let field = NSColor(srgbRed: onLight ? 1 : 0, green: onLight ? 1 : 0, blue: onLight ? 1 : 0, alpha: 0)
             let sub = dir.appendingPathComponent(name)
             try fm.createDirectory(at: sub, withIntermediateDirectories: true)
 
@@ -114,7 +118,7 @@ import Testing
             for i in 0..<frames {
                 let rep = try #require(GhostOverlayPresenter.snapshot(
                     text, recipe: r, elapsed: Double(i) / Self.fps, fontSize: Self.fontSize, color: ink,
-                    background: .clear, scale: Self.scale))
+                    background: field, scale: Self.scale))
                 size = rep.size
                 let png = try #require(rep.representation(using: .png, properties: [:]))
                 try png.write(to: sub.appendingPathComponent(String(format: "%04d.png", i)))
@@ -125,7 +129,7 @@ import Testing
             let lineHeight = ceil(font.ascender - font.descender) + Self.padding * 2
             let margin = Double(PopIn.margin(r, unit: unit, size: CGSize(width: textWidth, height: lineHeight)))
 
-            var rng = Seeded(state: 0xC0FFEE &+ UInt64(k))
+            var rng = Seeded(state: 0xC0FFEE &+ UInt64(k / 2))
             var particles: [Particle] = []
             if r.particlesOn, !r.particleShapes.isEmpty {
                 let rate = PopIn.sweepRate(r, characters: text.count)

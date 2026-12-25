@@ -14,8 +14,8 @@ struct WelcomePage: View {
             PageHeader(
                 art: .appIcon, title: "Welcome to Hunch",
                 message: "Hunch predicts what you\u{2019}ll type next, polishes your drafts and turns speech "
-                    + "into text, in almost any app. It runs on AI models on this Mac, so nothing you type or say "
-                    + "leaves it. Choose the models to download to get started.")
+                    + "into text, in almost any app. The AI runs on this Mac, so your words stay here. "
+                    + "Choose the models to download to get started.")
             HStack(alignment: .top, spacing: 14) {
                 ModelPickSection(
                     title: "Language model", symbol: "text.cursor",
@@ -184,7 +184,7 @@ struct PermissionsPage: View {
         switch kind {
         case .accessibility: "Read the text you\u{2019}re typing and where the cursor is."
         case .inputMonitoring: "See Tab and the other shortcuts that accept suggestions."
-        case .screenRecording: "Read text near the cursor for better suggestions (Screen Awareness)."
+        case .screenRecording: "Read text near the cursor for better suggestions (Screen awareness)."
         case .microphone: "Hear you while you dictate."
         }
     }

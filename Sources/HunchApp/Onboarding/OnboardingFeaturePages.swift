@@ -109,6 +109,13 @@ struct WriteForMePage: View {
         Alex
         """
 
+    /// The voice instruction shortcut, while pressing it does something.
+    private var voiceShortcut: String? {
+        let s = settings.settings
+        guard s.experimentalVoiceInstructions, s.dictation.enabled else { return nil }
+        return s.voiceInstruction.shortcut?.displayName
+    }
+
     var body: some View {
         VStack(spacing: 14) {
             PageHeader(
@@ -132,6 +139,10 @@ struct WriteForMePage: View {
                     .foregroundStyle(Color.secondary.opacity(0.6))
                     .padding(.bottom, 3)
                 ExampleBubble(label: "Hunch writes", text: Self.draft, highlighted: true)
+            }
+            if let voice = voiceShortcut {
+                Text("Rather talk? Press \(voice) and say it instead.")
+                    .font(.caption).foregroundStyle(.secondary)
             }
         }
     }
@@ -173,15 +184,18 @@ private extension View {
 
 struct DictationPage: View {
     let model: OnboardingModel
+    /// A fixed demo time instead of the running loop (snapshots only).
+    var frozen: Double?
 
     private var micGranted: Bool { model.permissions.isGranted(.microphone) }
 
     var body: some View {
-        VStack(spacing: 18) {
+        VStack(spacing: 14) {
             PageHeader(
                 art: .symbol("waveform"), title: "Dictation",
-                message: "Press the shortcut and speak; press it again when you\u{2019}re done, or hold it while you "
-                    + "talk. Hunch writes down what you said, tidies it up and puts it at the cursor.")
+                message: "Press the shortcut, speak, and press it again when you\u{2019}re done, or hold it while "
+                    + "you talk. Hunch tidies up what you said.")
+            DictationDemoView(appearance: model.settings.settings.appearance, frozen: frozen)
             TourCard {
                 ShortcutRow(title: "Start or stop dictation", chord: model.settings.bind(\.dictation.shortcut))
                 Divider().padding(.leading, 14)
@@ -198,6 +212,9 @@ struct DictationPage: View {
                       systemImage: "exclamationmark.triangle.fill")
                     .font(.caption).foregroundStyle(.orange)
             }
+            Text("Want replies read aloud and answered by voice? Try Voice conversation (experimental) in "
+                 + "Settings \u{2192} Dictation.")
+                .font(.caption).foregroundStyle(.secondary)
         }
     }
 
@@ -211,7 +228,7 @@ struct DictationPage: View {
            case .downloading(let fraction, _) = row.state {
             return "\(row.name) is downloading (\(Int((fraction * 100).rounded()))%)."
         }
-        return "None yet. Pick one on the first page or later in Settings \u{2192} Model."
+        return "None yet. Pick one on the first page or later in Settings \u{2192} Models."
     }
 
     private func statusRow<Action: View>(done: Bool, title: String, detail: String,
@@ -233,9 +250,55 @@ struct DictationPage: View {
     }
 }
 
+// MARK: Macros
+
+/// The Macros switch (the same one as Settings → Macros) with a live demo above it.
+struct MacrosPage: View {
+    let settings: SettingsModel
+    /// A fixed demo example instead of the running loop (snapshots only).
+    var frozen: Int?
+
+    private var macros: MacroSettings { settings.settings.macros }
+
+    var body: some View {
+        VStack(spacing: 14) {
+            PageHeader(
+                art: .symbol("slash.circle"), title: "Quick answers as you type",
+                message: "Type a slash and a sum, a date or a conversion. Tab puts the answer in its place.")
+            MacrosDemoView(settings: macros, frozen: frozen)
+            TourCard {
+                HStack {
+                    Text("Macros")
+                    Spacer()
+                    Toggle("Macros", isOn: settings.bind(\.macros.enabled))
+                        .labelsHidden().toggleStyle(.switch).controlSize(.small)
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 4)
+                Divider().padding(.horizontal, 14)
+                example("Your own snippets", "Save text you type a lot under a short name.")
+                example("Quick edits", "Type /fix or /shorter after a paragraph to rewrite it.")
+                example("GIFs, synonyms and map links", "Type /gif, /syn or /map and what you\u{2019}re looking for.")
+            }
+            Text("Add snippets and change the slash in Settings \u{2192} Macros.")
+                .font(.caption).foregroundStyle(.secondary)
+        }
+    }
+
+    private func example(_ title: String, _ detail: String) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(title)
+            Text(detail).font(.caption).foregroundStyle(.secondary)
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 5)
+        .opacity(macros.enabled ? 1 : 0.55)
+    }
+}
+
 // MARK: Appearance
 
-/// The Appearance pane's preview and effects, as a grid of chips.
+/// The Appearance pane's preview and its effect tiles, five in a row.
 struct AppearancePage: View {
     let settings: SettingsModel
     @State private var replay = 0
@@ -251,10 +314,11 @@ struct AppearancePage: View {
             AppearancePreview(appearance: appearance, replay: replay)
                 .onTapGesture { replay += 1 }
                 .frame(maxWidth: .infinity)
-                .background(RoundedRectangle(cornerRadius: 10).fill(Color(nsColor: .controlBackgroundColor)))
-                .clipShape(RoundedRectangle(cornerRadius: 10))
-            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 4), spacing: 8) {
-                ForEach(Self.effects, id: \.self) { style in chip(style) }
+                .clipShape(RoundedRectangle(cornerRadius: 6))
+            EffectsGrid(styles: Self.effects, selected: appearance.animation, appearance: appearance,
+                        tileMinWidth: 110, returnSelects: false) { style in
+                settings.set(\.appearance.animation, to: style)
+                replay += 1
             }
             Picker("Color", selection: settings.bind(\.appearance.color)) {
                 Text("Follow effect").tag(SuggestionColorChoice.followEffect)
@@ -266,26 +330,6 @@ struct AppearancePage: View {
             .frame(maxWidth: 460)
             .onChange(of: appearance.color) { replay += 1 }
         }
-    }
-
-    private func chip(_ style: PopInAnimation) -> some View {
-        let selected = appearance.animation == style
-        return Button {
-            settings.set(\.appearance.animation, to: style)
-            replay += 1
-        } label: {
-            Text(AppearancePane.name(style))
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 6)
-                .background(RoundedRectangle(cornerRadius: 7)
-                    .fill(selected ? Color.accentColor.opacity(0.15) : Color(nsColor: .controlBackgroundColor)))
-                .overlay(RoundedRectangle(cornerRadius: 7)
-                    .strokeBorder(selected ? Color.accentColor : Color.primary.opacity(0.1), lineWidth: selected ? 1.5 : 1))
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .help(AppearancePane.blurb(style))
-        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 }
 
@@ -347,6 +391,11 @@ struct DonePage: View {
                 art: .symbol("checkmark.circle"), title: "You\u{2019}re all set",
                 message: "Start typing in any app. Hunch\u{2019}s menu bar icon has a quick on/off switch, and "
                     + "everything here can be changed in Settings.")
+            if model.settings.settings.addAppsAutomatically {
+                Text("The first time Hunch helps in a new app, a small card lets you turn it off there.")
+                    .font(.callout).foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+            }
             Button("Open Settings") { model.openSettings() }
             if let download = model.downloadSummary, !download.failed {
                 Text("Your models keep downloading after you close this window.")
@@ -368,7 +417,7 @@ struct AutocorrectPage: View {
 
     private var switches: AutocorrectDemo.Switches {
         AutocorrectDemo.Switches(
-            suggestCorrections: s.autocorrectEnabled, applyAutomatically: s.autocorrectFixAutomatically,
+            suggestCorrections: s.autocorrectEnabled, action: s.autocorrectAction,
             capitalization: s.autocorrectCapitalization, punctuation: s.fixPunctuation,
             confusedWords: s.autocorrectFixConfusedWords, allowChatShorthand: s.autocorrectLeaveChatShorthand)
     }
@@ -377,14 +426,23 @@ struct AutocorrectPage: View {
         VStack(spacing: 14) {
             PageHeader(
                 art: .symbol("textformat.abc.dottedunderline"), title: "Autocorrect that gets it",
-                message: "It reads the sentence, not just the word. Choose what it fixes.")
+                message: "Hunch reads the whole sentence, not just the word. Choose what it fixes.")
             AutocorrectDemoView(switches: switches, frozen: frozen)
             // Fixed height, so the demo above stays put when the rows below come and go.
             VStack(spacing: 0) {
                 TourCard {
                     row(AutocorrectCopy.suggestTitle, AutocorrectCopy.suggestInfo, \.autocorrectEnabled)
                     if s.autocorrectEnabled {
-                        row(AutocorrectCopy.automaticTitle, AutocorrectCopy.automaticInfo, \.autocorrectFixAutomatically)
+                        HStack {
+                            SettingLabel(AutocorrectCopy.actionTitle, info: AutocorrectCopy.actionInfo)
+                            Spacer()
+                            Picker(AutocorrectCopy.actionTitle, selection: settings.bind(\.autocorrectAction)) {
+                                ForEach(AutocorrectAction.allCases, id: \.self) { Text($0.title).tag($0) }
+                            }
+                            .labelsHidden().controlSize(.small).fixedSize()
+                        }
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 4)
                         Divider().padding(.horizontal, 14)
                         row(AutocorrectCopy.capitalizationTitle, AutocorrectCopy.capitalizationInfo, \.autocorrectCapitalization)
                         row(AutocorrectCopy.punctuationTitle, AutocorrectCopy.punctuationInfo, \.fixPunctuation)

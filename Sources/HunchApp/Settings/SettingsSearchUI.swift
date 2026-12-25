@@ -193,8 +193,8 @@ enum SettingsSearchResults {
         var results: [SettingsSearchResult] = SettingsSearch.search(query, paneTitles: paneTitles).map { e in
             if let req = e.requires, !req.isMet(settings) {
                 return SettingsSearchResult(id: e.anchor, pane: e.pane, title: e.title,
-                                            detail: "Turn on \(req.gate.name) to see it",
-                                            target: .anchor(req.gate.anchor))
+                                            detail: req.gate(settings).hint,
+                                            target: .anchor(req.gate(settings).anchor))
             }
             return SettingsSearchResult(id: e.anchor, pane: e.pane, title: e.title, detail: e.section,
                                         target: .anchor(e.anchor))

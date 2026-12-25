@@ -32,14 +32,45 @@ struct FixAutomaticallyPolicyTests {
     @Test func defaultLabelFollowsTheGeneralSwitches() {
         var s = HunchSettings()
         s.autocorrectEnabled = true
-        s.autocorrectFixAutomatically = true
+        s.autocorrectAction = .fix
         let chats = CategoryPresets.preset(named: CategoryNames.chats)
         let personal = CategoryPresets.preset(named: CategoryNames.private)
-        #expect(InheritedPolicy(bundleID: "com.apple.Notes", settings: s).fixAutomatically)
-        #expect(InheritedPolicy(bundleID: "com.apple.MobileSMS", settings: s, category: chats).fixAutomatically)
-        #expect(!InheritedPolicy(bundleID: "com.apple.Safari", settings: s, category: personal).fixAutomatically)
-        s.autocorrectFixAutomatically = false
-        #expect(!InheritedPolicy(bundleID: "com.apple.Notes", settings: s).fixAutomatically)
+        #expect(InheritedPolicy(bundleID: "com.apple.Notes", settings: s).mistakeAction == .fix)
+        #expect(InheritedPolicy(bundleID: "com.apple.MobileSMS", settings: s, category: chats).mistakeAction == .fix)
+        #expect(InheritedPolicy(bundleID: "com.apple.Safari", settings: s, category: personal).mistakeAction == .show)
+        s.autocorrectAction = .show
+        #expect(InheritedPolicy(bundleID: "com.apple.Notes", settings: s).mistakeAction == .show)
+    }
+
+    /// "When Hunch finds a mistake" per app.
+    @Test func anAppsOwnActionWinsOverTheGeneralOne() {
+        var underline = AppPolicyPatch(), fix = AppPolicyPatch(), privateFix = AppPolicyPatch(), privateApp = AppPolicyPatch()
+        underline.autocorrectAction = .underline
+        fix.autocorrectAction = .fix
+        privateFix.autocorrectAction = .fix
+        privateFix.appCategory = CategoryNames.private
+        privateApp.appCategory = CategoryNames.private
+        let patches: [PolicyKey: AppPolicyPatch] = [.app(bundleID: "a.underline"): underline, .app(bundleID: "a.fix"): fix,
+                                                    .app(bundleID: "a.privateFix"): privateFix,
+                                                    .app(bundleID: "a.private"): privateApp]
+        let resolver = DefaultPolicyResolver(completionsEnabledByDefault: true, userPatches: { patches })
+        func action(_ id: String) -> AutocorrectAction { resolver.resolve(bundleID: id, urlHost: nil).policy.mistakeAction }
+        #expect(action("a.fix") == .fix && action("a.underline") == .underline && action("a.other") == .show)
+        resolver.setAutocorrectActionByDefault(.fix)
+        #expect(action("a.other") == .fix && action("a.underline") == .underline)
+        // Private: nothing goes in by itself, unless the app says so. A line changes nothing: it stays.
+        #expect(action("a.private") == .show && action("a.privateFix") == .fix)
+        resolver.setAutocorrectActionByDefault(.underline)
+        #expect(action("a.private") == .underline)
+    }
+
+    @Test func offInGeneralFixesNothingByItself() {
+        var s = HunchSettings()
+        s.autocorrectEnabled = false
+        s.autocorrectAction = .fix
+        #expect(s.autocorrectBaseAction == .show)
+        s.autocorrectAction = .underline
+        #expect(s.autocorrectBaseAction == .underline)
     }
 
     @Test func oldSavedPatchesStillDecode() throws {

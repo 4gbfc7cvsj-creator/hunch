@@ -345,11 +345,11 @@ private func units(_ s: String) -> [UInt16] { Array(s.utf16) }
                                         environment: InsertionEnvironment(secureInputEnabled: { false }, frontmostPID: { 99 }),
                                         interChunkDelay: .zero, pasteRestoreDelay: .milliseconds(1))
     let outcome = await inserter.insertHoldingClipboard("draft", into: app, mode: .paste, chunkSize: 16,
-                                                        workarounds: InsertionWorkarounds())
+                                                        workarounds: InsertionWorkarounds(), holder: .writeForMe)
     #expect(outcome == .inserted)
     try await Task.sleep(for: .milliseconds(50))
     #expect(board.contents != original)
-    inserter.releaseClipboard(restore: true)
+    inserter.releaseClipboard(restore: true, holder: .writeForMe)
     #expect(board.contents == original)
 }
 
@@ -358,9 +358,9 @@ private func units(_ s: String) -> [UInt16] { Array(s.utf16) }
     let original = board.contents
     let inserter = makeInserter(poster: poster, board: board)
     _ = await inserter.insertHoldingClipboard("draft", into: app, mode: .paste, chunkSize: 16,
-                                              workarounds: InsertionWorkarounds())
+                                              workarounds: InsertionWorkarounds(), holder: .writeForMe)
     let draft = board.contents
-    inserter.releaseClipboard(restore: false)
+    inserter.releaseClipboard(restore: false, holder: .writeForMe)
     inserter.restorePendingClipboard()
     #expect(board.contents == draft)
     #expect(board.contents != original)
@@ -371,20 +371,125 @@ private func units(_ s: String) -> [UInt16] { Array(s.utf16) }
     let original = board.contents
     let inserter = makeInserter(poster: poster, board: board)
     let outcome = await inserter.replaceHoldingClipboard(deletingBackward: 9,
-                                                         withPasteboard: [("com.compuserve.gif", Data([7]))], into: app)
+                                                         withPasteboard: [("com.compuserve.gif", Data([7]))], into: app,
+                                                         holder: .writeForMe)
     #expect(outcome == .inserted)
     #expect(poster.deletes == 9)
     #expect(poster.pastes == [false])
     #expect(board.contents.items.first?.first?.type == "com.compuserve.gif")
-    inserter.releaseClipboard(restore: true)
+    inserter.releaseClipboard(restore: true, holder: .writeForMe)
     #expect(board.contents == original)
 }
 
 @MainActor @Test func imagePasteBlockedUnderSecureInput() async {
     let poster = FakePoster(), board = FakePasteboard()
     let inserter = makeInserter(poster: poster, board: board, secure: true)
-    let outcome = await inserter.replaceHoldingClipboard(deletingBackward: 2, withPasteboard: [("x", Data())], into: app)
+    let outcome = await inserter.replaceHoldingClipboard(deletingBackward: 2, withPasteboard: [("x", Data())], into: app, holder: .macro)
     #expect(outcome != .inserted)
     #expect(poster.deletes == 0)
     #expect(poster.pastes.isEmpty)
+}
+
+// MARK: Clipboard restore waits for the paste
+
+@MainActor
+private func landingInserter(_ poster: FakePoster, _ board: FakePasteboard, limit: Duration) -> UnicodeEventInserter {
+    UnicodeEventInserter(poster: poster, pasteboard: board,
+                         environment: InsertionEnvironment(secureInputEnabled: { false }, frontmostPID: { 99 }),
+                         interChunkDelay: .zero, pasteRestoreDelay: .milliseconds(1), pasteLandLimit: limit)
+}
+
+@MainActor @Test func pasteKeepsItsTextUntilTheFieldShowsIt() async throws {
+    let board = FakePasteboard(), original = board.contents
+    let inserter = landingInserter(FakePoster(), board, limit: .seconds(60))
+    var landed = false
+    inserter.landingCheck = { _ in { landed } }
+    _ = await inserter.insert("ghost", into: app, mode: .paste, chunkSize: 16)
+    try await Task.sleep(for: .milliseconds(150))
+    #expect(board.contents != original)   // a slow app hasn't read it yet
+    landed = true
+    for _ in 0..<100 where board.contents != original { try await Task.sleep(for: .milliseconds(20)) }
+    #expect(board.contents == original)
+}
+
+@MainActor @Test func pasteNeverSeenGivesTheClipboardBackAtTheLimit() async throws {
+    let board = FakePasteboard(), original = board.contents
+    let inserter = landingInserter(FakePoster(), board, limit: .milliseconds(50))
+    inserter.landingCheck = { _ in { false } }
+    _ = await inserter.insert("ghost", into: app, mode: .paste, chunkSize: 16)
+    for _ in 0..<100 where board.contents != original { try await Task.sleep(for: .milliseconds(20)) }
+    #expect(board.contents == original)
+}
+
+@MainActor @Test func acceptDuringAHeldPasteIsTypedAndLeavesTheHold() async {
+    let poster = FakePoster(), board = FakePasteboard(), original = board.contents
+    let inserter = makeInserter(poster: poster, board: board)
+    _ = await inserter.insertHoldingClipboard("draft", into: app, mode: .paste, chunkSize: 16,
+                                              workarounds: InsertionWorkarounds(), holder: .writeForMe)
+    let draft = board.contents
+    let outcome = await inserter.insert("ghost", into: app, mode: .paste, chunkSize: 16)
+    #expect(outcome == .fellBack(.unicodeEvents))
+    #expect(poster.pastes.count == 1)
+    #expect(board.contents == draft)
+    inserter.releaseClipboard(restore: true, holder: .writeForMe)
+    #expect(board.contents == original)
+}
+
+@MainActor @Test func aHoldTakenOverIsNotEndedByItsFirstHolder() async {
+    let board = FakePasteboard(), original = board.contents
+    let inserter = makeInserter(poster: FakePoster(), board: board)
+    _ = await inserter.insertHoldingClipboard("draft", into: app, mode: .paste, chunkSize: 16,
+                                              workarounds: InsertionWorkarounds(), holder: .writeForMe)
+    _ = await inserter.insertHoldingClipboard("spoken", into: app, mode: .paste, chunkSize: 16,
+                                              workarounds: InsertionWorkarounds(), holder: .dictation)
+    let spoken = board.contents
+    inserter.releaseClipboard(restore: true, holder: .writeForMe)
+    #expect(board.contents == spoken)
+    inserter.releaseClipboard(restore: true, holder: .dictation)
+    #expect(board.contents == original)
+}
+
+/// A fix's long text goes out in one go: waits between its pieces let the app draw the line half typed.
+@MainActor @Test func replaceWithoutPausesDoesNotWaitBetweenPieces() async {
+    let poster = FakePoster()
+    let inserter = UnicodeEventInserter(poster: poster, pasteboard: FakePasteboard(),
+                                        environment: InsertionEnvironment(secureInputEnabled: { false }, frontmostPID: { 99 }),
+                                        interChunkDelay: .seconds(20))
+    let text = "the plan is fine and we can start on monday"
+    let started = ContinuousClock.now
+    let outcome = await inserter.replace(deletingBackward: 5, with: text, into: app, mode: .unicodeEvents, chunkSize: 16,
+                                         workarounds: .init(), pauses: false)
+    #expect(outcome == .inserted)
+    #expect(ContinuousClock.now - started < .seconds(10))
+    #expect(poster.deletes == 5 && poster.unicode.count == 3)
+    #expect(String(decoding: poster.unicode.joined(), as: UTF16.self) == text)
+}
+
+/// Other replacements (macros, emoji) keep the wait.
+@MainActor @Test func replaceWaitsBetweenPiecesByDefault() async {
+    let poster = FakePoster()
+    let inserter = UnicodeEventInserter(poster: poster, pasteboard: FakePasteboard(),
+                                        environment: InsertionEnvironment(secureInputEnabled: { false }, frontmostPID: { 99 }),
+                                        interChunkDelay: .milliseconds(100))
+    let started = ContinuousClock.now
+    _ = await inserter.replace(deletingBackward: 1, with: "abcdefgh", into: app, mode: .unicodeEvents, chunkSize: 4,
+                               workarounds: .init())
+    #expect(ContinuousClock.now - started >= .milliseconds(100))
+    #expect(poster.unicode.count == 2)
+}
+
+/// Without waits, focus and Secure Input are still checked before each piece.
+@MainActor @Test func replaceWithoutPausesStopsWhenFocusMoves() async {
+    @MainActor final class Front { var checks = 0 }
+    let poster = FakePoster(), front = Front()
+    let inserter = UnicodeEventInserter(poster: poster, pasteboard: FakePasteboard(),
+                                        environment: InsertionEnvironment(secureInputEnabled: { false }, frontmostPID: {
+                                            front.checks += 1
+                                            return front.checks <= 2 ? 99 : 1
+                                        }))
+    // One check before the Backspace, one before the text; the one before the second piece fails.
+    let outcome = await inserter.replace(deletingBackward: 1, with: "abcdefgh", into: app, mode: .unicodeEvents, chunkSize: 4,
+                                         workarounds: .init(), pauses: false)
+    guard case .failed = outcome else { Issue.record("expected failure"); return }
+    #expect(String(decoding: poster.unicode.joined(), as: UTF16.self) == "abcd")
 }

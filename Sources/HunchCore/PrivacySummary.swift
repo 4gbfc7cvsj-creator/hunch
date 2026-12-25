@@ -46,7 +46,7 @@ public enum PrivacySummary {
         for prompt in s.directPrompts {
             guard case .endpoint(let c) = prompt.source else { continue }
             if EndpointHost.isLoopback(c.baseURL) { local.append(name(c, s)) } else {
-                out.append(Item("Ask a Model \u{2192} \(prompt.name.isEmpty ? name(c, s) : prompt.name)",
+                out.append(Item("Ask a model \u{2192} \(prompt.name.isEmpty ? name(c, s) : prompt.name)",
                                 "Only a prompt you type after its name, when you press Tab."))
             }
         }
@@ -115,6 +115,11 @@ public enum PrivacySummary {
         + "Turning this off stops logging; saved logs stay until you delete them in Saved logs. "
         + "Screen strips saved for caret debugging are deleted when you turn it off."
 
+    /// A link to a pane or row of Settings, in the form the app's `SettingsLinks` opens.
+    private static func link(_ text: String, _ target: String) -> String {
+        "[\(text)](hunch-settings://go/\(target))"
+    }
+
     /// `logsSaved`: whether any saved log is on disk (they stay after Debug logging is turned off).
     public static func kept(settings: HunchSettings, logsSaved: Bool = false) -> [String] {
         var out: [String] = []
@@ -123,7 +128,8 @@ public enum PrivacySummary {
         if settings.learning.enabled {
             out.append("Learned words and phrases"
                        + (settings.learning.styleExamplesEnabled ? ", and a few sentences you wrote," : "")
-                       + " are saved encrypted. Review or delete them in Personalization \u{2192} Learned data.")
+                       + " are saved encrypted. Review or delete them in "
+                       + link("Learned data", "personalization.learnedData") + ".")
         } else if fixes {
             out.append("Learn words and phrases is off, so the words and sentences you type aren\u{2019}t saved, "
                        + "except the dictation fixes below.")
@@ -134,26 +140,29 @@ public enum PrivacySummary {
             out.append("When you correct a word you dictated, the word heard and the word you wrote are saved as a "
                        + "dictation fix (not encrypted)"
                        + (settings.learning.enabled ? ", and the word is added to your learned words" : "")
-                       + ". Turn this off with Personalization \u{2192} Dictation Learning \u{2192} Learn from fixes.")
+                       + ". Turn this off with " + link("Learn from fixes", "personalization.learnFromFixes") + ".")
         }
         // Screen context can be on in Discord by its own setting with Screen Awareness off.
         if settings.learning.enabled {
             out.append("In Discord with screen context on, a small color sample of your own avatar and the name read beside it are saved "
                        + "(not encrypted) to tell your messages apart on screen: never the picture or your messages. "
-                       + "Review or delete them in Personalization \u{2192} Learned data.")
+                       + "Review or delete them in "
+                       + link("Learned data", "personalization.learnedData") + ".")
         }
         if !settings.aboutMe.isEmpty || !settings.customInstructions.isEmpty {
             out.append("What you wrote in About me and Writing habits is saved in Hunch\u{2019}s settings.")
         }
-        out.append("The apps and sites you type in are listed for Settings \u{2192} Apps, and how text is drawn in "
-                   + "each app (sizes and positions) is saved to place suggestions. App names, site addresses "
+        out.append("The apps and sites you type in are listed in "
+                   + link("Apps & Sites", "apps") + ", and how text is drawn in each app (sizes and positions) is saved "
+                   + "to place suggestions. App names, site addresses "
                    + "and numbers only, never what you type.")
         if settings.debugLogging {
             out.append("Debug logging is on: diagnostic logs are saved in plain text on this Mac, including messages "
-                       + "you type and what you dictate. Review or delete them in Diagnostics \u{2192} Saved logs.")
+                       + "you type and what you dictate. Review or delete them in "
+                       + link("Saved logs", "privacy.savedLogs") + ".")
         } else if logsSaved {
             out.append("Debug logging is off, but logs saved earlier are still on this Mac. Review or delete them in "
-                       + "Diagnostics \u{2192} Saved logs.")
+                       + link("Saved logs", "privacy.savedLogs") + ".")
         }
         return out
     }

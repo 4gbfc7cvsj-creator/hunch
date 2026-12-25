@@ -301,7 +301,8 @@ public enum AXChatScreen {
                 }
             }
         }
-        let articles = paths(in: withoutTimes(scope), where: isArticle).map { node(at: $0, in: withoutTimes(scope)) }
+        let timeless = withoutTimes(scope)
+        let articles = paths(in: timeless, where: isArticle).map { node(at: $0, in: timeless) }
         guard !articles.isEmpty else { return nil }
         let sentKeys = Set(sent.map(matchKey))
         return articles.compactMap { article in
@@ -442,7 +443,7 @@ public enum AXChatScreen {
     }
 
     /// Letters and digits only, lowercased: for matching sent messages.
-    static func matchKey(_ s: String) -> String { s.lowercased().filter { $0.isLetter || $0.isNumber } }
+    public static func matchKey(_ s: String) -> String { s.lowercased().filter { $0.isLetter || $0.isNumber } }
 
     static func isTimeStamp(_ s: String) -> Bool {
         s.trimmingCharacters(in: .whitespaces)

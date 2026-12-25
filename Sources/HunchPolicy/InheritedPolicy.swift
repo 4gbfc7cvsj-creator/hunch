@@ -7,6 +7,8 @@ import HunchCore
 /// For the Settings UI labels ("Default (On)"); the resolver remains the source of truth at runtime.
 public struct InheritedPolicy: Sendable, Equatable {
     public var suggestions: Bool
+    /// Hunch is on for the place itself, whatever the general Suggestions switch says (macros follow this).
+    public var hunchOn: Bool
     public var acceptWordKey: AcceptKey
     public var acceptFullKey: AcceptKey
     public var midLine: Bool
@@ -18,8 +20,8 @@ public struct InheritedPolicy: Sendable, Equatable {
     public var autocorrect: Bool
     /// Autocorrect Strength here: the app's or category's own, else the general one.
     public var strength: AutocorrectStrength
-    /// "Apply Corrections Automatically": on here and on in general (with general autocorrect).
-    public var fixAutomatically: Bool
+    /// "When Hunch finds a mistake" here.
+    public var mistakeAction: AutocorrectAction
     /// "Allow chat shorthand": on here and on in general.
     public var leavesChatShorthand: Bool
     /// "Auto-capitalization": on here and on in general (with general autocorrect).
@@ -62,6 +64,7 @@ public struct InheritedPolicy: Sendable, Equatable {
                 category: AppPolicyPatch? = nil, startsOff: Bool = false) {
         var p = AppPolicy(enabled: settings.completionsEnabledByDefault, midLineEnabled: settings.midLineByDefault,
                           autocorrectEnabled: settings.autocorrectEnabled, autocorrectStrength: settings.autocorrectStrength,
+                          autocorrectAction: settings.autocorrectBaseAction,
                           emoticonEmojiEnabled: settings.emoji.enabled, emojiSearchEnabled: settings.emoji.enabled)
         if let bundleID, let seed = seeds[.app(bundleID: bundleID)] { p = p.applying(seed) }
         if let category { p = p.applying(category.behavior) }
@@ -74,6 +77,7 @@ public struct InheritedPolicy: Sendable, Equatable {
         minWordsBeforeSuggesting = p.minWordsBeforeSuggesting ?? settings.minWordsBeforeSuggesting
         // The general Suggestions switch is the hard gate: off there, no app gets suggestions.
         suggestions = settings.enabled && p.enabled
+        hunchOn = p.enabled
         acceptWordKey = p.acceptWordKey
         acceptFullKey = p.acceptFullKey
         midLine = p.midLineEnabled
@@ -84,8 +88,7 @@ public struct InheritedPolicy: Sendable, Equatable {
         overlay = p.overlay
         autocorrect = p.autocorrectEnabled
         strength = p.autocorrectStrength
-        fixAutomatically = settings.autocorrectEnabled && settings.autocorrectFixAutomatically
-            && p.fixAutomaticallyAllowed
+        mistakeAction = p.mistakeAction
         leavesChatShorthand = settings.autocorrectLeaveChatShorthand && p.leavesChatShorthand
         autoCapitalization = settings.autocorrectEnabled && settings.autocorrectCapitalization
             && p.autoCapitalizationAllowed

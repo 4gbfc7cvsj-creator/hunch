@@ -35,6 +35,14 @@ struct ScreenWordsNamesTests {
         #expect(!w.contains("send") && !w.contains("file") && !w.contains("hook") && !w.contains("q3"))
     }
 
+    @Test func aTypoInATitleIsNotAName() {
+        let w = ScreenWords(names: ["Notes for Saoirse on teh budget"], isTitle: true, isMisspelled: rejected)
+        #expect(w.contains("saoirse"))
+        #expect(!w.contains("teh"))
+        // A sender may write their name in lowercase.
+        #expect(ScreenWords(names: ["saoirse"], isMisspelled: rejected).contains("saoirse"))
+    }
+
     @Test func mergingKeepsBoth() {
         let a = ScreenWords(words: ["kubernetes"]), b = ScreenWords(words: ["saoirse"])
         #expect(a.merging(b).words == ["kubernetes", "saoirse"])

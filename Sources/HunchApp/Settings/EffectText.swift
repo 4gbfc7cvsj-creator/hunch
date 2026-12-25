@@ -23,6 +23,8 @@ struct EffectText: View {
 
     @State private var revealed = Int.max
     @State private var typing: Task<Void, Never>?
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.self) private var environment
 
     private struct Frame {
         var opacity: Double = 1
@@ -63,13 +65,17 @@ struct EffectText: View {
                     .padding(-particleRoom)
                     .allowsHitTesting(false)
             }
-            .onChange(of: replayTrigger, initial: playOnAppear) { startTypewriter(); startDecode(); startParticles() }
+            .onChange(of: replayTrigger, initial: playOnAppear) { startTypewriter(); startDecode(); startGlitch(); startScene(); startParticles() }
             // Off screen mid-effect: show the whole name again and stop the decode timeline, so the tile
             // isn't blank or cut (or still animating) when it scrolls back.
             .onDisappear {
                 typing?.cancel(); decodeEnd?.cancel(); particles.clear()
                 revealed = .max
                 decodeStart = nil
+                glitchEnd?.cancel()
+                glitchStart = nil; glitchMoving = false
+                sceneEnd?.cancel()
+                sceneStart = nil
             }
     }
 
@@ -210,8 +216,28 @@ struct EffectText: View {
     /// Room above and below the letters for Hang.
     private var hangRoom: CGFloat { 30 * k }
 
-    /// The text: plain, typed out, or mid-scramble / color fade / hang.
+    /// The text, torn into slices while Glitch runs and with its lasting edge after.
     @ViewBuilder private var content: some View {
+        if recipe.sceneOn {
+            if let start = sceneStart {
+                TimelineView(.animation) { context in
+                    sceneCanvas(elapsed: context.date.timeIntervalSince(start))
+                }
+            } else {
+                sceneCanvas(elapsed: .infinity)
+            }
+        } else if recipe.glitchOn {
+            TimelineView(.animation(paused: !glitchMoving)) { context in
+                glitchCanvas(elapsed: glitchStart.map { context.date.timeIntervalSince($0) } ?? .infinity,
+                             letters: decodeStart.map { context.date.timeIntervalSince($0) })
+            }
+        } else {
+            letters
+        }
+    }
+
+    /// The text: plain, typed out, or mid-scramble / color fade / hang.
+    @ViewBuilder private var letters: some View {
         if let start = decodeStart, PopIn.isPerLetter(recipe) {
             TimelineView(.animation) { context in
                 decodeCanvas(elapsed: context.date.timeIntervalSince(start))
@@ -221,9 +247,199 @@ struct EffectText: View {
         }
     }
 
+    // MARK: Scene
+
+    /// Set while the scene plays.
+    @State private var sceneStart: Date?
+    @State private var sceneEnd: Task<Void, Never>?
+
+    private func startScene() {
+        sceneEnd?.cancel()
+        guard recipe.sceneOn else { sceneStart = nil; return }
+        sceneStart = Date()
+        let length = SceneTimeline(text, recipe: recipe).end
+        sceneEnd = Task { @MainActor in
+            try? await Task.sleep(for: .seconds(length + 0.05))
+            if !Task.isCancelled { sceneStart = nil }
+        }
+    }
+
+    /// One frame of the scene, drawn by the overlay's own renderer; the plain text once it's over.
+    @ViewBuilder private func sceneCanvas(elapsed: TimeInterval) -> some View {
+        let r = recipe
+        let rest = color.resolve(in: environment).rgba
+        let own = r.finalColor(onLight: scheme == .light)
+        let look = SceneRenderer.Look(
+            effect: own.map { RGBAColor(red: $0.red, green: $0.green, blue: $0.blue) }
+                ?? RGBAColor(red: rest.red, green: rest.green, blue: rest.blue),
+            rest: rest, onLight: scheme == .light, keepsHalo: true, unit: unit)
+        let timeline = SceneTimeline(text, recipe: r)
+        if elapsed >= timeline.end, !SceneRenderer.staysLit(r, look) {
+            letters
+        } else {
+            let font = nsFont, room = sceneRoom
+            let line = CTLineCreateWithAttributedString(NSAttributedString(string: text, attributes: [.font: font]))
+            let width = CGFloat(CTLineGetTypographicBounds(line, nil, nil, nil))
+            let at = min(elapsed, timeline.end)
+            Canvas { context, size in
+                context.withCGContext { g in
+                    // The renderer's y runs up, the canvas's down. The line's box is centered in the frame.
+                    g.translateBy(x: 0, y: size.height)
+                    g.scaleBy(x: 1, y: -1)
+                    let baseline = size.height / 2 - (font.ascender + font.descender) / 2
+                    SceneRenderer.draw(timeline, recipe: r, elapsed: at, look: look, font: font,
+                                       origin: CGPoint(x: room, y: baseline), in: g)
+                }
+            }
+            .frame(width: ceil(width) + 2 * room, height: 18 * k + 2 * room)
+            .padding(-room)
+        }
+    }
+
+    private var sceneRoom: CGFloat {
+        PopIn.margin(recipe, unit: unit, size: CGSize(width: 0, height: 18 * k))
+    }
+
+    // MARK: Glitch
+
+    @State private var glitchStart: Date?
+    /// Something is moving now: the arrival, or the later tear.
+    @State private var glitchMoving = false
+    @State private var glitchEnd: Task<Void, Never>?
+
+    private func startGlitch() {
+        glitchEnd?.cancel()
+        let r = recipe
+        guard r.glitchOn else { glitchStart = nil; glitchMoving = false; return }
+        glitchStart = Date()
+        glitchMoving = true
+        let perLetter = PopIn.isPerLetter(r) ? PopIn.perLetterDuration(r, characters: text.count) : 0
+        let arrival = max(r.glitchMs / 1000, perLetter) + 0.05
+        glitchEnd = Task { @MainActor in
+            try? await Task.sleep(for: .seconds(arrival))
+            if Task.isCancelled { return }
+            glitchMoving = false
+            // Like the trickle: a tile's name settles, the preview shows the later tear.
+            guard trickle, r.glitchLaterMs > 0, r.glitchLaterLengthMs > 0 else { return }
+            try? await Task.sleep(for: .seconds(max(0, (r.glitchMs + r.glitchLaterMs) / 1000 - arrival)))
+            if Task.isCancelled { return }
+            glitchMoving = true
+            try? await Task.sleep(for: .seconds(r.glitchLaterLengthMs / 1000 + 0.05))
+            if !Task.isCancelled { glitchMoving = false }
+        }
+    }
+
+    /// One Glitch frame, as the overlay draws it. `letters` is how far the per-letter effects are, nil
+    /// when none is running.
+    private func glitchCanvas(elapsed: TimeInterval, letters: TimeInterval?) -> some View {
+        let r = recipe
+        let frame = elapsed.isFinite ? GlitchFrame.at(elapsed, r) : nil
+        let shown = String(text.prefix(revealed))
+        let line = CTLineCreateWithAttributedString(NSAttributedString(string: shown, attributes: [.font: nsFont]))
+        let width = CGFloat(CTLineGetTypographicBounds(line, nil, nil, nil))
+        let light = scheme == .light, unit = self.unit, color = self.color, strength = self.strength
+        func swiftUI(_ c: StoredColor) -> Color { Color(.sRGB, red: c.red, green: c.green, blue: c.blue) }
+        let glitch = swiftUI(GlitchFrame.readable(r.glitchColor, onLight: light))
+        let hot = glitch.mix(with: .white, by: light ? 0.2 : 0.85)
+        let solid = color.opacity(1 / max(0.2, strength))
+        let own = r.finalColor(onLight: light).map(swiftUI) ?? solid
+        let room = glitchRoom
+        let plain = Text(shown).font(font)
+        let edge = max(0, r.glitchEdge) * unit
+        return Canvas { context, size in
+            let mid = CGPoint(x: size.width / 2, y: size.height / 2)
+            @MainActor func text(_ c: GraphicsContext) {
+                if let letters, PopIn.isPerLetter(r) {
+                    var inner = c
+                    inner.translateBy(x: room, y: 0)
+                    drawLetters(elapsed: letters, height: size.height, in: inner)
+                } else {
+                    c.draw(plain.foregroundColor(color), at: mid, anchor: .center)
+                }
+            }
+            /// The text's shape in one color.
+            @MainActor func inked(_ ink: Color, _ c: GraphicsContext) {
+                c.drawLayer { l in
+                    guard letters != nil, PopIn.isPerLetter(r) else {
+                        l.draw(plain.foregroundColor(ink), at: mid, anchor: .center)
+                        return
+                    }
+                    text(l)
+                    l.blendMode = .sourceAtop
+                    l.fill(Path(CGRect(origin: .zero, size: size)), with: .color(ink))
+                }
+            }
+            guard let frame else {
+                if edge > 0 {
+                    // Only beside the letters, as the overlay: what the see-through text covers is cut out.
+                    context.drawLayer { l in
+                        var e = l
+                        e.opacity = strength * 0.8
+                        e.translateBy(x: edge, y: edge)
+                        inked(glitch, e)
+                        l.blendMode = .destinationOut
+                        inked(.black, l)
+                    }
+                }
+                text(context)
+                return
+            }
+            func ink(_ i: GlitchFrame.Ink) -> (Color, Double) {
+                switch i {
+                case .text: (solid.mix(with: own, by: frame.vivid), strength + (max(0.85, strength) - strength) * frame.vivid)
+                case .glitch: (glitch, max(0.85, strength))
+                case .hot: (hot, 1)
+                }
+            }
+            let fs = Double(fontSize)
+            // The baseline sits about 0.35 of the size below the middle of the line.
+            let top = mid.y + fs * (0.35 - GlitchFrame.boxTop), height = fs * GlitchFrame.boxHeight
+            for layer in frame.layers {
+                let (c, alpha) = ink(layer.ink)
+                for s in layer.slices {
+                    var slice = context
+                    // Cut on whole pixels, or neighbors show a seam.
+                    func cut(_ at: Double) -> Double { ((top + height * at) * 2).rounded() / 2 }
+                    let from = s.from <= 0 ? 0 : cut(s.from)
+                    let to = s.to >= 1 ? size.height : cut(s.to)
+                    slice.clip(to: Path(CGRect(x: 0, y: from, width: size.width, height: to - from)))
+                    slice.translateBy(x: s.dx * unit, y: 0)
+                    slice.opacity = alpha * layer.alpha
+                    if layer.glow > 0.2 {
+                        slice.addFilter(.shadow(color: ink(layer.halo).0, radius: layer.glow * unit / 2))
+                    }
+                    inked(c, slice)
+                }
+            }
+            for s in frame.streaks {
+                context.fill(Path(CGRect(x: room + width * s.x, y: top + height * s.y, width: s.length * unit,
+                                         height: max(1, 0.7 * unit))),
+                             with: .color(ink(s.ink).0.opacity(s.alpha)))
+            }
+        }
+        .frame(width: ceil(width) + 2 * room, height: 18 * k + 2 * room)
+        .padding(-room)
+    }
+
+    /// Room around the text for torn slices and the halo.
+    private var glitchRoom: CGFloat {
+        CGFloat(max(hangRoom, PopIn.margin(recipe, unit: unit, size: CGSize(width: 0, height: 18 * k))))
+    }
+
     /// One scramble / color fade frame, each character centered in the real one's slot (as the
     /// overlay draws it).
     private func decodeCanvas(elapsed: TimeInterval) -> some View {
+        let line = CTLineCreateWithAttributedString(
+            NSAttributedString(string: String(text.prefix(revealed)), attributes: [.font: nsFont]))
+        let width = CGFloat(CTLineGetTypographicBounds(line, nil, nil, nil))
+        return Canvas { context, size in
+            drawLetters(elapsed: elapsed, height: size.height, in: context)
+        }
+        .frame(width: ceil(width), height: 18 * k + 2 * hangRoom)
+        .padding(.vertical, -hangRoom)
+    }
+
+    private func drawLetters(elapsed: TimeInterval, height: CGFloat, in context: GraphicsContext) {
         let r = recipe
         let shown = String(text.prefix(revealed))
         let rate = PopIn.sweepRate(r, characters: shown.count)
@@ -234,7 +450,6 @@ struct EffectText: View {
             : Array(shown)
         let fadeMs = PopIn.letterFadeMs(r)
         let line = CTLineCreateWithAttributedString(NSAttributedString(string: shown, attributes: [.font: nsFont]))
-        let width = CGFloat(CTLineGetTypographicBounds(line, nil, nil, nil))
         let utf16 = (shown as NSString).length
         var slots: [(CGFloat, CGFloat)] = []
         var index = 0
@@ -251,82 +466,78 @@ struct EffectText: View {
         }
         let flash: Color? = r.colorFadeOn ? fadeColor : nil
         let font = self.font, k = self.k, unit = self.unit, color = self.color
-        return Canvas { context, size in
-            for (i, ch) in frame.enumerated() where !ch.isWhitespace && i < slots.count {
-                let (a, b) = slots[i]
-                var t = Text(String(ch)).font(font)
-                let tint = PopIn.decodeTint(index: i, locked: locked, rate: rate, fadeMs: fadeMs,
-                                            delay: PopIn.letterFadeDelay(r, index: i) + PopIn.letterLag(r, index: i, rate: rate))
-                if let flash, tint > 0 { t = t.foregroundColor(color.mix(with: flash, by: tint)) }
-                var c = context
-                let at = CGPoint(x: (a + b) / 2, y: size.height / 2)
-                if PopIn.hasLetterPose(r) {
-                    // As the overlay; SwiftUI's y and turns run the other way.
-                    let pose = PopIn.letterPose(r, index: i, t: elapsed - PopIn.letterStart(r, index: i, rate: rate))
-                    guard pose.alpha > 0 || pose.echoAlpha > 0 else { continue }
-                    c.opacity = pose.alpha
-                    c.translateBy(x: pose.dx * unit, y: -pose.dy * unit)
-                    if pose.tilt != 0 {
-                        // Hinged at the letter's top.
-                        let pivot = CGPoint(x: at.x, y: at.y - 7 * k)
-                        c.translateBy(x: pivot.x, y: pivot.y)
-                        c.rotate(by: .degrees(-pose.tilt))
-                        c.translateBy(x: -pivot.x, y: -pivot.y)
-                    }
-                    if pose.spin != 0 {
-                        c.translateBy(x: at.x, y: at.y)
-                        c.rotate(by: .degrees(-pose.spin))
-                        c.translateBy(x: -at.x, y: -at.y)
-                    }
-                    if pose.scaleX != 1 || pose.scaleY != 1 {
-                        // About the middle of the letter's baseline.
-                        let base = CGPoint(x: at.x, y: at.y + 4 * k)
-                        c.translateBy(x: base.x, y: base.y)
-                        c.scaleBy(x: pose.scaleX, y: pose.scaleY)
-                        c.translateBy(x: -base.x, y: -base.y)
-                    }
-                    if pose.inset > 0.01, pose.alpha > 0 {
-                        // Pressed in, as the overlay: a light edge below and a darker letter.
-                        var e = c
-                        e.opacity = pose.alpha * 0.75 * pose.inset
-                        e.draw(Text(String(ch)).font(font).foregroundColor(.white),
-                               at: CGPoint(x: at.x, y: at.y + 0.8 * unit), anchor: .center)
-                        let base = tint > 0 && flash != nil ? color.mix(with: flash!, by: tint) : color
-                        t = t.foregroundColor(base.mix(with: .black, by: 0.3 * pose.inset))
-                    }
-                    if pose.echoAlpha > 0, pose.echo > 0 {
-                        drawEchoes(ch, pose: pose, recipe: r, base: t, at: at, in: c)
-                    }
-                    guard pose.alpha > 0 else { continue }
-                    let rippled = pose.ripple > 0.05
-                    if pose.glow > 0 {
-                        let gc = Color(.sRGB, red: r.glowColor.red, green: r.glowColor.green, blue: r.glowColor.blue)
-                        var g = c
-                        g.addFilter(.shadow(color: gc.opacity(min(1, pose.glow * 1.2)),
-                                            radius: r.glowRadius * unit * pose.glow / 2))
-                        g.opacity = pose.alpha * pose.glow
-                        let hot = Text(String(ch)).font(font).foregroundColor(gc)
-                        for _ in 0..<2 {
-                            if rippled {
-                                // Warped like the letter, as one layer so the halo isn't cut into bands.
-                                g.drawLayer { drawRippled(hot, pose: pose, waves: r.rippleWaves, at: at, in: $0) }
-                            } else {
-                                g.draw(hot, at: at, anchor: .center)
-                            }
+        for (i, ch) in frame.enumerated() where !ch.isWhitespace && i < slots.count {
+            let (a, b) = slots[i]
+            var t = Text(String(ch)).font(font)
+            let tint = PopIn.decodeTint(index: i, locked: locked, rate: rate, fadeMs: fadeMs,
+                                        delay: PopIn.letterFadeDelay(r, index: i) + PopIn.letterLag(r, index: i, rate: rate))
+            if let flash, tint > 0 { t = t.foregroundColor(color.mix(with: flash, by: tint)) }
+            var c = context
+            let at = CGPoint(x: (a + b) / 2, y: height / 2)
+            if PopIn.hasLetterPose(r) {
+                // As the overlay; SwiftUI's y and turns run the other way.
+                let pose = PopIn.letterPose(r, index: i, t: elapsed - PopIn.letterStart(r, index: i, rate: rate))
+                guard pose.alpha > 0 || pose.echoAlpha > 0 else { continue }
+                c.opacity = pose.alpha
+                c.translateBy(x: pose.dx * unit, y: -pose.dy * unit)
+                if pose.tilt != 0 {
+                    // Hinged at the letter's top.
+                    let pivot = CGPoint(x: at.x, y: at.y - 7 * k)
+                    c.translateBy(x: pivot.x, y: pivot.y)
+                    c.rotate(by: .degrees(-pose.tilt))
+                    c.translateBy(x: -pivot.x, y: -pivot.y)
+                }
+                if pose.spin != 0 {
+                    c.translateBy(x: at.x, y: at.y)
+                    c.rotate(by: .degrees(-pose.spin))
+                    c.translateBy(x: -at.x, y: -at.y)
+                }
+                if pose.scaleX != 1 || pose.scaleY != 1 {
+                    // About the middle of the letter's baseline.
+                    let base = CGPoint(x: at.x, y: at.y + 4 * k)
+                    c.translateBy(x: base.x, y: base.y)
+                    c.scaleBy(x: pose.scaleX, y: pose.scaleY)
+                    c.translateBy(x: -base.x, y: -base.y)
+                }
+                if pose.inset > 0.01, pose.alpha > 0 {
+                    // Pressed in, as the overlay: a light edge below and a darker letter.
+                    var e = c
+                    e.opacity = pose.alpha * 0.75 * pose.inset
+                    e.draw(Text(String(ch)).font(font).foregroundColor(.white),
+                           at: CGPoint(x: at.x, y: at.y + 0.8 * unit), anchor: .center)
+                    let base = tint > 0 && flash != nil ? color.mix(with: flash!, by: tint) : color
+                    t = t.foregroundColor(base.mix(with: .black, by: 0.3 * pose.inset))
+                }
+                if pose.echoAlpha > 0, pose.echo > 0 {
+                    drawEchoes(ch, pose: pose, recipe: r, base: t, at: at, in: c)
+                }
+                guard pose.alpha > 0 else { continue }
+                let rippled = pose.ripple > 0.05
+                if pose.glow > 0 {
+                    let gc = Color(.sRGB, red: r.glowColor.red, green: r.glowColor.green, blue: r.glowColor.blue)
+                    var g = c
+                    g.addFilter(.shadow(color: gc.opacity(min(1, pose.glow * 1.2)),
+                                        radius: r.glowRadius * unit * pose.glow / 2))
+                    g.opacity = pose.alpha * pose.glow
+                    let hot = Text(String(ch)).font(font).foregroundColor(gc)
+                    for _ in 0..<2 {
+                        if rippled {
+                            // Warped like the letter, as one layer so the halo isn't cut into bands.
+                            g.drawLayer { drawRippled(hot, pose: pose, waves: r.rippleWaves, at: at, in: $0) }
+                        } else {
+                            g.draw(hot, at: at, anchor: .center)
                         }
                     }
-                    if rippled {
-                        drawRippled(t, pose: pose, waves: r.rippleWaves, at: at, in: c)
-                        continue
-                    }
                 }
-                c.draw(t, at: at, anchor: .center)
+                if rippled {
+                    drawRippled(t, pose: pose, waves: r.rippleWaves, at: at, in: c)
+                    continue
+                }
             }
-            drawPaws(PopIn.pawPrints(r, characters: shown.count, shift: 0, elapsed: elapsed, rate: rate),
-                     slots: slots, recipe: r, mid: size.height / 2, in: context)
+            c.draw(t, at: at, anchor: .center)
         }
-        .frame(width: ceil(width), height: 18 * k + 2 * hangRoom)
-        .padding(.vertical, -hangRoom)
+        drawPaws(PopIn.pawPrints(r, characters: shown.count, shift: 0, elapsed: elapsed, rate: rate),
+                 slots: slots, recipe: r, mid: height / 2, in: context)
     }
 
     /// Paw walk's prints, as the overlay draws them (SwiftUI's y and turns run the other way).
@@ -457,5 +668,11 @@ struct ParticleHost: NSViewRepresentable {
             onLayout?(bounds)
         }
         override func hitTest(_ point: NSPoint) -> NSView? { nil }
+    }
+}
+
+private extension Color.Resolved {
+    var rgba: RGBAColor {
+        RGBAColor(red: CGFloat(red), green: CGFloat(green), blue: CGFloat(blue), alpha: CGFloat(opacity))
     }
 }

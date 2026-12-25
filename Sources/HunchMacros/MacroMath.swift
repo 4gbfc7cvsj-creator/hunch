@@ -88,7 +88,23 @@ public enum MacroMath {
         /// product := unary (("*" | "x" | "×" | "/" | "÷") power)*
         private mutating func product() -> Double? {
             guard var value = unary() else { return nil }
-            while let c = peek(), "*x×/÷".contains(c) {
+            while let c = peek(), "*x×/÷(".contains(c) || atWord("mod") {
+                if c == "(" {   // "2(3+4)"
+                    sawOperator = true
+                    bareFraction = nil
+                    guard let rhs = power() else { return nil }
+                    bareFraction = nil
+                    value *= rhs
+                    continue
+                }
+                if matchWord("mod") {
+                    sawOperator = true
+                    bareFraction = nil
+                    guard let rhs = unary(), rhs != 0 else { return nil }
+                    bareFraction = nil
+                    value = value - rhs * (value / rhs).rounded(.down)
+                    continue
+                }
                 i += 1
                 sawOperator = true
                 bareFraction = nil
@@ -118,8 +134,9 @@ public enum MacroMath {
         /// power := percent ("^" unary)?   (right-associative; the exponent may carry a sign)
         private mutating func power() -> Double? {
             guard let base = percent() else { return nil }
-            if peek() == "^" {
-                i += 1
+            let stars = peek() == "*" && i + 1 < chars.count && chars[i + 1] == "*"   // "2**3"
+            if peek() == "^" || stars {
+                i += stars ? 2 : 1
                 sawOperator = true
                 guard let exponent = unary() else { return nil }
                 bareFraction = nil
@@ -128,7 +145,7 @@ public enum MacroMath {
             return base
         }
 
-        /// percent := primary "%"? ("of" unary)?   — "15%" is 0.15, "15% of 80" is 12.
+        /// percent := primary "%"? (("of" | "off") unary)?   — "15%" is 0.15, "15% of 80" is 12, "20% off 80" is 64.
         private mutating func percent() -> Double? {
             guard var value = primary() else { return nil }
             bareFraction = nil
@@ -140,11 +157,20 @@ public enum MacroMath {
                 if matchWord("of") {
                     guard let rhs = unary() else { return nil }
                     value *= rhs
+                } else if matchWord("off") {
+                    guard let rhs = unary() else { return nil }
+                    value = rhs * (1 - value)
                 } else {
                     bareFraction = percent
                 }
             }
             return value
+        }
+
+        private mutating func atWord(_ word: String) -> Bool {
+            let start = i
+            defer { i = start }
+            return matchWord(word)
         }
 
         private mutating func matchWord(_ word: String) -> Bool {
@@ -157,9 +183,24 @@ public enum MacroMath {
             return true
         }
 
-        /// primary := number | "(" sum ")"
+        /// primary := number | "(" sum ")" | "sqrt" primary | "pi". A currency sign before a number is
+        /// skipped ("$80/4"), and "k" or "m" right after one is thousands or millions ("5k*3").
         private mutating func primary() -> Double? {
-            guard let c = peek() else { return nil }
+            if matchWord("sqrt") || matchWord("√") {
+                sawOperator = true
+                guard depth < 32 else { return nil }
+                depth += 1
+                defer { depth -= 1 }
+                guard let value = primary(), value >= 0 else { return nil }
+                return value.squareRoot()
+            }
+            if matchWord("pi") || matchWord("π") { return Double.pi }
+            guard var c = peek() else { return nil }
+            if "$€£¥".contains(c) {
+                i += 1
+                guard i < chars.count, chars[i].isASCII, chars[i].isNumber else { return nil }
+                c = chars[i]
+            }
             if c == "(" {
                 guard depth < 32 else { return nil }
                 depth += 1
@@ -169,7 +210,12 @@ public enum MacroMath {
                 depth -= 1
                 return value
             }
-            return number()
+            guard let value = number() else { return nil }
+            if i < chars.count, chars[i] == "k" || chars[i] == "m", i + 1 == chars.count || !chars[i + 1].isLetter {
+                i += 1
+                return value * (chars[i - 1] == "k" ? 1_000 : 1_000_000)
+            }
+            return value
         }
 
         /// Digits with "." or "," inside. A comma is a thousands separator when every group after it

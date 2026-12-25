@@ -75,7 +75,8 @@ final class AutocorrectFollowUp {
         }
         /// One key press, with Shift when asked (arrow-key selection).
         var pressKey: (UInt16, _ shift: Bool, AppIdentity) -> Bool = { _, _, _ in false }
-        var flash: (CGRect) -> Void = { _ in }
+        /// The pulse under words just changed (`FixPulse`), where the host gave their bounds.
+        var pulse: ([CGRect], FixPulse.Tone) -> Void = { _, _ in }
         /// Whether the revert shortcut has a fix to put back (the keyboard monitor consumes it only then).
         var setRevertWaiting: (Bool) -> Void = { _ in }
         /// The faint lines under fixed words that can still be put back (empty: none).
@@ -87,11 +88,12 @@ final class AutocorrectFollowUp {
         var wordBounds: (FieldID, _ textToCaret: String, _ word: String) async -> Result<CGRect, BehindCaret.BoundsMiss> = { _, _, _ in
             .failure(.noBounds)
         }
-        /// Makes `app` the frontmost app again if it isn't (the menu under a fixed word had the
-        /// keyboard); true once it is. Typing and key presses go only to the frontmost app.
-        var ensureFrontmost: (AppIdentity) async -> Bool = { _ in true }
-        /// A key reached the app: an open Revert offer closes (the marks stay).
+        /// The part of the field that shows on screen.
+        var visibleArea: (FieldID) async -> CGRect? = { _ in nil }
+        /// A key reached the app: an open bubble closes (the marks stay).
         var dismissFixOffer: () -> Void = {}
+        /// The bubble over an underlined word is open.
+        var isOfferingFix: () -> Bool = { false }
     }
 
     let hooks: Hooks
@@ -111,6 +113,8 @@ final class AutocorrectFollowUp {
     var span = UnsettledSpan<FieldID>()
     /// Every fix made in the field the user is in, for putting one back later.
     var history = FixHistory<FieldID>()
+    /// The words found wrong and left as typed, each with a dotted line (+Open).
+    var openWords = FixHistory<FieldID>.openWords()
     /// The last delayed fix seen in the field, watched for a few seconds: logs when the field stops
     /// showing it other than by typing on (the host put the text back).
     private var watchedFix: (field: FieldID, before: String, at: ContinuousClock.Instant)?
@@ -128,10 +132,13 @@ final class AutocorrectFollowUp {
     /// How sure fix-as-you-type is of a fix of a typed word to a replacement (the field's finder,
     /// `CorrectionFinder.confidence`), recorded with each automatic fix for the Strong pass.
     var fixConfidence: ((String, String) -> FixConfidence)?
+    /// Strong: whether a fix (typed word, fix) is left for the reread at the pause; nil: none is.
+    var waitsForReread: ((String, String) -> Bool)?
     var lastWaiting = false
     /// The faint lines under fixed words (`FixMarks`).
     lazy var marks = FixMarks(
-        history: { [unowned self] in self.history }, busy: { [unowned self] in self.busy },
+        history: { [unowned self] in self.history }, openWords: { [unowned self] in self.openWords },
+        visibleArea: hooks.visibleArea, busy: { [unowned self] in self.busy },
         readNow: hooks.readNow, wordBounds: hooks.wordBounds, boundsBehindCaret: hooks.boundsBehindCaret,
         show: hooks.showFixMarks)
 
@@ -140,6 +147,8 @@ final class AutocorrectFollowUp {
     /// How long to wait for the host to show a step (a selection, typed text).
     static let stepWait: Duration = .milliseconds(450)
     static let pollInterval: Duration = .milliseconds(15)
+    /// When the last own edit started typing: the pulse logs how long after it it was drawn.
+    var typedAt: ContinuousClock.Instant?
 
     // Undo a fix later (+Revert)
     /// The fix whose menu is open, and the text it was found in: the menu takes the keyboard, and a
@@ -151,8 +160,14 @@ final class AutocorrectFollowUp {
     /// The field's text before the caret as the last rewrite pass left it: sentences still the same
     /// aren't sent again.
     var rewriteChecked: (field: FieldID, before: String)?
+    /// The text the last pass that went in left: not reread until the user types (one correction per pause).
+    var settledReread = SettledReread<FieldID>()
     /// A pass is waiting for the model (reads go on as usual meanwhile).
     var rewriting = false
+    /// A pause came while a pass was still working: the coordinator is asked to look again
+    /// (`onPauseMissed`) when that pass ends without changing the field (a change brings a new read).
+    var pauseMissed = false
+    var onPauseMissed: (() -> Void)?
     /// The Strong pass running now, cancelled when focus leaves (`focusEnded`); `rewriteRun` tells a
     /// cancelled pass's cleanup from the current one's.
     var rewriteTask: Task<Void, Never>?
@@ -173,13 +188,16 @@ final class AutocorrectFollowUp {
 
     var catchUpOn: Bool { settings().bindings.catchUp != nil }
     var revertKeyOn: Bool { settings().bindings.revertFix != nil }
-    /// Needs the main Autocorrect switch too: an app that turns autocorrect on for itself while the
-    /// main switch is off gets the struck-through fix and Tab, not automatic fixes.
-    /// "Apply Corrections Automatically" here: on in general (with general autocorrect), and autocorrect and Fix
-    /// automatically both on for this app or site.
-    func fixesAutomatically(_ policy: AppPolicy) -> Bool {
-        settings().autocorrectEnabled && settings().autocorrectFixAutomatically
-            && policy.autocorrectEnabled && policy.fixAutomaticallyAllowed
+    /// "Fix it for me" here (`AppPolicy.mistakeAction`; the main switch is in its base,
+    /// `HunchSettings.autocorrectBaseAction`).
+    func fixesAutomatically(_ policy: AppPolicy) -> Bool { policy.autocorrectEnabled && policy.mistakeAction == .fix }
+    /// "Underline it" here: nothing goes in by itself.
+    func underlinesOnly(_ policy: AppPolicy) -> Bool { policy.autocorrectEnabled && policy.mistakeAction == .underline }
+    /// Every word is looked at behind the caret, and Strong rereads: "Fix it for me" or "Underline it".
+    func looksBehindCaret(_ policy: AppPolicy) -> Bool { fixesAutomatically(policy) || underlinesOnly(policy) }
+    /// Words left as typed get a dotted line here.
+    func marksOpenWords(_ policy: AppPolicy) -> Bool {
+        underlinesOnly(policy) || fixesAutomatically(policy) && settings().autocorrectUnderlinesUnsure
     }
 
     // MARK: Coordinator events
@@ -229,8 +247,10 @@ final class AutocorrectFollowUp {
             fixRejected(word, field: rejectionField == context.field ? context.field : nil)
         }
         reportKept()
+        let openChanged = openWords.update(field: context.field, before: context.before, after: context.after)
+        _ = openWords.takeEditedAway()  // edited by the user: no longer Hunch's business
         marks.noteRead(context)
-        if historyChanged || !history.isEmpty || marks.isShowing { marks.refresh(field: context.field) }
+        if historyChanged || openChanged || !history.isEmpty || !openWords.isEmpty || marks.isShowing { marks.refresh(field: context.field) }
         publishRevertWaiting()
         countSkips(missed.update(field: context.field, before: context.before, skipped: skipped,
                                  deferSkips: catchUpOn))
@@ -345,7 +365,7 @@ final class AutocorrectFollowUp {
 
     func publishCommandZ() {
         var on = false
-        if let home = commandZ, fixesAutomaticallyOn {
+        if let home = commandZ, commandZOn {
             switch home.window.target(newest: history.entries.last, before: home.window.last) {
             case .newestMatching: on = !history.matching(field: home.field, before: home.window.home).isEmpty
             case .fix: on = history.trackedField == home.field
@@ -358,7 +378,8 @@ final class AutocorrectFollowUp {
         hooks.armCommandZUndo(on)
     }
 
-    private var fixesAutomaticallyOn: Bool { settings().autocorrectEnabled && settings().autocorrectFixAutomatically }
+    /// Command+Z is Hunch's where fixes go in by themselves: in general, or here (the newest one did).
+    private var commandZOn: Bool { settings().autocorrectBaseAction == .fix || history.entries.last?.automatic == true }
 
     /// Command+Z presses consumed while another change was going in: each runs, in order, once that
     /// change is done (`finish`), before the held keys go out. Never dropped: the monitor keeps the
@@ -418,9 +439,11 @@ final class AutocorrectFollowUp {
         countSkips(missed.reset())
         undo.reset()
         history.reset()
+        openWords.reset()
         commandZ = nil
         publishCommandZ()
         rewriteChecked = nil
+        settledReread.reset()
         lastPass = nil
         // A Strong pass still working (or stuck in its generation) stops: later passes must not wait on it.
         if rewriteTask != nil {
@@ -428,6 +451,7 @@ final class AutocorrectFollowUp {
             rewriteTask = nil
             rewriteRun += 1
             rewriting = false
+            pauseMissed = false
         }
         marks.clear()
         publishRevertWaiting()
@@ -435,6 +459,19 @@ final class AutocorrectFollowUp {
         disarmUndo()
         lastWaiting = false
         hooks.setCatchUpWaiting(false)
+    }
+
+    /// Dictation started: the model work under way stops, so no fix goes in while the field is held. What
+    /// was fixed stays known (undo, marks), unlike `focusEnded`.
+    func pauseForDictation() {
+        choice?.task.cancel()
+        choice = nil
+        guard rewriteTask != nil else { return }
+        rewriteTask?.cancel()
+        rewriteTask = nil
+        rewriteRun += 1
+        rewriting = false
+        pauseMissed = false
     }
 
     // MARK: Catch-up
@@ -547,7 +584,8 @@ final class AutocorrectFollowUp {
             }
             editApplied(field: field, after: restored, from: fixed, to: plan.text,
                         historyDone: undoPass != nil && !nearestOnly)
-            await highlight(field: field, back: plan.text.utf16.count, length: plan.word.utf16.count, when: shown)
+            await highlight(field: field, back: plan.text.utf16.count, length: plan.word.utf16.count, tone: .putBack,
+                            when: shown)
             if nearestOnly {
                 // The rest of the reread stays (Command+Z or the menu under each takes it back).
                 undo.reset()
@@ -650,14 +688,13 @@ final class AutocorrectFollowUp {
     /// `settledThrough`: the start of the text that is a suggestion just taken (its words are left alone).
     func step(_ context: TextContext, policy: AppPolicy, checkWords: Bool, settledThrough: Int? = nil,
               finding: (String) -> CorrectionFinding?,
+              alternatives: (_ typed: String, _ head: String, _ current: String) -> [String],
               score: @escaping @MainActor (_ head: String, _ continuations: [String]) async -> [Float]?) -> Bool {
-        guard fixesAutomatically(policy), Self.catchUpSurface(context.metadata.surface) else { return false }
+        guard looksBehindCaret(policy), Self.catchUpSurface(context.metadata.surface) else { return false }
         guard !busy, choice == nil else { return false }
         let field = context.field
-        let next = span.read(field: field, before: context.before, checkWords: checkWords,
-                             settledThrough: settledThrough) { stem in
-            UndoneFix.sparing(finding(stem), kept: keptAsTyped(field: field))
-        }
+        let next = nextStep(context, policy: policy, checkWords: checkWords, settledThrough: settledThrough,
+                            finding: finding, alternatives: alternatives)
         switch next {
         case nil:
             return false
@@ -674,7 +711,7 @@ final class AutocorrectFollowUp {
     /// The model is choosing for waiting words: the user's keys go on to the app meanwhile (nothing
     /// is held); the coordinator leaves reads for later, so no suggestion request supersedes the
     /// scoring. The pick then goes in like any fix typed past (`applyFix`, `typedOn`).
-    var choice: (field: FieldID, task: Task<SpanFix?, Never>)?
+    var choice: (field: FieldID, task: Task<JointChoice.Resolution, Never>)?
     var isChoosing: Bool { choice != nil }
 
     private func startChoice(_ trigger: StretchTrigger, field: FieldID, app: AppIdentity, policy: AppPolicy,
@@ -683,14 +720,21 @@ final class AutocorrectFollowUp {
         marks.clear(keepBack: trigger.before.hasPrefix(trigger.head)
                     ? trigger.before.utf16.count - trigger.head.utf16.count : nil)
         let task = Task { @MainActor [self] in
-            await choose(trigger, field: field, score: score)
+            await choose(trigger, field: field, applies: fixesAutomatically(policy), score: score)
         }
         choice = (field, task)
         Task { @MainActor [self] in
-            let fix = await task.value
+            let made = await task.value
+            var fix = made.fix
+            if let made = fix, waitsForReread?(made.word, made.replacement) == true {
+                Self.log("ambiguous words: unsure pick, left for the reread")
+                fix = nil
+            }
             // Focus left meanwhile: the choice was dropped.
             guard let c = choice, c.task == task else { return }
             choice = nil
+            // Before the fix goes in: these follow it like any earlier word.
+            if marksOpenWords(policy) { note(made.open, field: field, before: trigger.before) }
             if let fix, !busy {
                 run(field: field, keepBack: fix.changedUTF16) { [self] in
                     await applyFix(fix, field: field, app: app, policy: policy, typedOn: true)
@@ -723,20 +767,19 @@ final class AutocorrectFollowUp {
 
     /// The model chooses for the waiting words together (each as typed or one of its candidates,
     /// with the word after them); the fixes go in as one edit at the caret (`JointChoice`).
-    private func choose(_ trigger: StretchTrigger, field: FieldID,
-                        score: @escaping @MainActor (_ head: String, _ continuations: [String]) async -> [Float]?) async -> SpanFix? {
+    private func choose(_ trigger: StretchTrigger, field: FieldID, applies: Bool,
+                        score: @escaping @MainActor (_ head: String, _ continuations: [String]) async -> [Float]?) async -> JointChoice.Resolution {
         let combos = JointChoice.combos(trigger.slots)
         let continuations = combos.map { JointChoice.continuation($0, trigger) }
         let scores = await Self.withTimeout(Self.scoreTimeout) { await score(trigger.head, continuations) }
-        let resolution = JointChoice.resolve(trigger, combos: combos, scores: scores)
+        let resolution = JointChoice.resolve(trigger, combos: combos, scores: scores, applies: applies)
         Self.log("ambiguous words (\(trigger.slots.count), \(combos.count) scored): "
                  + resolution.choices.map(Self.describe).joined(separator: ", ")
                  + (scores == nil ? " (model unavailable)" : ""))
-        if let fix = resolution.fix { return fix }
-        if let offer = resolution.offer, !Task.isCancelled {
+        if resolution.fix == nil, let offer = resolution.offer, !Task.isCancelled {
             offerForCatchUp(field: field, before: trigger.before, word: offer.word, pick: offer.pick, span: offer.span)
         }
-        return nil
+        return resolution
     }
 
     /// Replaces the word and what follows it at the caret (deletes back to the word, types the fix and
@@ -781,14 +824,20 @@ final class AutocorrectFollowUp {
             undo.reset()
             disarmUndo("fix behind the caret")
         }
-        await highlight(field: field, back: edit.fixed.utf16.count, length: fix.replacement.utf16.count, when: shown)
+        await highlight(field: field, back: edit.fixed.utf16.count, length: fix.replacement.utf16.count, tone: .fixed,
+                        when: shown)
         return edit.after
     }
 
     /// Hunch changed the end of the text before the caret: everything that follows the field's
     /// text hears it once (catch-up entries, the unsettled words, typing samples).
     func editApplied(field: FieldID, after: String, from: String, to: String, missedDone: Bool = false,
-                     historyDone: Bool = false) {
+                     historyDone: Bool = false, openDone: Bool = false) {
+        let before = String(after.dropLast(to.count)) + from
+        settledReread.ownEdit(field: field, before: before, after: after)
+        if !openDone, from != to {
+            openWords.edited(field: field, before: before, from: from, to: to)
+        }
         if !missedDone { missed.rewriteEnd(from: from, to: to) }
         span.rewriteEnd(from: from, to: to)
         if !historyDone { history.rewriteEnd(from: from, to: to) }

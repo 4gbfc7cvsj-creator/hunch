@@ -182,6 +182,9 @@ public struct ArbiterSnapshot: Sendable, Equatable {
     /// its way: accept chords are still owned (and queued by the session) for a short window
     /// instead of falling through to the app. Escape is not owned.
     public var holdOnly: Bool
+    /// With `holdOnly`: the last word was just accepted (no autocorrect edit is running), so only a
+    /// press quickly following it is owned. A later one is meant for the app (Tab to the next field).
+    public var burstOnly: Bool = false
     /// Option+Down/Up cycle alternatives only when true; otherwise those keys pass to the app
     /// (replacement ghosts, or an engine/fetch that has no alternatives for this suggestion).
     public var alternativesAvailable: Bool
@@ -233,7 +236,17 @@ public protocol KeyboardMonitoring: AnyObject {
     func stop()
     func setAcceptTapEnabled(_ on: Bool)
     func events() -> AsyncStream<TypingEvent>
+    /// The accept reported last is done (its text is posted, or there was none): keys typed since then,
+    /// held by the monitor, go to the app.
+    func releaseAcceptHold()
 }
+
+public extension KeyboardMonitoring {
+    func releaseAcceptHold() {}
+}
+
+/// Who keeps the clipboard until its paste is seen (`TextInserting.insertHoldingClipboard`).
+public enum ClipboardHolder: Sendable, Equatable { case writeForMe, dictation, macro }
 
 public enum InsertionOutcome: Sendable, Equatable {
     case inserted
@@ -254,21 +267,23 @@ public protocol TextInserting {
     /// `insert` with the app's insertion quirks applied (see `InsertionWorkarounds`).
     func insert(_ text: String, into app: AppIdentity, mode: InsertionMode, chunkSize: Int,
                 workarounds: InsertionWorkarounds) async -> InsertionOutcome
-    /// `replace` with the app's insertion quirks applied to the inserted text.
+    /// `replace` with the app's insertion quirks applied to the inserted text. `pauses` false types a
+    /// long text's pieces without the short wait between them: the app has less chance to draw the line
+    /// half typed (a fix, whose arrival the caller checks).
     func replace(deletingBackward count: Int, with text: String, into app: AppIdentity, mode: InsertionMode,
-                 chunkSize: Int, workarounds: InsertionWorkarounds) async -> InsertionOutcome
+                 chunkSize: Int, workarounds: InsertionWorkarounds, pauses: Bool) async -> InsertionOutcome
     /// `insert` for a draft whose arrival the caller checks: a paste leaves `text` on the clipboard
-    /// until `releaseClipboard(restore:)`, instead of restoring the user's contents after a fixed delay
-    /// that a slow host can outlast (it would then paste the old contents, or nothing).
+    /// until `releaseClipboard(restore:holder:)`, however long the host takes.
     func insertHoldingClipboard(_ text: String, into app: AppIdentity, mode: InsertionMode, chunkSize: Int,
-                                workarounds: InsertionWorkarounds) async -> InsertionOutcome
+                                workarounds: InsertionWorkarounds, holder: ClipboardHolder) async -> InsertionOutcome
     /// Ends `insertHoldingClipboard`: puts the user's contents back (if the clipboard still holds the
-    /// text), or with `restore` false leaves the text there for the user to paste.
-    func releaseClipboard(restore: Bool)
+    /// text), or with `restore` false leaves the text there for the user to paste. Does nothing when
+    /// another paste has taken the clipboard over since: putting it back is then that one's job.
+    func releaseClipboard(restore: Bool, holder: ClipboardHolder)
     /// Deletes `count` characters before the caret, then pastes `entries` (pasteboard type → data,
-    /// one item; an image file) and holds the clipboard until `releaseClipboard(restore:)`.
+    /// one item; an image file) and holds the clipboard until `releaseClipboard(restore:holder:)`.
     func replaceHoldingClipboard(deletingBackward count: Int, withPasteboard entries: [(type: String, data: Data)],
-                                 into app: AppIdentity) async -> InsertionOutcome
+                                 into app: AppIdentity, holder: ClipboardHolder) async -> InsertionOutcome
 }
 
 /// A step in a grid picker (GIF search).
@@ -279,14 +294,14 @@ public extension TextInserting {
     func pressKey(_ keyCode: UInt16, into app: AppIdentity) -> Bool { false }
 
     func insertHoldingClipboard(_ text: String, into app: AppIdentity, mode: InsertionMode, chunkSize: Int,
-                                workarounds: InsertionWorkarounds) async -> InsertionOutcome {
+                                workarounds: InsertionWorkarounds, holder: ClipboardHolder) async -> InsertionOutcome {
         await insert(text, into: app, mode: mode, chunkSize: chunkSize, workarounds: workarounds)
     }
 
-    func releaseClipboard(restore: Bool) {}
+    func releaseClipboard(restore: Bool, holder: ClipboardHolder) {}
 
     func replaceHoldingClipboard(deletingBackward count: Int, withPasteboard entries: [(type: String, data: Data)],
-                                 into app: AppIdentity) async -> InsertionOutcome {
+                                 into app: AppIdentity, holder: ClipboardHolder) async -> InsertionOutcome {
         .failed("pasting images is not supported")
     }
 
@@ -302,8 +317,14 @@ public extension TextInserting {
     }
 
     func replace(deletingBackward count: Int, with text: String, into app: AppIdentity, mode: InsertionMode,
-                 chunkSize: Int, workarounds: InsertionWorkarounds) async -> InsertionOutcome {
+                 chunkSize: Int, workarounds: InsertionWorkarounds, pauses: Bool) async -> InsertionOutcome {
         await replace(deletingBackward: count, with: text, into: app, mode: mode, chunkSize: chunkSize)
+    }
+
+    func replace(deletingBackward count: Int, with text: String, into app: AppIdentity, mode: InsertionMode,
+                 chunkSize: Int, workarounds: InsertionWorkarounds) async -> InsertionOutcome {
+        await replace(deletingBackward: count, with: text, into: app, mode: mode, chunkSize: chunkSize,
+                      workarounds: workarounds, pauses: true)
     }
 }
 
@@ -378,10 +399,11 @@ public enum HeldBackFit {
     /// True when "Start suggesting after" is Auto and the line is still in its first three words,
     /// where `EarlyLineFloor` holds suggestions to a higher bar: most guesses get held back there, so
     /// the placeholder showed far too often and too early (the user, 2026-12-04). It shows from the
-    /// fourth word on (a half-typed fourth word counts). A fixed start setting is unaffected.
+    /// fourth word on (a half-typed fourth word counts), and the same in each new sentence on the line.
+    /// A fixed start setting is unaffected.
     public static func inAutoEarlyWords(_ before: String, surface: SurfaceKind, startSetting: Int) -> Bool {
         guard startSetting == HunchSettings.autoStartWords else { return false }
-        return TypedWords.onCurrentLine(before, surface: surface) < 4
+        return EarlyLineFloor.isEarly(before, surface: surface)
     }
 
     /// True when the placeholder would be drawn over the field's own text, so it must not show:
@@ -486,6 +508,11 @@ public struct GhostTweaks: Sendable, Equatable {
         self.init(fontSizeFactor: factor.isFinite ? min(max(factor, Self.factorRange.lowerBound), Self.factorRange.upperBound) : 1,
                   verticalOffset: offset.isFinite ? offset : 0,
                   greyForced: policy.greySuggestionColorEnabled, appearance: policy.appearance)
+    }
+
+    /// The look to draw with: the own look on `main`'s sliders, else `main` (Settings → Appearance).
+    public func look(main: AppearanceSettings) -> AppearanceSettings {
+        appearance?.withSliders(of: main) ?? main
     }
 }
 
@@ -766,11 +793,19 @@ public struct HunchSettings: Codable, Sendable, Equatable {
     /// Include the window title (e.g. a chat or email subject) in the prompt. Off by default; the
     /// app name and website domain are always included.
     public var windowTitleContextEnabled: Bool
-    /// Show a fix for a misspelled last word (struck through + correction); Tab applies it.
+    /// Autocorrect on or off; what it does with a mistake is `autocorrectAction`.
     public var autocorrectEnabled: Bool
-    /// Autocorrect: fix a misspelled word as soon as it is finished instead of showing the fix and
-    /// waiting for Tab. Backspace straight after restores the word. Off by default.
-    public var autocorrectFixAutomatically: Bool = false
+    /// Autocorrect: "When Hunch finds a mistake", underline it, show the fix for Tab, or fix it at once.
+    /// Files from before it had `autocorrectFixAutomatically` (`HunchSettingsStore.migrateAutocorrectAction`).
+    public var autocorrectAction: AutocorrectAction = .show
+    /// "Underline the ones it isn't sure about" (with "Fix it for me"): close calls, wrong words in quotes
+    /// with Fix quotes off, and long runs of words typed together get a dotted line.
+    public var autocorrectUnderlinesUnsure: Bool = true
+    /// The choice apps without one of their own start from. With autocorrect off in general, an app that
+    /// turns it on gets no fixes by itself.
+    public var autocorrectBaseAction: AutocorrectAction {
+        !autocorrectEnabled && autocorrectAction == .fix ? .show : autocorrectAction
+    }
     /// "Fix punctuation": missing apostrophes, spaces around punctuation, doubled spaces. Needs
     /// autocorrect; apps can turn it off (off in Chats). On by default.
     public var fixPunctuation: Bool = true
@@ -784,10 +819,10 @@ public struct HunchSettings: Codable, Sendable, Equatable {
     /// Autocorrect Strength: Light (spell checker only, never the model), Balanced (default), Strong
     /// (Balanced plus the whole-field rewrite at pauses). Apps, sites and categories can override it.
     public var autocorrectStrength: AutocorrectStrength = .balanced
-    /// Strong: seconds without typing before the rewrite rereads the paragraph (0.5–3; a sentence end
+    /// Strong: seconds without typing before the rewrite rereads the paragraph (0.2–3; a sentence end
     /// starts one at once).
     public var autocorrectRewritePause: Double = 1.0
-    public static let rewritePauseRange: ClosedRange<Double> = 0.5...3
+    public static let rewritePauseRange: ClosedRange<Double> = 0.2...3
     /// "Undo a fix with": the Backspace gesture that puts back a fix at the caret (the word just
     /// typed). Command+Z works too, in either mode, and also reaches fixes further back.
     public var autocorrectUndoGesture: AutocorrectUndoGesture = .backspace

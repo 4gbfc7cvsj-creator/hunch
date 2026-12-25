@@ -14,12 +14,12 @@ public final class EndpointCompletionEngine: CompletionEngine {
     private let registry: any FramerRegistry
     private let postProcessor: any SuggestionPostProcessing
     private let promptTokenBudget: Int
-    private let isShutDown = Mutex(false)
+    private let gate = SessionGate()
     private let active = Mutex<[UInt64: Task<CompletionResult, Error>]>([:])
     /// The write-for-me draft in flight, if any.
     let writes = Mutex<Task<String, any Error>?>(nil)
 
-    var isShutDownNow: Bool { isShutDown.withLock { $0 } }
+    var isShutDownNow: Bool { gate.isClosed }
     /// Write prompts carry long reference text: the remote model's context minus room for the draft.
     var promptBudgetForWrites: Int { 6000 }
 
@@ -56,16 +56,18 @@ public final class EndpointCompletionEngine: CompletionEngine {
     /// Cancels everything in flight and invalidates the URLSession. The engine can't be used
     /// afterwards (requests fail); call it when the engine is replaced or dropped.
     public func shutdown() {
-        // Flag first: starting a task on an invalidated session raises an Objective-C exception.
-        isShutDown.withLock { $0 = true }
+        // Starting a task on an invalidated session raises an Objective-C exception, so the session goes
+        // only once no request is between its check and its end (`SessionGate`).
+        let session = self.session
+        gate.close { session.invalidateAndCancel() }
         cancel(olderThan: RequestID(.max))
         cancelWrites()
-        session.invalidateAndCancel()
+        session.getAllTasks { $0.forEach { $0.cancel() } }
     }
 
     public func complete(_ request: CompletionRequest,
                          partial: @escaping @Sendable (String) -> Void) async throws -> CompletionResult {
-        if isShutDown.withLock({ $0 }) { throw CancellationError() }
+        if isShutDownNow { throw CancellationError() }
         try EndpointURLPolicy.validate(config.baseURL, allowNonLoopback: config.allowNonLoopback)
         let clock = ContinuousClock()
         if request.prewarmOnly {
@@ -142,7 +144,8 @@ public final class EndpointCompletionEngine: CompletionEngine {
         let wireRequest = urlRequest
 
         let required = framed.requiredPrefix
-        if isShutDown.withLock({ $0 }) { throw CancellationError() }
+        guard gate.enter() else { throw CancellationError() }
+        defer { gate.leave() }
         let session = self.session
         let timeout = config.timeoutSeconds
         let maxWords = request.decode.maxWords
@@ -343,6 +346,10 @@ extension EndpointCompletionEngine: WriteGenerating {
             dictation.context.titleNames = []
             dictation.context.appName = nil
             dictation.transcript = SecretSanitizer.redact(dictation.transcript, surface: request.context.surface)
+            // The dictation's own earlier words (chunked cleanup) go like the transcript.
+            dictation.context.settledText = dictation.context.settledText.map {
+                SecretSanitizer.redact($0, surface: request.context.surface)
+            }
             out.dictation = dictation
         }
         if !isLoopback {
@@ -382,11 +389,16 @@ extension EndpointCompletionEngine: WriteGenerating {
             urlRequest.setValue(bearer, forHTTPHeaderField: "Authorization")
         }
         let wire = urlRequest
+        guard gate.enter() else { throw CancellationError() }
+        defer { gate.leave() }
         let session = self.session
         let mode = request.mode, shape = request.shape
         // Suggested replies are a list the app parses: no draft clean-up.
         let isReplies = request.replies != nil
-        let clean: @Sendable (String) -> String = { isReplies ? $0 : DraftCleanup.clean($0, mode: mode, shape: shape) }
+        let source = request.source
+        let clean: @Sendable (String) -> String = {
+            isReplies ? $0 : DraftCleanup.clean($0, mode: mode, shape: shape, source: source)
+        }
         let recorder = DiagnosticRecorder.shared
         let started = ContinuousClock.now
         let raw: String

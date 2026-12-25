@@ -32,6 +32,10 @@ extension AppPolicy {
         if let v = p.autocorrectEnabled { r.autocorrectEnabled = v }
         if let v = p.autocorrectStrength { r.autocorrectStrength = v }
         if let v = p.fixAutomaticallyAllowed { r.fixAutomaticallyAllowed = v }
+        if let v = p.autocorrectAction {
+            r.autocorrectAction = v
+            r.fixAutomaticallyAllowed = true
+        }
         if let v = p.leavesChatShorthand { r.leavesChatShorthand = v }
         if let v = p.autoCapitalizationAllowed { r.autoCapitalizationAllowed = v }
         if let v = p.appliesTextReplacements { r.appliesTextReplacements = v }
@@ -76,6 +80,7 @@ public final class DefaultPolicyResolver: AppPolicyResolving {
         var overrides: [String: TempOverride] = [:]
         var autocorrectByDefault = true
         var strengthByDefault = AutocorrectStrength.balanced
+        var actionByDefault = AutocorrectAction.show
         var emojiByDefault = true
     }
 
@@ -122,6 +127,12 @@ public final class DefaultPolicyResolver: AppPolicyResolving {
         state.withLock { $0.strengthByDefault = value }
     }
 
+    /// Base-layer default for "When Hunch finds a mistake" (`HunchSettings.autocorrectBaseAction`); per-app
+    /// patches override it.
+    public func setAutocorrectActionByDefault(_ value: AutocorrectAction) {
+        state.withLock { $0.actionByDefault = value }
+    }
+
     /// Base-layer default for emoticon emoji and ":" emoji search (the general emoji setting);
     /// per-app patches override either.
     public func setEmojiByDefault(_ value: Bool) {
@@ -138,16 +149,17 @@ public final class DefaultPolicyResolver: AppPolicyResolving {
 
     public func resolve(bundleID: String, urlHost: String?) -> ResolvedPolicy {
         let current = now()
-        let (byDefault, midLine, temp, autocorrect, emoji, strength): (Bool, Bool, TempOverride?, Bool, Bool, AutocorrectStrength) = state.withLock { s in
+        let (byDefault, midLine, temp, autocorrect, emoji, strength, action): (Bool, Bool, TempOverride?, Bool, Bool, AutocorrectStrength, AutocorrectAction) = state.withLock { s in
             if let o = s.overrides[bundleID], o.until <= current { s.overrides.removeValue(forKey: bundleID) }
             return (s.enabledByDefault, s.midLineByDefault, s.overrides[bundleID], s.autocorrectByDefault,
-                    s.emojiByDefault, s.strengthByDefault)
+                    s.emojiByDefault, s.strengthByDefault, s.actionByDefault)
         }
         var policy = AppPolicy.default
         policy.enabled = byDefault
         policy.midLineEnabled = midLine
         policy.autocorrectEnabled = autocorrect
         policy.autocorrectStrength = strength
+        policy.autocorrectAction = action
         policy.emoticonEmojiEnabled = emoji
         policy.emojiSearchEnabled = emoji
         var sources: [PolicyKey] = []

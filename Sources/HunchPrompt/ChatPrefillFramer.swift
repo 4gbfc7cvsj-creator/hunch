@@ -51,6 +51,12 @@ public struct ChatPrefillFramer: PromptFramer {
         /// Wrap the screen, clipboard and writing-sample content in matching tags (`<screen>…</screen>`),
         /// so the model sees where each reference block ends (2026-12-17 tags eval); labels stay as they are.
         var tagBlocks = false
+        /// Send the instruction as the system turn and the context as the user turn, for models whose template has
+        /// a system role (2026-12-23 12B eval); without one it stays in the user turn.
+        var instructionAsSystem = false
+        /// Send the labeled conversation at the end of the screen text ("Me: …", "Name: …") as real chat turns, the
+        /// writer's messages as the model's own (2026-12-23 12B eval); a screen without "Me:" lines goes as it is.
+        var conversationAsTurns = false
 
         /// Wording v1.
         public static let v1 = Wording(
@@ -272,6 +278,56 @@ public struct ChatPrefillFramer: PromptFramer {
         }()
         public static let tagged: [Wording] = [t1]
 
+        /// d1: a more detailed prompt for larger models (2026-12-23, Gemma 4 12B): says what to work out from the
+        /// context first, when to be specific and when to stay open, when to stop, and what the screen text is.
+        public static let d1: Wording = {
+            var w = i1g1
+            w.id = "chat-prefill-d1"
+            w.instruction = """
+                I am in the middle of typing something, and your reply already starts with what I have typed so far. \
+                Carry on from its last character with the next few words, exactly as I would type them.
+
+                First work out, without writing it down: what I am answering or working on, who said what and which \
+                message is the newest, what my text already says, and what I still want to say. Then:
+                - Match my voice, tone, and language, as casual or as formal as my own writing, and keep my point of view.
+                - When the context makes the next words clear, be specific and use its names, times, and facts. When it \
+                does not, choose words that fit without guessing at details.
+                - Stay consistent with the context: never contradict it, repeat it back, or repeat what I already typed.
+                - If my text already says all it needs to, finish it there instead of adding filler.
+                - The words are mine and speak for me; never write as an AI, an assistant, or a chatbot. Never reply to me, \
+                explain, or add quotation marks.
+                Everything below is background only.
+                """
+            w.screen = "\n\nText a computer read off my screen near where I am typing (reference only). It can mix the real "
+                + "conversation or document with buttons, sidebars, times, and misread letters; use the parts that matter "
+                + "for what I am writing. The lines nearest my text come last:\n"
+            return w
+        }()
+        /// sys1: i1g1 with the instruction in the system turn.
+        public static let sys1: Wording = {
+            var w = i1g1
+            w.id = "chat-prefill-sys1"
+            w.instructionAsSystem = true
+            return w
+        }()
+        /// m1: i1g1 asking for the rest of the message instead of the next few words (multi-sentence test).
+        public static let m1: Wording = {
+            var w = i1g1
+            w.id = "chat-prefill-m1"
+            w.instruction = w.instruction.replacingOccurrences(
+                of: "writing the next few words as me",
+                with: "writing the rest of what I am typing as me, in as many sentences as I would use")
+            return w
+        }()
+        /// turns1: i1g1 with the conversation on screen sent as real turns.
+        public static let turns1: Wording = {
+            var w = i1g1
+            w.id = "chat-prefill-turns1"
+            w.conversationAsTurns = true
+            return w
+        }()
+        public static let detailed: [Wording] = [d1, sys1, m1, turns1]
+
         // MARK: Lean wording for small models (2026-12-12, Gemma 3 1B). Built from the Gemma 3 vs Qwen examples
         // (docs/features/small-models-g3-results-20261211.md): the AI line got echoed ("a digital echo of my own
         // thoughts", "I am not an AI"), "write as me / match my voice" drifted into flowery filler, the screen
@@ -351,11 +407,15 @@ public struct ChatPrefillFramer: PromptFramer {
         let healed = Healing.split(before: input.before)
         func open(_ tag: String) -> String { w.tagBlocks ? "<\(tag)>\n" : "" }
         func close(_ tag: String) -> String { w.tagBlocks ? "\n</\(tag)>" : "" }
+        let systemOpen = w.instructionAsSystem ? markers.systemOpen : nil
         var layout: [LayoutItem] = [
-            .fixed(PromptSegment(text: markers.userOpen, kind: .control, stability: .stable)),
+            .fixed(PromptSegment(text: systemOpen ?? markers.userOpen, kind: .control, stability: .stable)),
             .block(Block(prefix: input.surface == .code ? w.codeInstruction : w.instruction, content: "", suffix: "",
                          priority: .instruction, stability: .stable, keep: .whole)),
         ]
+        if systemOpen != nil {
+            layout.append(.fixed(PromptSegment(text: markers.turnClose + markers.userOpen, kind: .control, stability: .stable)))
+        }
         // Who the writer is, then how they write.
         if let about = cleaned(input.aboutWriter) {
             layout.append(.block(Block(prefix: w.aboutWriter, content: about, suffix: "",
@@ -393,7 +453,9 @@ public struct ChatPrefillFramer: PromptFramer {
                                    stability: .perField, keep: .whole))
         }
         if w.samplesBeforeScreen, let styleBlock { layout.append(styleBlock) }
-        if let screen = cleaned(input.screenContext).flatMap({ lastLines($0, w.screenMaxLines) }) {
+        let wholeScreen = cleaned(input.screenContext).flatMap { lastLines($0, w.screenMaxLines) }
+        let conversation = w.conversationAsTurns ? wholeScreen.flatMap(ScreenConversation.init) : nil
+        if let screen = conversation.map(\.before) ?? wholeScreen, !screen.isEmpty {
             layout.append(.block(Block(prefix: w.screen + open("screen"),
                                        content: screen, suffix: close("screen"), priority: .screen,
                                        stability: .perField,
@@ -424,8 +486,26 @@ public struct ChatPrefillFramer: PromptFramer {
             layout.append(.block(Block(prefix: closing, content: "", suffix: "", priority: .instruction,
                                        stability: .perField, keep: .whole)))
         }
-        layout.append(.fixed(PromptSegment(text: markers.turnClose, kind: .control, stability: .perField)))
-        layout.append(.fixed(PromptSegment(text: markers.assistantOpen, kind: .control, stability: .perField)))
+        func control(_ text: String) { layout.append(.fixed(PromptSegment(text: text, kind: .control, stability: .perField))) }
+        func turn(_ text: String) {
+            layout.append(.block(Block(prefix: "", content: text, suffix: "", priority: .screen, stability: .perField,
+                                       keep: .end, maxContentTokens: 200)))
+        }
+        if let conversation {
+            layout.append(.block(Block(prefix: "\n\nThe conversation I am in follows; your turns are my own messages.",
+                                       content: "", suffix: "", priority: .instruction, stability: .perField, keep: .whole)))
+            for (i, message) in conversation.messages.enumerated() {
+                // The context is the first user turn, so another person's opening message goes on in it.
+                if message.mine || i > 0 { control(markers.turnClose + (message.mine ? markers.assistantOpen : markers.userOpen)) }
+                turn((message.mine || i > 0 ? "" : "\n\n") + message.text)
+            }
+            if conversation.messages.last?.mine == true {
+                control(markers.turnClose + markers.userOpen)
+                turn("(no new message yet)")
+            }
+        }
+        control(markers.turnClose)
+        control(markers.assistantOpen)
         if let off = markers.reasoningOff {
             layout.append(.fixed(PromptSegment(text: off, kind: .control, stability: .perField)))
         }
@@ -435,6 +515,47 @@ public struct ChatPrefillFramer: PromptFramer {
                                                      counter: counter)
         return FramedPrompt(segments: assembled.segments, requiredPrefix: healed.requiredPrefix, framerID: id,
                             style: style, budgetNotes: assembled.notes)
+    }
+}
+
+/// The conversation at the end of a screen's text, split into turns: "Me:" lines are the writer's, any other short
+/// label is someone else's, and unlabeled lines belong to the message above them. nil without a "Me:" line.
+struct ScreenConversation: Equatable {
+    struct Message: Equatable { var mine: Bool; var text: String }
+    /// The screen text above the conversation.
+    var before: String
+    var messages: [Message]
+    /// How far up from the field to look.
+    static let lineLimit = 14
+
+    init?(_ screen: String) {
+        let lines = screen.split(separator: "\n").map(String.init).filter { !$0.allSatisfy(\.isWhitespace) }
+        let tail = lines.suffix(Self.lineLimit)
+        guard tail.contains(where: { $0.hasPrefix("Me:") }),
+              let start = tail.firstIndex(where: { Self.label($0) != nil }) else { return nil }
+        before = lines[..<start].joined(separator: "\n")
+        messages = []
+        for line in lines[start...] {
+            guard let label = Self.label(line) else {
+                messages[messages.count - 1].text += "\n" + line
+                continue
+            }
+            let mine = label == "Me"
+            // The writer's own words without the label; other people keep theirs, so the model knows who is speaking.
+            let text = mine ? line.dropFirst(3).trimmingCharacters(in: .whitespaces) : line
+            if let last = messages.last, last.mine == mine { messages[messages.count - 1].text += "\n" + text } else {
+                messages.append(Message(mine: mine, text: text))
+            }
+        }
+        messages.removeAll { $0.text.isEmpty }
+        if messages.isEmpty { return nil }
+    }
+
+    private static func label(_ line: String) -> String? {
+        guard let colon = line.firstIndex(of: ":"), line.distance(from: line.startIndex, to: colon) <= 25,
+              colon > line.startIndex else { return nil }
+        let next = line.index(after: colon)
+        return next == line.endIndex || line[next] == " " ? String(line[..<colon]) : nil
     }
 }
 
@@ -463,7 +584,8 @@ func vocabularyList(_ words: [String]) -> String? {
 public struct DefaultFramerRegistry: FramerRegistry {
     public let all: [any PromptFramer]
 
-    /// Automatic selection takes the first framer of the wanted style, so order sets the default.
+    /// Automatic selection takes the first framer of the wanted style, so order sets the default. Gemma 4 12B gets
+    /// the detailed wording d1 (`LargeModelPrompt`).
     /// Instruct: chat-prefill-i1g1 (2026-11-19 gated-notes study: i1 plus the few learned words that
     /// pass `VocabularyGate`, named last; the engine then keeps only the mid-word learned-word bias).
     /// Earlier:
@@ -476,7 +598,8 @@ public struct DefaultFramerRegistry: FramerRegistry {
     ] + (ChatPrefillFramer.Wording.v6Screening.filter { $0.id != ChatPrefillFramer.Wording.v6b3.id }
         + ChatPrefillFramer.Wording.v7Combinations + ChatPrefillFramer.Wording.instructionFraming.filter { $0.id != ChatPrefillFramer.Wording.i1.id }
         + ChatPrefillFramer.Wording.vocabularyNotes.filter { $0.id != ChatPrefillFramer.Wording.i1g1.id }
-        + ChatPrefillFramer.Wording.dynamicLength + ChatPrefillFramer.Wording.lean + ChatPrefillFramer.Wording.tagged).map { ChatPrefillFramer($0) }
+        + ChatPrefillFramer.Wording.dynamicLength + ChatPrefillFramer.Wording.lean + ChatPrefillFramer.Wording.tagged
+        + ChatPrefillFramer.Wording.detailed).map { ChatPrefillFramer($0) }
         + (DocumentFramer.Wording.v3Screening + DocumentFramer.Wording.v4Combinations).map { DocumentFramer($0) }
 
     public init(framers: [any PromptFramer] = DefaultFramerRegistry.standardFramers) {
@@ -487,6 +610,8 @@ public struct DefaultFramerRegistry: FramerRegistry {
         if let override, let chosen = all.first(where: { $0.id == override }), chosen.supports(profile) {
             return chosen
         }
+        if LargeModelPrompt.applies(to: profile),
+           let detailed = all.first(where: { $0.id == ChatPrefillFramer.Wording.d1.id }) { return detailed }
         let wanted: FramingStyle = (profile.isInstruct && profile.markers != nil) ? .chatPrefill : .document
         if let match = all.first(where: { $0.style == wanted && $0.supports(profile) }) { return match }
         return all.first(where: { $0.supports(profile) }) ?? DocumentFramer()

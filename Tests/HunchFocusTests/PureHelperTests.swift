@@ -280,6 +280,19 @@ private func context(_ before: String, field: FieldID) -> TextContext {
     #expect(emits(&d, .context(context("", field: f), after)))
 }
 
+// A forced read (`requestFreshRead`) resets the deduper: the unchanged field goes out once, then
+// repeats are suppressed again.
+@Test func dedupResetLetsAnUnchangedContextThroughOnce() {
+    var d = EmissionDeduper()
+    let f = FieldID(pid: 1, elementHash: 2, generation: 1)
+    let geo = CaretGeometry(caretRect: CGRect(x: 10, y: 10, width: 1, height: 16), quality: .exact)
+    #expect(emits(&d, .context(context("hi", field: f), geo)))
+    #expect(!emits(&d, .context(context("hi", field: f), geo)))
+    d.reset()
+    #expect(emits(&d, .context(context("hi", field: f), geo)))
+    #expect(!emits(&d, .context(context("hi", field: f), geo)))
+}
+
 @Test func dedupRecordSuppressesFollowUp() {
     var d = EmissionDeduper()
     d.record(.blocked(.trackingPaused, nil))

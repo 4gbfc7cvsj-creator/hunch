@@ -53,3 +53,35 @@ private func patch(_ configure: (inout AppPolicyPatch) -> Void) -> AppPolicyPatc
     #expect(p.macroKinds == ["ask": true])
     #expect(p.macroTriggers == nil)
 }
+
+/// Macros never run where Hunch is off, judged like everything else: the site over its browser, a
+/// category's Off, a pause in the app. The app's own Macros switch doesn't bring them back.
+@Test func macrosFollowWhetherHunchIsOnHere() {
+    let user: [PolicyKey: AppPolicyPatch] = [
+        .app(bundleID: "a.browser"): patch { $0.enabled = false },
+        .domain(pattern: "on.example.com"): patch { $0.enabled = true },
+        .app(bundleID: "a.notes"): patch { $0.enabled = false; $0.macrosEnabled = true },
+        .category(name: "Quiet"): patch { $0.enabled = false },
+        .app(bundleID: "a.quiet"): patch { $0.appCategory = "Quiet" },
+        .app(bundleID: "a.nomacros"): patch { $0.macrosEnabled = false },
+        .domain(pattern: "off.example.com"): patch { $0.enabled = false },
+    ]
+    let r = DefaultPolicyResolver(completionsEnabledByDefault: true, seeds: [:], userPatches: { user },
+                                  automaticCategories: .none)
+    var settings = HunchSettings()
+    func runs(_ app: String, _ host: String? = nil) -> Bool {
+        MacroGate.allows(settings: settings, policy: r.resolve(bundleID: app, urlHost: host).policy)
+    }
+    #expect(runs("a.mail"))
+    #expect(!runs("a.notes") && !runs("a.quiet") && !runs("a.nomacros"))
+    #expect(!runs("a.browser") && runs("a.browser", "on.example.com"))
+    #expect(runs("a.other") && !runs("a.other", "off.example.com"))
+
+    r.setTemporaryOverride(bundleID: "a.mail", enabled: false, until: .distantFuture)
+    #expect(!runs("a.mail"))
+    r.clearTemporaryOverride(bundleID: "a.mail")
+
+    // The general Suggestions switch alone doesn't stop them.
+    settings.enabled = false
+    #expect(runs("a.mail") && !runs("a.notes"))
+}

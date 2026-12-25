@@ -16,6 +16,8 @@ final class SpeechOutput: NSObject, AVSpeechSynthesizerDelegate {
     /// Which speech a finish belongs to (a stopped `say` reports its end after the next one started).
     private var generation = 0
     private var waiting: CheckedContinuation<Bool, Never>?
+    /// The utterance being spoken: a cut one reports its end after the next one started.
+    private var current: AVSpeechUtterance?
 
     override init() {
         super.init()
@@ -40,6 +42,7 @@ final class SpeechOutput: NSObject, AVSpeechSynthesizerDelegate {
         utterance.postUtteranceDelay = 0.1
         return await withCheckedContinuation { continuation in
             waiting = continuation
+            current = utterance
             synthesizer.speak(utterance)
         }
     }
@@ -76,6 +79,7 @@ final class SpeechOutput: NSObject, AVSpeechSynthesizerDelegate {
     }
 
     func stop() {
+        current = nil
         if synthesizer.isSpeaking { synthesizer.stopSpeaking(at: .immediate) }
         if let system, system.isRunning { system.terminate() }
         system = nil
@@ -89,12 +93,20 @@ final class SpeechOutput: NSObject, AVSpeechSynthesizerDelegate {
         wait.resume(returning: completed)
     }
 
+    private func finish(_ ended: ObjectIdentifier, _ completed: Bool) {
+        guard let current, ObjectIdentifier(current) == ended else { return }
+        self.current = nil
+        finish(completed)
+    }
+
     nonisolated func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didFinish utterance: AVSpeechUtterance) {
-        Task { @MainActor in self.finish(true) }
+        let ended = ObjectIdentifier(utterance)
+        Task { @MainActor in self.finish(ended, true) }
     }
 
     nonisolated func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didCancel utterance: AVSpeechUtterance) {
-        Task { @MainActor in self.finish(false) }
+        let ended = ObjectIdentifier(utterance)
+        Task { @MainActor in self.finish(ended, false) }
     }
 
     // MARK: Voices

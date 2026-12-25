@@ -49,7 +49,8 @@ private struct TrimmedSearch: BiasedCompletionSearching {
         DiagnosticRecorder.shared.disable()
         let engine = LocalCompletionEngine(host: FakeHost(profile: baseProfile), search: { TrimmedSearch() })
         _ = try await engine.complete(makeRequest(9001, before: "I am a")) { _ in }
-        #expect(DiagnosticRecorder.shared.entries.isEmpty)
+        // Only this request: another suite's, running at the same time, can slip in as the recorder closes.
+        #expect(!DiagnosticRecorder.shared.entries.contains { $0.requestKey == 9001 })
     }
 
     @Test func recordsThePromptTheWordsAndTheCutWhileOpen() async throws {

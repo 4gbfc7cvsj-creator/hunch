@@ -25,7 +25,7 @@ chats, polished at work, precise in AI prompts.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset=".github/readme/effects-dark.gif">
-  <img src=".github/readme/effects-light.gif" alt="Suggestions arriving with different effects: paws, decode, falling leaves" width="720">
+  <img src=".github/readme/effects-light.gif" alt="Suggestions arriving with different effects: Paws, Cyberpunk, Matrix and Neon" width="720">
 </picture>
 
 Suggestions can arrive with an effect: paw prints, a decoder scramble, falling leaves and more, each
@@ -118,14 +118,18 @@ Run the tests with `swift test`. `scripts/make-dmg.sh` packages the built app as
 
 ## Updates
 
-What's new in **1.1.0** ([download](../../releases/latest)):
+What's new in **1.1.1** ([download](../../releases/latest)):
 
-- **Voice conversation** (experimental): Hunch reads chat replies aloud and you answer by voice. A glow along the chat box shows when it's listening, long replies are summarized ("read it all" reads the whole thing), and the pause before it sends is adjustable.
-- **Dictation** shows your words as you speak, in a box over the text field, then puts the cleaned text in with one paste. Optional rough words appear right away from macOS's on-device recognizer. Mid-sentence dictation gets the spacing and capitals right, and autocorrect stays out of the way while you dictate.
-- **Screen context** now reads Messages, Slack, Mail replies and web pages through Accessibility.
-- **Quick replies** are shorter, answer the end of the message, skip exchanges that are already wrapped up, and step aside during dictation or voice conversation.
-- **Autocorrect** never turns a name or place into another word, or a "not" word into its opposite, and leaves alone names from the window title and the senders of messages. Command-Z steps back more reliably.
-- **Suggestions** aren't offered at links, emails, file paths or code, and a suggestion you're reading isn't swapped out when a new message arrives.
+- **Suggestions** are fewer and better: weak guesses right after a finished sentence and suggestions of three letters or fewer no longer show, and none appear while macOS or another app is dictating into the field. In claims, applications and other official forms, the wording is plain and neutral.
+- **Macros** understand many more ways of writing: `/in 3 days`, `/dec 25`, `/5'10" to cm`, `/20% off 80`, `/10k usd to eur`, and spoken numbers. They no longer run in apps and sites where Hunch is off.
+- **Dictation** cleans up finished sentences while you're still talking, so long dictations are ready sooner. Names on screen are spelled right more often, a late "actually no, make that Tuesday" fixes the earlier sentence, and there's a new Thorough cleanup level. Dictation now stops when you move into a password field.
+- **Quick replies** wait until the other side has finished writing. **Voice conversation** stays with the chat it started in.
+- **Autocorrect** underlines the words it fixed: click one to pick another word or get yours back. Words it isn't sure about get a dotted line, and under "When Hunch finds a mistake" you can have it only underline and never fix by itself. It prefers an everyday word over an unusual learned one, and Strong makes one correction per pause and leaves "I" alone.
+- **Red lines**: Settings → Autocorrect can hide macOS's own red typo lines, so they don't clash with Hunch's (off by default; reopen your apps to see it). Messages, Chrome, Discord and similar apps have their own spell check, and the tip there says where to turn it off.
+- **Fixed**: the emoji list shows all its rows, Strong waits while you type an emoji shortcode, and the lines under fixed words stay put in long texts.
+- **Effects**: a new Cyberpunk effect, and Matrix, Neon, Stardust, Ember, Ocean, Wisteria, Autumn, Winter and Spooky redone, each with a motion of its own.
+- **Typing on** right after taking a suggestion keeps every letter in order, and a polish in **Write for me** stays in the language of your text.
+- **Settings** are tidier, with a new Troubleshooting window under Privacy & Data, and the welcome tour shows the current features.
 
 Earlier versions are on the wiki's [Updates](../../wiki/Updates) page.
 

@@ -336,6 +336,7 @@ struct OnboardingView: View {
         case .autocorrect: AutocorrectPage(settings: model.settings)
         case .writeForMe: WriteForMePage(settings: model.settings)
         case .dictation: DictationPage(model: model)
+        case .macros: MacrosPage(settings: model.settings)
         case .appearance: AppearancePage(settings: model.settings)
         case .personalize: PersonalizePage(settings: model.settings)
         case .done: DonePage(model: model)

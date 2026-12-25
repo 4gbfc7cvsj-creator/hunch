@@ -6,9 +6,8 @@ import SwiftUI
 /// Privacy & Data: permissions, what Hunch can see and keep, and diagnostics.
 struct PrivacyDataPane: View {
     let model: SettingsModel
-    /// Other apps' key taps and the Secure Input owner; read on appear and on Refresh.
-    @State private var keyDiagnostics = KeyDiagnostics.Snapshot()
     @State private var showingLogs = false
+    @State private var showingTools = false
     @State private var savedSummary = ""
 
     var body: some View {
@@ -32,34 +31,12 @@ struct PrivacyDataPane: View {
                 .searchAnchor("privacy.savedLogs")
                 .onAppear { savedSummary = SavedLogsSheet.summary() }
                 LabeledContent {
-                    Button("Diagnostic console\u{2026}") { DiagnosticConsoleController.shared.show() }
+                    Button("Show\u{2026}") { showingTools = true }
                 } label: {
-                    SettingLabel("Diagnostic console", info: "Shows what went into each model request and what came out, live, while its window is open. Kept in memory only and thrown away when you close it; nothing is saved.")
+                    Text("Troubleshooting")
+                    Text("The diagnostic console, and apps that intercept keys.")
                 }
-                .searchAnchor("privacy.console")
-                LabeledContent("Apps that intercept keys") {
-                    Button("Refresh") { keyDiagnostics = KeyDiagnostics.snapshot() }
-                }
-                .searchAnchor("privacy.interceptors")
-                .onAppear { keyDiagnostics = KeyDiagnostics.snapshot() }
-                if keyDiagnostics.rows.isEmpty {
-                    Text(DiagnosticsWording.noInterceptors).foregroundStyle(.secondary)
-                } else {
-                    ForEach(keyDiagnostics.rows) { row in
-                        LabeledContent {
-                            if let warning = row.warning {
-                                Label(warning, systemImage: "exclamationmark.triangle")
-                                    .foregroundStyle(.secondary)
-                            }
-                        } label: {
-                            Text(row.name)
-                            Text(row.caption)
-                        }
-                    }
-                }
-                if let secureInput = keyDiagnostics.secureInput {
-                    Text(secureInput)
-                }
+                .searchAnchor("privacy.troubleshooting")
             }
         }
         .formStyle(.grouped)
@@ -67,6 +44,7 @@ struct PrivacyDataPane: View {
         .sheet(isPresented: $showingLogs, onDismiss: { savedSummary = SavedLogsSheet.summary() }) {
             SavedLogsSheet()
         }
+        .sheet(isPresented: $showingTools) { TroubleshootingSheet() }
     }
 }
 

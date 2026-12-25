@@ -11,7 +11,11 @@ import QuartzCore
 enum SweepMask {
     /// Masks `view` (layer-backed, not flipped) with the sweep over `lines`: each line's rect in the
     /// view's own coordinates, in reading order. With `reduceMotion`, a steady dim instead.
-    static func apply(to view: NSView, lines: [CGRect], reduceMotion: Bool) {
+    /// `keepRest`: everything outside `lines` stays as it is (the sweep covers only part of the text).
+    /// `begin`: when the sweep started (`CACurrentMediaTime`), so a mask made again for new text carries
+    /// on where the last one was instead of starting over.
+    static func apply(to view: NSView, lines: [CGRect], reduceMotion: Bool, keepRest: Bool = false,
+                      begin: CFTimeInterval? = nil) {
         view.wantsLayer = true
         guard let layer = view.layer else { return }
         let lines = lines.filter { $0.width > 0 && $0.height > 0 }
@@ -19,9 +23,21 @@ enum SweepMask {
         let sweep = ProcessingSweep(lineWidths: lines.map { Double($0.width) })
         let mask = CALayer()
         mask.frame = layer.bounds
-        let now = CACurrentMediaTime()
+        let now = begin ?? CACurrentMediaTime()
         CATransaction.begin()
         CATransaction.setDisableActions(true)
+        if keepRest {
+            // Full strength everywhere but the lines: the bounds with the lines cut out (even-odd).
+            let rest = CAShapeLayer()
+            rest.frame = mask.bounds
+            let path = CGMutablePath()
+            path.addRect(mask.bounds)
+            for rect in lines { path.addRect(rect) }
+            rest.path = path
+            rest.fillRule = .evenOdd
+            rest.fillColor = NSColor.white.cgColor
+            mask.addSublayer(rest)
+        }
         for (i, rect) in lines.enumerated() {
             let line = CALayer()
             line.frame = rect

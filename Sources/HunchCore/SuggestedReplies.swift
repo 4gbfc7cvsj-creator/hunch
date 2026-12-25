@@ -349,9 +349,10 @@ public enum ReplyGuard {
 
     /// `replies` without task talk and without parrots of their newest message. `mine`: what the writer
     /// last said (their last "Me:" line, the last message Hunch saw them send): a reply that says it again
-    /// is dropped too.
+    /// is dropped too. `kind`: with `.choice` the replies were asked to start with an option's own words, so
+    /// copying one is the answer.
     public static func filter(_ replies: [String], screen: String?, mine: [String] = [],
-                              parrot check: ParrotCheck = .newestMessage) -> (kept: [String], dropped: [String]) {
+                              parrot check: ParrotCheck = .newestMessage, kind: ReplyKind? = nil) -> (kept: [String], dropped: [String]) {
         let recent = newestLines(screen ?? "")
         // Further up their newest message, only sentence-length lines count: the short lines there are
         // usually options, buttons or list items a reply may well copy ("Sheet over grid (Recommended)").
@@ -361,7 +362,7 @@ public enum ReplyGuard {
         // Earlier messages of theirs that start with a speaker label, for exact copies (option lines of a
         // question card carry no label, and copying one is a fine reply).
         let earlier = labeledLines(screen ?? "").dropFirst()
-        let choice = recent.contains { ($0.contains("?") || $0.contains("？"))
+        let choice = kind == .choice || recent.contains { ($0.contains("?") || $0.contains("？"))
             && ($0.lowercased().contains(" or ") || $0.contains("還是") || $0.contains("还是")) }
         // Their newest message's sentences of four words or more, for `lifted`.
         let sentences = check == .newestLines ? [] : (recent + newestMessage(screen ?? ""))
@@ -397,15 +398,26 @@ public enum ReplyGuard {
         return (kept, dropped)
     }
 
-    /// The writer's newest line on screen ("Me: …", label taken off), or none.
+    /// The writer's newest messages on screen (label taken off), or none. A run of one speaker says "Me:"
+    /// once, so the lines after it up to the next label are theirs too.
     public static func myNewestLine(_ screen: String) -> [String] {
+        var after: [String] = []
         for raw in screen.split(separator: "\n").reversed() {
             let line = raw.trimmingCharacters(in: .whitespaces)
-            guard line.hasPrefix("Me:") else { continue }
-            let text = line.dropFirst(3).trimmingCharacters(in: .whitespaces)
-            return text.isEmpty ? [] : [text]
+            guard line.hasPrefix("Me:") else {
+                if startsWithName(line) { after = [] } else if !line.isEmpty { after.insert(line, at: 0) }
+                continue
+            }
+            return ([line.dropFirst(3).trimmingCharacters(in: .whitespaces)] + after).filter { !$0.isEmpty }
         }
         return []
+    }
+
+    /// Whether the line starts with a label shaped like a sender's name ("Alex Morgan: …").
+    private static func startsWithName(_ line: String) -> Bool {
+        guard let colon = line.firstIndex(of: ":") else { return false }
+        return line.distance(from: line.startIndex, to: colon) <= 30 && line[..<colon].first?.isUppercase == true
+            && !line[..<colon].contains(where: \.isNumber)
     }
 
     /// Closers that end an exchange: nothing waits for a reply after them.
@@ -429,8 +441,9 @@ public enum ReplyGuard {
             if line.hasPrefix("Me:") { return theirs.map(isCloser) ?? false }
             guard let colon = line.firstIndex(of: ":"), line.distance(from: line.startIndex, to: colon) <= 30,
                   line[..<colon].first?.isUppercase == true, !line[..<colon].contains(where: \.isNumber) else {
-                // A line without a label: part of a message, a time or a status line.
-                if theirs == nil { continue } else { return false }
+                // A line without a label is a time or a status line, or their next message (a run of one
+                // speaker is labeled once): with words in it, there is more than a closer to answer.
+                if theirs == nil, isStatusOrTime(line) || isCloser(line) { continue } else { return false }
             }
             // Only one message of theirs after mine: several are more than a closer.
             if theirs != nil { return false }
@@ -439,7 +452,17 @@ public enum ReplyGuard {
         return false
     }
 
+    /// A sent time or a delivery status under a message.
+    private static func isStatusOrTime(_ line: String) -> Bool {
+        if ChatTranscript.isSentTime(line) || !line.contains(where: \.isLetter) && !line.contains("?") { return true }
+        return line.range(of: #"^(read|delivered|sent|seen|edited|today|yesterday)\b[\s\d:,./]*([ap]m)?$"#,
+                          options: [.regularExpression, .caseInsensitive]) != nil
+    }
+
     static func isCloser(_ message: String) -> Bool {
+        // "ok?", "done?", "5:30 ok": something is asked or proposed.
+        if message.contains(where: { $0 == "?" || $0 == "\u{FF1F}" }) { return false }
+        if message.contains(where: { $0.isNumber && $0.isASCII }) { return false }
         let letters = message.lowercased().unicodeScalars.filter {
             CharacterSet.letters.contains($0) || $0 == " " || $0 == "'"
         }
@@ -570,6 +593,38 @@ public enum ReplyGate {
         return v > 0 ? v : defaultFloor
     }
     public static let defaultFloor = 0.1
+
+    /// Whether the bottom of the screen shows the other side still going (2026-12-21): an activity line
+    /// such as "••• Whirring 23s", "Thinking…", "Accomplishing 1m 47s" or "14s • 1.4K tokens" in an AI app,
+    /// or "Alex is typing…" in a chat. Their message isn't finished, so no bubble yet. Works from the text
+    /// alone, in any app. A bare "Morning" or "Nothing" is a message, not activity, and so is a list item
+    /// ("- Testing the build"): a gerund counts only as the one word after a spinner glyph, with an ellipsis or with
+    /// a timer.
+    public static func otherSideInProgress(_ screen: String, lines: Int = 5) -> Bool {
+        let tail = screen.split(separator: "\n").suffix(lines)
+        return tail.contains { raw in
+            let line = raw.trimmingCharacters(in: .whitespaces)
+            guard !line.hasPrefix("Me:") else { return false }
+            return progressPatterns.contains { line.range(of: $0, options: .regularExpression) != nil }
+        }
+    }
+
+    /// Words in "-ing" that open ordinary messages.
+    private static let notActivity = #"(?!(?:Morning|Evening|Nothing|Something|Anything|Everything|Interesting|Amazing|During)\b)"#
+
+    static let progressPatterns: [String] = [
+        // "••• Whirring", "• Osmosing": one word after a spinner glyph (often read as a bullet), not after a dash,
+        // a quote mark or a bracket.
+        #"^(?![-–—"'“‘(\[#>])[^\w\s]+\s*"# + notActivity + #"[A-Z][a-z]+ing$"#,
+        // "• Running a command 1m 54s"
+        #"^(?![-–—"'“‘(\[#>])[^\w\s]+\s*"# + notActivity + #"[A-Z][a-z]+ing\b.{0,25}\s\d+[hms](\s?\d+\w?)?\W*$"#,
+        // "Thinking…", "Working...", "* Whirring… (esc to interrupt)", "Thinking… 23s"
+        #"^[^\w]*"# + notActivity + #"[A-Z][a-z]+ing\s?(\.\.\.|…)\s*($|[(•·]|\d)"#,
+        #"^[^\w]*"# + notActivity + #"[A-Z][a-z]+ing(\.\.\.|…)?\s+\d+[hms](\s?\d+s)?\b"#, // "Effecting 5m 16s", "* Accomplishing 1m 47s"
+        #"\b\d+[ms](\s?\d+s)?\s*[•·]\s*[\d.]+[Kk]?\s*tokens\b"#,     // "14s • 1.4K tokens"
+        #"\b(is|are) typing[^\w?]*$"#,                              // "Alex is typing…"
+        #"^\W*typing(\.\.\.|…)"#,
+    ]
     /// The screen's newest part the question sees (characters).
     public static let screenCharacters = 3000
 

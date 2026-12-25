@@ -9,6 +9,24 @@ private final class RuntimeSlot: @unchecked Sendable {
     var runtime: LlamaRuntime?
     /// What to reload after an idle/pressure release. nil after an explicit unload.
     var reloadTarget: (entry: ModelEntry, options: RuntimeOptions)?
+    var backoff = ReloadBackoff()
+}
+
+/// A load that failed is not tried again on every keystroke: requests get the same error until a wait
+/// is over, 5 seconds at first and up to a minute.
+struct ReloadBackoff {
+    private var failures = 0
+    private var last: (error: any Error, until: ContinuousClock.Instant)?
+
+    mutating func failed(_ error: any Error, at now: ContinuousClock.Instant = .now) {
+        failures += 1
+        last = (error, now + min(.seconds(60), .seconds(5) * (1 << min(failures - 1, 4))))
+    }
+
+    /// The error to answer with instead of loading; nil when a load may be tried.
+    func blocking(at now: ContinuousClock.Instant = .now) -> (any Error)? {
+        last.flatMap { now < $0.until ? $0.error : nil }
+    }
 }
 
 /// Hosts one model at a time on a dedicated `GenerationExecutor` thread (design §5.3).
@@ -21,7 +39,8 @@ private final class RuntimeSlot: @unchecked Sendable {
 ///   request cancellation: if that request is superseded or cancelled meanwhile, the load still
 ///   completes (later requests reuse it) and the request then throws `CancellationError`. Only
 ///   an eject (`unloadIfModel`), `unload()`, or host teardown aborts a load. If the reload fails,
-///   the state becomes `.failed` and `withSession` throws `LlamaError.loadFailed`.
+///   the state becomes `.failed` and `withSession` throws `LlamaError.loadFailed`; later requests
+///   get the same error without a load until `ReloadBackoff`'s wait is over.
 /// - After an explicit `unload()` (or `unloadIfModel(onVolume:)`), nothing is reloaded and
 ///   `withSession` throws `LlamaError.notLoaded` until `load` is called again.
 public final class LlamaModelHost: ModelHosting {
@@ -88,6 +107,7 @@ public final class LlamaModelHost: ModelHosting {
         _ = try? await executor.submitInternal { [self] in
             closeRuntime()
             slot.reloadTarget = (entry, options)
+            slot.backoff = ReloadBackoff()
             syncHostedPath()
             _ = try? loadOnExecutor(entry: entry, options: options)
         }
@@ -100,6 +120,7 @@ public final class LlamaModelHost: ModelHosting {
         (try? await executor.submitInternal { [self] in
             guard slot.runtime == nil, slot.reloadTarget != nil else { return false }
             slot.reloadTarget = (entry, options)
+            slot.backoff = ReloadBackoff()
             syncHostedPath()
             publish(.releasedIdle(entry.id))
             return true
@@ -183,6 +204,7 @@ public final class LlamaModelHost: ModelHosting {
     private func ensureRuntime() throws -> LlamaRuntime {
         if let runtime = slot.runtime { return runtime }
         guard let target = slot.reloadTarget else { throw LlamaError.notLoaded }
+        if let error = slot.backoff.blocking() { throw error }
         return try loadOnExecutor(entry: target.entry, options: target.options)
     }
 
@@ -214,11 +236,13 @@ public final class LlamaModelHost: ModelHosting {
                 }
             }
             slot.runtime = runtime
+            slot.backoff = ReloadBackoff()
             syncHostedPath()
             publish(.ready(entry.id, runtime.profile))
             scheduleIdleRelease(after: options.idleReleaseAfterSeconds)
             return runtime
         } catch {
+            slot.backoff.failed(error)
             let message = (error as? LlamaError)?.description ?? String(describing: error)
             publish(.failed(entry.id, message))
             throw error

@@ -378,3 +378,16 @@ private func noGhostDecision(_ chord: KeyChord, bindings: AcceptBindings = legac
     #expect(decide(KeyChord(keyCode: 36), columns: 1) == .passThrough)
     #expect(decide(KeyChord(keyCode: 36, modifiers: 0x20000), columns: 4) == .passThrough)
 }
+
+@Test func afterTheLastWordOnlyAQuickTabIsOwned() {
+    var hold = ArbiterSnapshot(field: field, hasGhost: true, publishedAt: 0, tabAllowed: true, holdOnly: true)
+    func tab(_ ms: UInt64) -> InputVerdict {
+        ArbiterRules.decide(chord: .tab, snapshot: hold, bindings: legacyBindings, now: ms, maxAgeTicks: 1_500)
+    }
+    hold.burstOnly = true
+    #expect(tab(250) == .accept(.word))
+    #expect(tab(450) == .passThrough)   // a separate Tab moves to the next field
+    // While autocorrect edits, Tab still belongs to the suggestion it hid.
+    hold.burstOnly = false
+    #expect(tab(450) == .accept(.word))
+}

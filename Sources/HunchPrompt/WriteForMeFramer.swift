@@ -133,6 +133,15 @@ public struct WriteForMeFramer: Sendable {
     static let latestHeader = "\n\nThe message I am answering (their newest, after my last message):\n"
     static let latestNote = "\nReply to that message. Do not repeat what I already said in the conversation."
     static let polishHeader = "\n\nThe text to polish:\n"
+    /// The header for a text that isn't in English (`PolishLanguage`). A prompt to an AI gets the short
+    /// form: the full one reads as part of the prompt there ("rewrite this text in German: …").
+    static func polishHeader(in language: String, shape: WriteShape) -> String {
+        if shape == .aiPrompt {
+            return "\n\nThe text to polish, written in " + language + " (keep it in " + language + "):\n"
+        }
+        return "\n\nThe text to polish. It is in " + language + ": write the polished text in " + language
+            + " too, do not translate it, and keep words from other languages as they are:\n"
+    }
     static let transformTextHeader = "\n\nMy text:\n"
     static let transformInstructionHeader = "\n\nMy instruction for it:\n"
 
@@ -152,7 +161,14 @@ public struct WriteForMeFramer: Sendable {
         guard profile.isInstruct, let markers = profile.markers else {
             return frameDocument(request, budget: budget, counter: counter)
         }
-        let input = Self.redacted(request.context)
+        var input = Self.redacted(request.context)
+        var polishHeader = Self.polishHeader
+        // A refinement that names a language ("now in English") decides it instead.
+        if request.mode == .polish, !Self.namesLanguage(request.refinements.joined(separator: "\n")) {
+            let match = PolishLanguage.detect(request.source)
+            input.preferredLanguages = PolishLanguage.languages(for: match, preferred: input.preferredLanguages)
+            if let match, match.code != "en" { polishHeader = Self.polishHeader(in: match.name, shape: request.shape) }
+        }
         var layout: [LayoutItem] = [
             .fixed(PromptSegment(text: markers.userOpen, kind: .control, stability: .stable)),
         ]
@@ -183,7 +199,7 @@ public struct WriteForMeFramer: Sendable {
         // The source is never cut: it is a fixed segment, and the optional blocks share what is left.
         let header = switch request.mode {
         case .write: Self.instructionHeader
-        case .polish: Self.polishHeader
+        case .polish: polishHeader
         case .transform: Self.transformTextHeader
         }
         layout.append(.fixed(PromptSegment(text: header, kind: .control, stability: .perKeystroke)))
@@ -332,11 +348,15 @@ public struct WriteForMeFramer: Sendable {
                                 "英語", "英语", "中文", "華語", "华语", "國語", "国语", "日文", "日語", "日语", "韓文",
                                 "韩文", "法文", "德文", "西班牙文", "語言", "语言"]
 
+    static func namesLanguage(_ text: String) -> Bool {
+        let lower = text.lowercased()
+        return languageWords.contains { lower.contains($0) }
+    }
+
     /// "English" or "(Traditional / Simplified) Chinese" when the text and the instruction are mostly in different scripts
     /// (Han vs. Latin) and the instruction names no language; nil otherwise.
     static func languageToKeep(instruction: String, source: String) -> String? {
-        let lower = instruction.lowercased()
-        if languageWords.contains(where: { lower.contains($0) }) { return nil }
+        if namesLanguage(instruction) { return nil }
         guard let a = hanShare(instruction), let b = hanShare(source) else { return nil }
         if a >= 0.5, b < 0.1 { return "English" }
         if a < 0.1, b >= 0.5 {

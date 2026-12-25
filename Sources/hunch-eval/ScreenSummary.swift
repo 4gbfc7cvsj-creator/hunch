@@ -7,7 +7,7 @@
 // The first writes one summary per case with a screen, timed (the only speed this experiment
 // measures). The second writes the same prompts without a model, for a summary written elsewhere
 // (the Opus ceiling); its answers go into a file of the same shape. Replay reads a summary file with
-// `--screen-summary s.jsonl [--summary-feed only|lines]`.
+// `--screen-summary s.jsonl [--summary-feed only|lines|full]`.
 import HunchCore
 import HunchEngine
 import HunchLlama
@@ -29,8 +29,9 @@ struct ScreenSummaryRow: Codable {
 }
 
 /// What replay sends in the screen block's place: the summary alone, or the summary and the screen's
-/// last lines word for word (the message being answered).
-enum SummaryFeed: String { case only, lines }
+/// last lines word for word (the message being answered), or the whole screen text with the summary after it
+/// as notes (`full`: the screen limit then has to leave room for both).
+enum SummaryFeed: String { case only, lines, full }
 
 nonisolated(unsafe) var evalScreenSummaries: [String: String] = [:]
 nonisolated(unsafe) var evalSummaryFeed = SummaryFeed.only
@@ -52,6 +53,7 @@ func loadScreenSummaries(_ path: String) throws -> [String: String] {
 /// screen goes as it is).
 func summarizedScreen(caseID: String, raw: String?) -> String? {
     guard let summary = evalScreenSummaries[caseID] else { return nil }
+    if evalSummaryFeed == .full, let raw { return raw + "\n\nMy notes on what is on my screen:\n" + summary }
     var block = "Summary of my screen:\n" + summary
     if evalSummaryFeed == .lines, let raw {
         let lines = raw.split(separator: "\n").map(String.init).filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty }

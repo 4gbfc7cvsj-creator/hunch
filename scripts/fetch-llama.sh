@@ -3,8 +3,8 @@
 # Upgrading: change TAG and SHA256 together, then re-run the eval (see docs/architecture.md §5.4).
 set -euo pipefail
 
-TAG="b11552"
-SHA256="ac195b4693da8e250ed778bc66a137912b912c0a6733f9c3e52153d7258172b8"
+TAG="b13558"
+SHA256="e3c4c01074b07c7b2e8be922ca71491a386e1af18a8e1c4dcaba3dff3186bd89"
 URL="https://github.com/ggml-org/llama.cpp/releases/download/${TAG}/llama-${TAG}-xcframework.zip"
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"

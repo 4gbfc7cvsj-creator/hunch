@@ -115,7 +115,7 @@ public final class DirectPromptPanel: NSObject {
         input.setAccessibilityIdentifier(OwnTextInputs.identifierPrefix + "directPrompt")
 
         hint.font = .systemFont(ofSize: 10)
-        hint.textColor = .tertiaryLabelColor
+        hint.textColor = .secondaryLabelColor
         for (button, action) in [(copyButton, #selector(copyPressed)), (retryButton, #selector(retryPressed)),
                                  (cancelButton, #selector(cancelPressed)), (insertButton, #selector(insertPressed))] {
             button.target = self

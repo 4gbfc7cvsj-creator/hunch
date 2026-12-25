@@ -111,6 +111,7 @@ public actor HistoryService {
         let r = store.loadResult()
         model = r.model
         loadState = r.state
+        if r.state == .loadedPartly || r.state == .discardedUnreadable { store.keepCopy() }
         if r.state == .loadedLegacyFormat { dirty = true; scheduleSave() }   // rewrite with AAD
     }
 
@@ -178,6 +179,8 @@ public actor HistoryService {
         currentBuilder(now: now)?.topWords(appKey: appKey, limit: limit, categories: categories()) ?? []
     }
 
+    private let topicWords = TopicWords()
+
     /// Learned words gated by relevance (`VocabularyGate`): at most `limit` active words for `appKey`'s
     /// app or category whose learned lead-in matches the words before the caret, or whose sentences in
     /// this app or category share at least `minOverlap` content words with the screen or the sentence
@@ -200,7 +203,7 @@ public actor HistoryService {
             if !mine.isEmpty {
                 let sentences = model.style.snippets.filter { $0.conversation == conversation }.map(\.text)
                 picks = VocabularyGate.select(mine, sentences: sentences, before: before, screen: screen,
-                                              limit: limit, minOverlap: minOverlap)
+                                              limit: limit, minOverlap: minOverlap, topics: topicWords)
                 for i in picks.indices { picks[i].inConversation = true }
             }
         }
@@ -213,7 +216,7 @@ public actor HistoryService {
         }
         let sentences = model.style.snippets.filter { $0.appKey.map { cats.sameCategory($0, appKey) } ?? false }.map(\.text)
         return picks + VocabularyGate.select(candidates, sentences: sentences, before: before, screen: screen,
-                                             limit: limit - picks.count, minOverlap: minOverlap)
+                                             limit: limit - picks.count, minOverlap: minOverlap, topics: topicWords)
     }
 
     /// Every active learned word usable in `appKey`'s app or category (diagnostic console only).

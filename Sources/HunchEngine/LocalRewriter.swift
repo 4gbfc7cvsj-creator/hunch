@@ -32,7 +32,7 @@ public final class LocalRewriter: @unchecked Sendable {
     public enum RewriteError: Error { case notInstruct, notLoaded }
 
     public func rewrite(_ request: RewriteRequest) async throws -> Pass {
-        guard case .ready(_, let profile) = await host.state() else { throw RewriteError.notLoaded }
+        guard case .ready(let entry, let profile) = await host.state() else { throw RewriteError.notLoaded }
         guard profile.isInstruct, let markers = profile.markers else { throw RewriteError.notInstruct }
         let framed = framer.frame(request, markers: markers)
         let planner = self.planner
@@ -43,6 +43,8 @@ public final class LocalRewriter: @unchecked Sendable {
         let clock = ContinuousClock()
         let start = clock.now
         return try await host.withSession(nextID()) { session -> Pass in
+            // Framed for another model (a swap since the state was read): give up.
+            if let actual = session.modelEntryID, actual != entry { throw CancellationError() }
             // The pass keeps its own prompt in the parked sequence, so it and the suggestions don't
             // evict each other's prompt cache.
             let parking = Self.ownCache ? (session as? any PromptParkingSession).flatMap { $0.canParkPrompt ? $0 : nil } : nil
@@ -75,11 +77,13 @@ public final class LocalRewriter: @unchecked Sendable {
     /// decode per continuation (all its tokens at once) are new. -inf for one that can't be scored.
     public func score(_ request: RewriteRequest, head: String, continuations: [String]) async throws -> [Float] {
         guard !continuations.isEmpty else { return [] }
-        guard case .ready(_, let profile) = await host.state() else { throw RewriteError.notLoaded }
+        guard case .ready(let entry, let profile) = await host.state() else { throw RewriteError.notLoaded }
         guard profile.isInstruct, let markers = profile.markers else { throw RewriteError.notInstruct }
         let framed = framer.frame(request, markers: markers)
         let planner = self.planner
         return try await host.withSession(nextID()) { session -> [Float] in
+            // Framed for another model (a swap since the state was read): give up.
+            if let actual = session.modelEntryID, actual != entry { throw CancellationError() }
             let parking = Self.ownCache ? (session as? any PromptParkingSession).flatMap { $0.canParkPrompt ? $0 : nil } : nil
             try parking?.swapParkedPrompt()
             defer { try? parking?.swapParkedPrompt() }

@@ -63,6 +63,30 @@ private let v = FakeVocabulary.standard
         #expect(mid.text == "pple is red")
     }
 
+    @Test func anUnsureStartStopsTheSearch() throws {
+        let script = makeScript([
+            "": [(" apple", -1.5), (" banana", -1.6)],
+            " apple": [(" is", -0.1)],
+            " apple is": [(" red", -0.1)],
+        ])
+        var config = DecodeConfig(minWords: 1, maxWords: 10, minMeanLogProb: -2.5, wordStartMinFirstLogProb: -1.0,
+                                  midWordMinMeanLogProb: -8)
+        config.stopsAtUnsureStart = true
+        let unsure = try #require(GreedyConstrainedSearch().search(in: FakeSession(script: script), requiredPrefix: [],
+                                                                   config: config) { _ in }.first)
+        #expect(unsure.stop == .lowConfidence)
+        #expect(unsure.text == " apple")   // the rest isn't written
+        // Sure enough, or mid-word (no first-token floor there): written in full.
+        config.wordStartMinFirstLogProb = -2
+        let sure = try #require(GreedyConstrainedSearch().search(in: FakeSession(script: script), requiredPrefix: [],
+                                                                 config: config) { _ in }.first)
+        #expect(sure.text == " apple is red")
+        config.wordStartMinFirstLogProb = -1
+        let mid = try #require(GreedyConstrainedSearch().search(in: FakeSession(script: script), requiredPrefix: Array(" a".utf8),
+                                                                config: config) { _ in }.first)
+        #expect(mid.text == "pple is red")
+    }
+
     @Test func firstTokenFailureIsKnownEarly() {
         #expect(ConfidenceFloor.firstTokenFailure(text: " the", firstLogProb: -1.2, midWord: false, config: split)
                 == .firstToken(limit: -1.0))

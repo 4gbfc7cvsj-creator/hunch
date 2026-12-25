@@ -1,5 +1,6 @@
 import AppKit
 import HunchCore
+import HunchMacros
 import SwiftUI
 
 // MARK: The choice
@@ -14,8 +15,7 @@ struct ChoicePage: View {
             PageHeader(
                 art: .appIcon, title: "Welcome to Hunch",
                 message: "Hunch predicts what you\u{2019}ll type next, polishes your drafts and turns speech "
-                    + "into text, in almost any app. It runs on AI models on this Mac, so nothing you type or say "
-                    + "leaves it.")
+                    + "into text, in almost any app. The AI runs on this Mac, so your words stay here.")
             HStack(alignment: .top, spacing: 14) {
                 ChoiceCard(
                     symbol: "bolt", title: "Quick Start", badge: "Recommended",
@@ -111,7 +111,7 @@ struct QuickFeaturesPage: View {
     let settings: SettingsModel
 
     var body: some View {
-        VStack(spacing: 22) {
+        VStack(spacing: 16) {
             PageHeader(
                 art: .symbol("checklist"), title: "Ready to go",
                 message: "Hunch starts with these on. Each one works by itself.")
@@ -125,9 +125,34 @@ struct QuickFeaturesPage: View {
                     key: settings.settings.dictation.shortcut?.displayName)
             }
             .frame(maxWidth: 520)
+            TourCard {
+                Text("Also worth trying").font(.caption.weight(.medium)).foregroundStyle(.secondary)
+                    .padding(.horizontal, 14).padding(.top, 4)
+                extra("Write for me", "Type a rough note, then press the key for a finished draft.",
+                      key: settings.settings.bindings.writeForMe?.displayName)
+                if settings.settings.macros.enabled {
+                    Divider().padding(.leading, 14)
+                    extra("Macros", "Type a sum after a slash; Tab puts in the answer.",
+                          key: MacrosDemo.typed(MacrosDemo.script[0], settings: settings.settings.macros))
+                }
+            }
+            .frame(maxWidth: 520)
             Text("Customize Hunch later in Settings from the menu bar.")
                 .font(.caption).foregroundStyle(.secondary)
         }
+    }
+
+    /// A feature without a switch here: what it does, and its key or what to type.
+    private func extra(_ title: String, _ caption: String, key: String?) -> some View {
+        HStack(spacing: 12) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title)
+                Text(caption).font(.caption).foregroundStyle(.secondary)
+            }
+            Spacer(minLength: 8)
+            if let key { ShortcutKeyCap(keys: key) }
+        }
+        .padding(.horizontal, 14).padding(.vertical, 6)
     }
 
     /// `key`: the feature's shortcut, shown as a key cap between the text and the switch (under the

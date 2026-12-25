@@ -72,22 +72,23 @@ import HunchCore
         let frames = (0..<6).map { String(PopIn.decodeFrame("abcdefgh", locked: 0, tick: $0, pool: pool)) }
         #expect(Set(frames).count > 1)
     }
+    /// Scramble with a green Color fade.
+    static var scrambleAndFade: PopInRecipe {
+        var r = PopInRecipe()
+        r.decodeOn = true
+        r.colorFadeOn = true; r.colorFadeColor = .green; r.colorFadeMs = 350
+        return r
+    }
     @Test func testDecodeRateRespectsCap() {
-        var r = PopInRecipe.preset(.decode)
+        var r = Self.scrambleAndFade
         r.decodeMsPerLetter = 30
         r.decodeMaxMs = 300
         #expect(abs(PopIn.decodeRate(r, characters: 5) - 0.03) < 0.0001)
         #expect(abs(PopIn.decodeRate(r, characters: 20) - 0.015) < 0.0001)
         #expect(abs(PopIn.decodeDuration(r, characters: 20) - 0.3) < 0.0001)
-        // Matrix's color fade follows the scramble and adds its own fade at the end.
+        // Color fade follows the scramble and adds its own fade at the end.
         #expect(PopIn.sweepRate(r, characters: 20) == PopIn.decodeRate(r, characters: 20))
         #expect(abs(PopIn.colorFadeDuration(r, characters: 20) - 0.65) < 0.0001)
-    }
-    @Test func testMatrixIsScramblePlusGreenFade() {
-        let r = PopInRecipe.preset(.decode)
-        #expect(r.decodeOn && r.decodeMsPerLetter == 30 && r.decodeMaxMs == 500 && r.decodeScrambleMs == 25)
-        #expect(r.decodeCharacters == .katakana)
-        #expect(r.colorFadeOn && r.colorFadeColor == .green && r.colorFadeMs == 350)
     }
     @Test func testColorFadeStandsAlone() {
         var r = PopInRecipe()
@@ -185,24 +186,6 @@ import HunchCore
         r.particleGravityDirection = -45
         #expect(try JSONDecoder().decode(PopInRecipe.self, from: JSONEncoder().encode(r)) == r)
     }
-    @Test func testNewEffectsUseOneNewMechanismEach() throws {
-        let neon = PopInRecipe.preset(.neon), ocean = PopInRecipe.preset(.ocean)
-        let stardust = PopInRecipe.preset(.stardust), ember = PopInRecipe.preset(.ember)
-        func newOnes(_ r: PopInRecipe) -> Int { [r.flickerOn, r.waveOn, r.assembleOn, r.glowOn].filter { $0 }.count }
-        #expect(neon.flickerOn && ocean.waveOn && stardust.assembleOn && ember.glowOn)
-        for r in [neon, ocean, stardust, ember] {
-            // Neon also glows (Flicker + Glow); the others use one new effect each.
-            #expect(newOnes(r) == (r == neon ? 2 : 1))
-            #expect(PopIn.isPerLetter(r) && PopIn.hasLetterPose(r) && !r.isEmpty)
-            #expect(try JSONDecoder().decode(PopInRecipe.self, from: JSONEncoder().encode(r)) == r)
-            #expect(PopIn.effective(r, reduceMotion: true).fadeOn)
-            #expect(PopIn.totalDuration(r, characters: 20) > 0.3)
-        }
-        #expect(PopIn.sweepPace(neon) == .flicker && PopIn.sweepPace(ocean) == .wave)
-        #expect(PopIn.sweepPace(stardust) == .assemble && PopIn.sweepPace(ember) == .glow)
-        #expect(ocean.particleShapes == [.bubble] && ocean.particleGravityDirection == 180)
-        #expect(ember.particleGravityDirection == 135)
-    }
     @Test func testLetterPosesSettle() {
         var r = PopInRecipe()
         r.flickerOn = true; r.waveOn = true; r.assembleOn = true; r.glowOn = true
@@ -235,9 +218,10 @@ import HunchCore
             }
         }
     }
-    @Test func testNeonGlowsWhileLitThenCools() {
-        let r = PopInRecipe.preset(.neon)
-        #expect(r.flickerOn && r.glowOn && PopIn.sweepPace(r) == .flicker)
+    @Test func testFlickerGlowsWhileLitThenCools() {
+        var r = PopInRecipe()
+        r.flickerOn = true; r.glowOn = true; r.glowMs = 900
+        #expect(PopIn.sweepPace(r) == .flicker)
         for i in 0..<10 {
             let f = PopIn.flickerTiming(r, index: i)
             // During the flicker: glowing exactly when a flash is lit.
@@ -343,26 +327,7 @@ import HunchCore
         r.hangSwing = 30
         #expect(PopIn.margin(r, unit: 1, size: CGSize(width: 100, height: 20)) == 18)
     }
-    @Test func testWisteriaPreset() throws {
-        let r = PopInRecipe.preset(.wisteria)
-        #expect(r.hangOn && r.particlesOn && r.colorFadeOn && r.colorFadeColor == .custom && r.fadeOn && !r.decodeOn)
-        #expect(PopIn.sweepPace(r) == .hang)
-        #expect(try JSONDecoder().decode(PopInRecipe.self, from: JSONEncoder().encode(r)) == r)
-        #expect(PopIn.effective(r, reduceMotion: true) == { var f = PopInRecipe(); f.fadeOn = true; f.fadeMs = 250; return f }())
-        #expect(r.hangMaxMs == 500 && r.hangMs == 400 && r.colorFadeCustom == StoredColor(hex: 0xB88CF2))
-        #expect(r.particleShapes == [.petal, .blossom] && r.particleColorB == StoredColor(hex: 0x8554CC))
-        let autumn = PopInRecipe.preset(.autumn)
-        #expect(autumn.hangOn && autumn.particlesOn && autumn.colorFadeOn && !autumn.fadeOn && autumn.hangMaxMs == 700)
-        #expect(autumn.particleSize == 5 && autumn.particleSizeVariation == 50
-                && autumn.particleColorA == StoredColor(hex: 0xFF0000) && autumn.colorFadeCustom == StoredColor(hex: 0xFD9219))
-        #expect(autumn.colorFadeMs == 500 && autumn.particleShapes == [.petal, .leaf] && autumn.particleDensity == 0.3)
-        let winter = PopInRecipe.preset(.winter)
-        #expect(winter.hangOn && winter.hangSwing == 16 && winter.hangMaxMs == 700 && !winter.fadeOn)
-        #expect(winter.colorFadeCustom == StoredColor(hex: 0xACF1EB) && winter.colorFadeMs == 590)
-        #expect(winter.particleShapes == [.snowflake] && winter.particleDensity == 0.2 && winter.particleSize == 7
-                && winter.particleSpeed == 6 && winter.particleSpread == 75 && winter.particleFlutter == 7
-                && winter.particleSpin == 80 && winter.particleLifeMs == 900 && winter.particleEmitMs == 750
-                && winter.particleTrickle == 2 && winter.particleColorB == StoredColor(hex: 0x00FAFF))
+    @Test func testOldPetalKeysLoad() throws {
         // Saved before the rename: "petal…" keys still load.
         let renamed = try JSONDecoder().decode(PopInRecipe.self, from: Data(
             #"{"petalsOn": true, "petalSize": 9, "petalShapes": ["dot"], "particleRoom": 50}"#.utf8))
@@ -382,7 +347,7 @@ import HunchCore
         #expect(off.decodeOn && !off.colorFadeOn)
         #expect(!(try load(#"{"fadeOn": true}"#)).colorFadeOn)
         // A saved recipe round-trips, including Color fade switched off next to Scramble.
-        var r = PopInRecipe.preset(.decode)
+        var r = Self.scrambleAndFade
         r.colorFadeOn = false
         r.colorFadeColor = .custom
         r.colorFadeCustom = StoredColor(red: 1, green: 0.5, blue: 0)
@@ -468,17 +433,15 @@ import HunchCore
         #expect(follow(pink, grey: true) == PopIn.grey)
     }
     @Test func testStylesWithAColorSettleInIt() {
-        for style in [PopInAnimation.neon, .ocean, .stardust, .ember, .wisteria, .autumn, .winter] {
-            let r = PopInRecipe.preset(style)
-            #expect(r.finalColorOn && r.finalColor == r.colorFadeCustom, "\(style)")
+        for style in [PopInAnimation.ocean, .wisteria, .autumn, .winter, .spooky, .cyberpunk] {
+            #expect(PopInRecipe.preset(style).finalColorOn, "\(style)")
         }
-        #expect(PopInRecipe.preset(.decode).finalColorOn)
         for style in [PopInAnimation.none, .fade, .materialize, .typewriter, .custom] {
             #expect(!PopInRecipe.preset(style).finalColorOn, "\(style)")
         }
         #expect(!PopInRecipe.customDefault.finalColorOn)
         #expect(AppearanceSettings().color == .followEffect)
-        #expect(AppearanceSettings(animation: .neon).effectColor == StoredColor(hex: 0xFF3FD2))
+        #expect(AppearanceSettings(animation: .neon).effectColor == StoredColor(hex: 0xFF4FD8))
         #expect(AppearanceSettings(animation: .fade).effectColor == nil)
         // A recipe saved before final colors loads without one (the settings migration fills it in).
         let old = try? JSONDecoder().decode(PopInRecipe.self, from: Data(#"{"fadeOn": true}"#.utf8))
@@ -659,19 +622,12 @@ import HunchCore
         #expect(PopIn.margin(r, unit: 1, size: CGSize(width: 100, height: 20)) >= 12)
     }
 
-    @Test func testGhostPreset() throws {
-        let r = PopInRecipe.preset(.spooky)
-        #expect(r.rippleOn && r.glowOn && r.colorFadeOn && r.particlesOn && !r.phaseOn)
-        #expect(r.particleShapes == [.wisp, .mist] && r.particleGravityDirection == 180 && r.particleEmitMs > 0)
+    @Test func testRippleRunsUntilTheLastLetterRests() throws {
+        var r = PopInRecipe()
+        r.rippleOn = true; r.glowOn = true; r.colorFadeOn = true
         #expect(PopIn.sweepPace(r) == .ripple && PopIn.isPerLetter(r) && PopIn.hasLetterPose(r))
-        // Flashes pale green, settles in lavender.
-        #expect(r.colorFadeCustom == StoredColor(hex: 0x94DE98))
-        #expect(r.finalColorOn && r.finalColor == StoredColor(hex: 0x988EDB))
-        #expect(try JSONDecoder().decode(PopInRecipe.self, from: JSONEncoder().encode(r)) == r)
-        #expect(PopIn.effective(r, reduceMotion: true).fadeOn && !PopIn.effective(r, reduceMotion: true).rippleOn)
-        // The run lasts until the ripple has calmed, the color has faded and the glow has cooled.
+        // Until the ripple has calmed, the color has faded and the glow has cooled.
         #expect(PopIn.letterTailMs(r) == max(r.colorFadeMs, r.rippleMs, r.glowMs))
-        #expect(PopIn.totalDuration(r, characters: 20) > 1)
         // Recipes saved before Phase and Ripple load with both off.
         let old = try JSONDecoder().decode(PopInRecipe.self, from: Data(#"{"fadeOn": true}"#.utf8))
         #expect(!old.phaseOn && !old.rippleOn && old.phaseEchoes == 3)

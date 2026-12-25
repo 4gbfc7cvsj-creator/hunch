@@ -48,6 +48,44 @@ import Testing
         #expect(near(d.wordStartMinFirstLogProb, -0.05))
     }
 
+    @Test func aNewSentenceOnTheLineStartsOver() {
+        let auto = HunchSettings.autoStartWords
+        let first = "Thanks for the notes yesterday. "
+        #expect(near(decode(first, start: auto).wordStartMinFirstLogProb, -0.05))
+        #expect(near(decode(first + "I ", start: auto).wordStartMinFirstLogProb, -0.05))
+        #expect(near(decode(first + "I will ", start: auto).wordStartMinFirstLogProb, -0.25))
+        #expect(near(decode(first + "I will send ", start: auto).wordStartMinFirstLogProb, -0.75))
+        #expect(decode(first + "I will send them ", start: auto).wordStartMinFirstLogProb == -1.5)
+        // Only the first word mid-word; words 2 and 3 keep the ordinary floor.
+        #expect(near(decode(first + "Ple", start: auto).midWordMinMeanLogProb, -0.35))
+        #expect(decode(first + "I wi", start: auto).midWordMinMeanLogProb == -8)
+        #expect(decode(first, start: 1).wordStartMinFirstLogProb == -1.5)
+    }
+
+    @Test func whatStartsANewSentence() {
+        func words(_ s: String) -> Int? { TypedWords.inNewSentence(s, surface: .note) }
+        #expect(words("Can you send it") == nil)
+        #expect(words("We are done.") == nil)               // no space yet
+        #expect(words("We are done! ") == 0)
+        #expect(words("He said \"no way.\" Then ") == 1)
+        #expect(words("Ask Dr. Morgan about ") == nil)
+        #expect(words("Bring snacks, e.g. chips ") == nil)
+        #expect(words("Buy 1. eggs 2. milk ") == nil)
+        #expect(words("Version 3.5 is out ") == nil)
+        #expect(words("Wait... what ") == 1)
+        #expect(words("Done. Next one? Yes ") == 1)
+        #expect(words("First line. Second.\nThird ") == nil)
+        #expect(TypedWords.inNewSentence("let a = b. c", surface: .code) == nil)
+    }
+
+    @Test func placeholderWaitsInANewSentenceToo() {
+        func early(_ s: String) -> Bool {
+            HeldBackFit.inAutoEarlyWords(s, surface: .note, startSetting: HunchSettings.autoStartWords)
+        }
+        #expect(early("Thanks for the notes yesterday. I will"))
+        #expect(!early("Thanks for the notes yesterday. I will send them"))
+    }
+
     @Test func fixedStartKeepsTheSetting() {
         #expect(decode("Thanks ", start: 1).wordStartMinFirstLogProb == -1.5)
         #expect(decode("Thanks ", start: 1).earlyLineWords == nil)
@@ -76,8 +114,14 @@ import Testing
     @Test func placeholderColorFollowsTheEffect() {
         var a = AppearanceSettings()
         a.animation = .neon
-        #expect(a.signatureColor == StoredColor(hex: 0xFF3FD2))
+        #expect(a.signatureColor == StoredColor(hex: 0xFF4FD8))
+        #expect(a.signatureColor(onLight: true) == StoredColor(hex: 0xCF0099))
         a.animation = .decode   // "Matrix"
+        #expect(a.signatureColor == StoredColor(hex: 0x3DF57A))
+        // No final color: Color fade's.
+        a.animation = .custom
+        a.customRecipe.colorFadeOn = true
+        a.customRecipe.colorFadeColor = .green
         #expect(a.signatureColor == StoredColor(red: 0.2, green: 0.95, blue: 0.4))
     }
 

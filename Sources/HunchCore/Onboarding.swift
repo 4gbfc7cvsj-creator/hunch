@@ -5,7 +5,7 @@ public enum OnboardingFlow {
     /// Bump when the tour gains a step every existing user should see; older completions reopen it.
     /// 2: models first, the feature tour (suggestions, autocorrect, Write for me, dictation, appearance,
     /// personalization).
-    /// Not bumped for the intro video or the Autocorrect and Quick replies pages: they are for new users,
+    /// Not bumped for the intro video or the Autocorrect, Quick replies and Macros pages: they are for new users,
     /// and Settings → General reopens the tour.
     public static let currentVersion = 2
 
@@ -14,7 +14,7 @@ public enum OnboardingFlow {
         /// The intro video, right after the models are picked (it plays while they start downloading).
         case intro
         case permissions, loginItem
-        case suggestions, quickReplies, autocorrect, writeForMe, dictation, appearance, personalize
+        case suggestions, quickReplies, autocorrect, writeForMe, dictation, macros, appearance, personalize
         case done
     }
 
@@ -28,7 +28,8 @@ public enum OnboardingFlow {
     public static func steps(in part: Part) -> [Step] {
         switch part {
         case .setup: [.welcome, .intro, .permissions, .loginItem]
-        case .features: [.suggestions, .quickReplies, .autocorrect, .writeForMe, .dictation, .appearance, .personalize]
+        case .features: [.suggestions, .quickReplies, .autocorrect, .writeForMe, .dictation, .macros, .appearance,
+                    .personalize]
         }
     }
 

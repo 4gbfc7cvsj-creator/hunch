@@ -14,7 +14,9 @@ struct FirstLaunchDefaultsTests {
 
     @Test func tunedChoices() {
         let s = HunchSettings.firstLaunch
-        #expect(s.autocorrectFixAutomatically && s.autocorrectStrength == .balanced && s.autocorrectRewritePause == 0.5)
+        #expect(s.autocorrectAction == .fix && s.autocorrectStrength == .balanced && s.autocorrectRewritePause == 0.5)
+        // The reread pause can go down to 0.2 s; a new install keeps 0.5 s (the user, 2026-12-21).
+        #expect(HunchSettings.rewritePauseRange == 0.2...3 && HunchSettings.rewritePauseRange.contains(s.autocorrectRewritePause))
         #expect(s.midLineByDefault && s.suggestionPauseMs == 50 && s.runtime.contextTokens == 2048)
         #expect(s.learning.enabled && s.learning.styleExamplesEnabled)
         // On, stepping down under GPU load or memory pressure only (the user, 2026-11-29).

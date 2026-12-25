@@ -66,6 +66,7 @@ struct AppearancePane: View {
                 .onChange(of: appearance.color) { replay += 1 }
                 if appearance.color == .custom {
                     ColorPicker("Custom color", selection: customColor, supportsOpacity: false)
+                        .dependentRow()
                 }
                 LabeledContent("Strength") {
                     HStack {
@@ -168,7 +169,7 @@ struct AppearancePane: View {
     /// The styles on offer, in order. Fade + slide, Float up and Wiggle left the list (their effects
     /// are in Custom); one saved from an earlier build still shows while it's selected.
     static let effects: [PopInAnimation] = [.none, .fade, .materialize, .typewriter, .spooky, .decode, .neon, .ocean,
-                                            .stardust, .ember, .wisteria, .autumn, .winter, .paws, .custom]
+                                            .stardust, .ember, .wisteria, .autumn, .winter, .cyberpunk, .paws, .custom]
 
     /// The effects shown: `effects`, plus an older saved style while it's selected (before Custom).
     private var styles: [PopInAnimation] {
@@ -196,6 +197,7 @@ struct AppearancePane: View {
         case .ember: "Ember"
         case .spooky: "Spooky"
         case .paws: "Paws"
+        case .cyberpunk: "Cyberpunk"
         case .custom: "Custom"
         }
     }
@@ -209,16 +211,17 @@ struct AppearancePane: View {
         case .floatUp: "Rises from below the line, bobs once and settles."
         case .wiggle: "Fades in with a few wobbles that die down."
         case .materialize: "Sharpens out of a blur."
-        case .decode: "Scrambled code that decodes into the words."
-        case .wisteria: "Letters hang down in lilac and settle, shedding petals."
-        case .autumn: "Letters hang down in orange and settle, shedding red and gold leaves."
-        case .winter: "Letters hang down in icy blue and settle, shedding snowflakes."
-        case .neon: "Letters flicker on like a neon sign in hot pink, throwing a few sparks."
-        case .ocean: "A ripple runs through the letters in sea blue while bubbles float up."
-        case .stardust: "Letters fly in from scattered spots and lock into place in gold, among sparkles."
-        case .ember: "Each letter flares with a warm glow that cools, while embers drift up on the wind."
-        case .spooky: "Each letter ripples into place, fading from pale green to lavender, while little wisps drift up."
+        case .decode: "Code rains down and turns into the words."
+        case .wisteria: "Letters open from a growing vine, then its petals fall one at a time."
+        case .autumn: "The words start under a heap of leaves, and a breeze carries the leaves away."
+        case .winter: "Each letter falls like a snowflake and settles, with quiet snow around it."
+        case .neon: "Words strike on like a neon sign in hot pink, with one letter that catches late."
+        case .ocean: "A low swell carries the words in, then ebbs while a few bubbles rise."
+        case .stardust: "A comet flies along the line, lighting each letter gold and trailing stardust."
+        case .ember: "A burning edge crosses the line, and the words cool from white-hot to orange behind it."
+        case .spooky: "Each letter ripples into place, from pale green to lavender, while ghosts rise behind."
         case .paws: "Calico paws walk along the line, stamping the words into the page."
+        case .cyberpunk: "Tears apart in hot cyan and snaps together in yellow, then glitches once more."
         case .custom: "Mix your own effects."
         }
     }
@@ -229,6 +232,7 @@ struct AppearancePane: View {
 struct AppearancePreview: View {
     let appearance: AppearanceSettings
     let replay: Int
+    @Environment(\.colorScheme) private var scheme
 
     private static let typed = "Thanks for the update, I\u{2019}ll take a look "
     private static let ghost = "before our meeting tomorrow"
@@ -242,7 +246,7 @@ struct AppearancePreview: View {
         HStack(spacing: 0) {
             Text(Self.typed).foregroundStyle(.primary)
             Rectangle().fill(Color.accentColor).frame(width: 1.5, height: 16)
-            EffectText(text: Self.ghost, recipe: recipe, color: Self.ghostColor(appearance),
+            EffectText(text: Self.ghost, recipe: recipe, color: Self.ghostColor(appearance, onLight: scheme == .light),
                        strength: appearance.clampedOpacity, trigger: replay)
             Spacer(minLength: 0)
         }
@@ -255,12 +259,12 @@ struct AppearancePreview: View {
     }
 
     /// The overlay's colors: grey solid from 50% up, everything else at the chosen strength.
-    static func ghostColor(_ appearance: AppearanceSettings) -> Color {
+    static func ghostColor(_ appearance: AppearanceSettings, onLight: Bool) -> Color {
         let strength = appearance.clampedOpacity
         var choice = appearance.color
         if choice == .followEffect {
-            if let c = appearance.effectColor {
-                return Color(.sRGB, red: c.red, green: c.green, blue: c.blue, opacity: strength)
+            if let c = appearance.effectColor(onLight: onLight) {
+                return Color(.sRGB, red: c.red, green: c.green, blue: c.blue, opacity: appearance.effectOpacity)
             }
             choice = .matchText
         }

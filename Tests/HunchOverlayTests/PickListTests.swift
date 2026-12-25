@@ -25,6 +25,23 @@ import Testing
     }
 }
 
+@MainActor @Suite struct PickListPanelTests {
+    /// The window takes the list's size, first time and after: a list as tall as an earlier window lost
+    /// its top rows.
+    @Test func windowFitsItsRows() {
+        _ = NSApplication.shared
+        let list = PickListPanel()
+        defer { list.hide() }
+        for count in [5, 2, 8] {
+            let rows = (0..<count).map { PickRow(icon: "🙂", title: ":row\($0):", detail: "") }
+            list.show(rows: rows, selected: 0, topLeft: CGPoint(x: 400, y: 500), caretTop: 520)
+            let size = list.makeContent(rows: rows, selected: 0).frame.size
+            #expect(abs(list.frameForTesting.height - size.height) <= 1)
+            #expect(abs(list.frameForTesting.width - size.width) <= 1)
+        }
+    }
+}
+
 @Suite struct GridMoveTests {
     @Test func gridArrows() {
         #expect(PickListRules.move(0, count: 24, columns: 4, step: .right) == 1)

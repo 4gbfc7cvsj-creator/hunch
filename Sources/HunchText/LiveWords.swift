@@ -24,6 +24,51 @@ public enum LiveWords {
         return Preview(heard: joined(heard), rough: joined(pending))
     }
 
+    /// The live words with chunked cleanup (`DictationChunkLedger`): the settled chunks' cleaned text,
+    /// the chunk at the model (Whisper's text), then the rest of Whisper's text and the rough words.
+    /// `final`: the user stopped, and the final pass redoes the last settled chunk (`redo`) and the rest.
+    public static func chunked(speaking: Int, whisper: [Int: String], rough: [Int: String],
+                               ledger: DictationChunkLedger, final: Bool = false) -> Parts {
+        let base = Self.preview(speaking: speaking, whisper: whisper, rough: rough)
+        var phrases: [String] = []
+        while let text = whisper[phrases.count] { phrases.append(text) }
+        var parts = Parts()
+        let settled = ledger.settledTexts
+        if final, let last = settled.last {
+            parts.settled = DictationChunks.join(Array(settled.dropLast()))
+            parts.redo = last
+        } else {
+            parts.settled = DictationChunks.join(settled)
+        }
+        parts.cleaning = ledger.inFlight?.raw ?? ""
+        let end = DictationChunks.Place(phrases.count)
+        parts.heard = ledger.next < end ? DictationChunks.text(phrases: phrases, ledger.next..<end) : ""
+        parts.rough = base.rough
+        return parts
+    }
+
+    /// The pieces of chunked live words, in reading order (`chunked`).
+    public struct Parts: Sendable, Equatable {
+        public var settled = ""
+        public var redo = ""
+        public var cleaning = ""
+        public var heard = ""
+        public var rough = ""
+
+        public init(settled: String = "", redo: String = "", cleaning: String = "", heard: String = "",
+                    rough: String = "") {
+            self.settled = settled
+            self.redo = redo
+            self.cleaning = cleaning
+            self.heard = heard
+            self.rough = rough
+        }
+
+        public var isEmpty: Bool { [settled, redo, cleaning, heard, rough].allSatisfy(\.isEmpty) }
+        /// All of it as one line (the ghost).
+        public var all: String { joined([settled, redo, cleaning, heard, rough]) }
+    }
+
     public struct Preview: Sendable, Equatable {
         /// Whisper's text so far.
         public var heard: String
@@ -38,9 +83,9 @@ public enum LiveWords {
         public var isEmpty: Bool { heard.isEmpty && rough.isEmpty }
     }
 
-    /// `parts`, trimmed, one space between each, empty ones left out.
+    /// `parts`, trimmed, one space between each (none between Chinese or Japanese), empty ones left out.
     public static func joined(_ parts: [String]) -> String {
-        parts.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }.joined(separator: " ")
+        DictationChunks.join(parts)
     }
 
     /// The live words drawn after the caret as a continuation of `before` (the field's text up to the

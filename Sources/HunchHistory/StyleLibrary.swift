@@ -58,7 +58,7 @@ public struct StyleLibrary: Codable, Sendable, Equatable {
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        snippets = try c.decodeIfPresent([StyleSnippet].self, forKey: .snippets) ?? []
+        snippets = c.part(LenientArray<StyleSnippet>.self, forKey: .snippets, in: decoder)?.values ?? []
         for s in snippets { keys[VocabularyModel.key(s.text), default: 0] += 1 }
     }
 

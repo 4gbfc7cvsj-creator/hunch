@@ -1,10 +1,12 @@
-// Date and time macros: today, tomorrow, weekdays, offsets like +3d. English keywords; the output
+// Date and time macros: today, tomorrow, weekdays, offsets like +3d or "in 3 days", days like "dec 25". English keywords; the output
 // follows the user's locale. Pure given the clock, calendar and locale passed in.
 import Foundation
 
 public enum MacroDates {
     enum Style: Equatable { case date, time, dateTime }
     enum Format: String { case standard, short, long, iso, h24 = "24h" }
+    /// "2 weeks from now" plus a format word.
+    private static let maxWords = 5
 
     /// The text for `query`, or nil when it isn't a date or time.
     public static func evaluate(_ query: String, now: Date, calendar: Calendar, locale: Locale) -> String? {
@@ -27,7 +29,7 @@ public enum MacroDates {
             words.removeLast()
         }
         if !codeWords.isEmpty {
-            guard words.count <= 4, let (date, _) = resolve(words, now: now, calendar: calendar),
+            guard words.count <= maxWords, let (date, _) = resolve(words, now: now, calendar: calendar),
                   let pattern = DateCodes.pattern(codeWords, force24: force24, locale: locale) else { return nil }
             let f = DateFormatter()
             f.calendar = calendar
@@ -37,7 +39,7 @@ public enum MacroDates {
             return f.string(from: date)
         }
         if force24 { words.append("24h") }
-        guard words.count <= 4 else { return nil }
+        guard words.count <= maxWords else { return nil }
         var format = Format.standard
         if words.count > 1, let f = Format(rawValue: words.last!) {
             format = f
@@ -55,9 +57,23 @@ public enum MacroDates {
         case "yesterday", "yday": return pair(calendar.date(byAdding: .day, value: -1, to: now), .date)
         case "now", "time": return (now, .time)
         case "datetime", "date time": return (now, .dateTime)
+        case "day after tomorrow", "the day after tomorrow", "overmorrow":
+            return pair(calendar.date(byAdding: .day, value: 2, to: now), .date)
+        case "day before yesterday", "the day before yesterday":
+            return pair(calendar.date(byAdding: .day, value: -2, to: now), .date)
+        case "next week": return pair(calendar.date(byAdding: .weekOfYear, value: 1, to: now), .date)
+        case "last week": return pair(calendar.date(byAdding: .weekOfYear, value: -1, to: now), .date)
+        case "next month": return pair(calendar.date(byAdding: .month, value: 1, to: now), .date)
+        case "last month": return pair(calendar.date(byAdding: .month, value: -1, to: now), .date)
+        case "next year": return pair(calendar.date(byAdding: .year, value: 1, to: now), .date)
+        case "last year": return pair(calendar.date(byAdding: .year, value: -1, to: now), .date)
+        case "end of month", "eom": return pair(lastDay(of: .month, now: now, calendar: calendar), .date)
+        case "end of year", "eoy": return pair(lastDay(of: .year, now: now, calendar: calendar), .date)
         default: break
         }
-        if words.count == 1, let offset = offset(words[0], now: now, calendar: calendar) { return (offset, .date) }
+        if words.count == 1, let found = offset(words[0], now: now, calendar: calendar) { return found }
+        if let found = spelledOffset(words, now: now, calendar: calendar) { return found }
+        if let day = monthDay(words, now: now, calendar: calendar) { return (day, .date) }
         // "fri", "next fri", "last monday", "this sat"
         var which = "this"
         var dayWord = words[0]
@@ -71,22 +87,82 @@ public enum MacroDates {
         return pair(weekdayDate(weekday, which: which, now: now, calendar: calendar), .date)
     }
 
-    /// "+3d", "-2w", "+1m", "+1y" (also spelled out: "+3days", "+2weeks").
-    private static func offset(_ word: String, now: Date, calendar: Calendar) -> Date? {
+    /// "+3d", "-2w", "+1m", "+1y", "+2h", "+30min" (also spelled out: "+3days", "+2weeks").
+    private static func offset(_ word: String, now: Date, calendar: Calendar) -> (Date, Style)? {
         guard let sign = word.first, sign == "+" || sign == "-" else { return nil }
         let rest = word.dropFirst()
         let digits = rest.prefix(while: { $0.isASCII && $0.isNumber })
         guard !digits.isEmpty, digits.count <= 4, let n = Int(digits) else { return nil }
-        let unit = String(rest.dropFirst(digits.count))
+        return moved(by: sign == "+" ? n : -n, unit: String(rest.dropFirst(digits.count)), now: now, calendar: calendar)
+    }
+
+    /// "in 3 days", "in a week", "in 2 hours"; "3 days ago", "an hour ago"; "2 weeks from now", "a week from today".
+    private static func spelledOffset(_ words: [String], now: Date, calendar: Calendar) -> (Date, Style)? {
+        var amount: String, unit: String, sign = 1
+        switch words.count {
+        case 3 where words[0] == "in": (amount, unit) = (words[1], words[2])
+        case 3 where words[2] == "ago": (amount, unit, sign) = (words[0], words[1], -1)
+        case 4 where words[2] == "from" && (words[3] == "now" || words[3] == "today"): (amount, unit) = (words[0], words[1])
+        default: return nil
+        }
+        if amount == "a" || amount == "an" { amount = "1" }
+        // Spelled out here: a lone "m" or "d" after a space is a format code.
+        guard (1...4).contains(amount.count), amount.allSatisfy({ $0.isASCII && $0.isNumber }), let n = Int(amount), unit.count > 1
+        else { return nil }
+        return moved(by: sign * n, unit: unit, now: now, calendar: calendar)
+    }
+
+    /// `now` moved by `n` units. Hours and minutes give a time, with the date when it lands on another day.
+    private static func moved(by n: Int, unit: String, now: Date, calendar: Calendar) -> (Date, Style)? {
         let component: Calendar.Component
         switch unit {
         case "d", "day", "days": component = .day
-        case "w", "wk", "week", "weeks": component = .weekOfYear
+        case "w", "wk", "wks", "week", "weeks": component = .weekOfYear
         case "m", "mo", "month", "months": component = .month
-        case "y", "yr", "year", "years": component = .year
+        case "y", "yr", "yrs", "year", "years": component = .year
+        case "h", "hr", "hrs", "hour", "hours": component = .hour
+        case "min", "mins", "minute", "minutes": component = .minute
         default: return nil
         }
-        return calendar.date(byAdding: component, value: sign == "+" ? n : -n, to: now)
+        guard let date = calendar.date(byAdding: component, value: n, to: now) else { return nil }
+        guard component == .hour || component == .minute else { return (date, .date) }
+        return (date, calendar.isDate(date, inSameDayAs: now) ? .time : .dateTime)
+    }
+
+    private static func lastDay(of unit: Calendar.Component, now: Date, calendar: Calendar) -> Date? {
+        calendar.dateInterval(of: unit, for: now).flatMap { calendar.date(byAdding: .day, value: -1, to: $0.end) }
+    }
+
+    private static let months = ["january", "february", "march", "april", "may", "june", "july", "august",
+                                 "september", "october", "november", "december"]
+
+    /// "dec 25", "25 december", "jan 5th 2028": without a year, today or the next time that day comes.
+    private static func monthDay(_ words: [String], now: Date, calendar: Calendar) -> Date? {
+        guard words.count == 2 || words.count == 3 else { return nil }
+        func month(_ w: String) -> Int? {
+            if w == "sept" { return 9 }
+            return w.count >= 3 ? months.firstIndex { $0.hasPrefix(w) }.map { $0 + 1 } : nil
+        }
+        func day(_ w: String) -> Int? {
+            var d = w.hasSuffix(",") ? String(w.dropLast()) : w
+            for suffix in ["st", "nd", "rd", "th"] where d.hasSuffix(suffix) { d = String(d.dropLast(2)); break }
+            return (1...2).contains(d.count) && d.allSatisfy { $0.isASCII && $0.isNumber } ? Int(d) : nil
+        }
+        guard let (m, d) = month(words[0]).flatMap({ m in day(words[1]).map { (m, $0) } })
+                ?? month(words[1]).flatMap({ m in day(words[0]).map { (m, $0) } }) else { return nil }
+        var years = [calendar.component(.year, from: now)]
+        if words.count == 3 {
+            guard words[2].count == 4, let y = Int(words[2]), y > 0 else { return nil }
+            years = [y]
+        } else {
+            years += (1...8).map { years[0] + $0 }   // feb 29 waits for a leap year
+        }
+        for y in years {
+            guard let date = calendar.date(from: DateComponents(year: y, month: m, day: d, hour: 12)),
+                  calendar.component(.month, from: date) == m, calendar.component(.day, from: date) == d else { continue }
+            if words.count == 3 || calendar.startOfDay(for: date) >= calendar.startOfDay(for: now) { return date }
+        }
+        return nil
     }
 
     /// Calendar weekday (Sunday = 1) for a name or its first three letters.

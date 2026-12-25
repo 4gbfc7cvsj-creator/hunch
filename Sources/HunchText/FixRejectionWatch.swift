@@ -149,6 +149,23 @@ public struct FixRejectionWatch<Field: Hashable & Sendable>: Sendable {
         watch = nil
     }
 
+    /// A reread replaced this fix or put the word back as typed: that is Hunch's own change, so the fix
+    /// was neither rejected nor kept by the user.
+    public mutating func takenOverByReread(word: String, fix: String) {
+        let w = Self.bare(word), f = Self.bare(fix)
+        if let now = watch, Self.bare(now.word) == w, Self.bare(now.fix) == f { watch = nil }
+        if let i = pendingKept.lastIndex(where: { Self.bare($0.word) == w && Self.bare($0.fix) == f }) {
+            pendingKept.remove(at: i)
+        }
+    }
+
+    /// Lowercased, without the marks and spaces after the word (`FixHistory` keeps those in its tail).
+    private static func bare(_ s: String) -> String {
+        var t = norm(s).lowercased()
+        while let c = t.last, !isWordCharacter(c) { t.removeLast() }
+        return t
+    }
+
     /// Focus left the field: an undone word still kept counts. Ends the watch.
     public mutating func leave() -> String? {
         flushKept()

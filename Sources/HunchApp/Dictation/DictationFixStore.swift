@@ -14,10 +14,7 @@ final class DictationFixStore {
 
     init(url: URL) {
         self.url = url
-        if let data = try? Data(contentsOf: url),
-           let saved = try? Self.decoder.decode([DictationFix].self, from: data) {
-            fixes = saved
-        }
+        fixes = SafeLoad.json(LenientArray<DictationFix>.self, at: url, decoder: Self.decoder)?.values ?? []
     }
 
     /// Records a fix (again): counts up an existing one. Any rule that wrote `heard` now writes
@@ -63,6 +60,7 @@ final class DictationFixStore {
 
     func removeAll() {
         fixes = []
+        do { try SafeLoad.removeCopies(of: url) } catch { NSLog("Hunch: couldn't delete old dictation fixes: \(error)") }
         save()
     }
 

@@ -63,13 +63,13 @@ public final class ConversationGlow {
     }
 
     /// The panel: room above the baseline for the ridge to rise and for its feathered glow.
-    static let height: CGFloat = 26
+    public static let height: CGFloat = 26
     /// The ridge's baseline, from the panel's bottom, and how far inside the box's bottom edge it sits.
-    static let baseline: CGFloat = 8
-    static let insideBox: CGFloat = 7
+    public static let baseline: CGFloat = 8
+    public static let insideBox: CGFloat = 7
     /// The ridge's height at rest and at the loudest voice.
-    static let restHeight: CGFloat = 4
-    static let loudHeight: CGFloat = 11
+    public static let restHeight: CGFloat = 4
+    public static let loudHeight: CGFloat = 11
 
     private let panel: NSPanel
     private let ridge = CAShapeLayer()
@@ -151,8 +151,9 @@ public final class ConversationGlow {
         return soft * envelope
     }
 
-    /// The ridge's outline across `width`, `height` tall at its highest, on a flat base.
-    static func ridgePath(width: CGFloat, height: CGFloat, time: Double = 0, motion: Motion = .drift) -> CGPath {
+    /// The ridge's outline across `width`, `height` tall at its highest, on a flat base. Also drawn by
+    /// the welcome tour's dictation demo.
+    public static func ridgePath(width: CGFloat, height: CGFloat, time: Double = 0, motion: Motion = .drift) -> CGPath {
         let path = CGMutablePath()
         let steps = max(24, Int(width / 5))
         path.move(to: CGPoint(x: 0, y: baseline))

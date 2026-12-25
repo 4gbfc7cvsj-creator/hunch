@@ -12,11 +12,12 @@ struct AutocorrectStrengthTests {
     }
 
     @Test func strongNeedsAutomaticCorrections() {
-        #expect(AutocorrectStrength.allowed(.strong, automatic: false) == .balanced)
-        #expect(AutocorrectStrength.allowed(.strong, automatic: true) == .strong)
-        #expect(AutocorrectStrength.allowed(.light, automatic: false) == .light)
-        #expect(AutocorrectStrength.maxIndex(automatic: false) == AutocorrectStrength.allCases.firstIndex(of: .balanced))
-        #expect(AutocorrectStrength.maxIndex(automatic: true) == AutocorrectStrength.allCases.count - 1)
+        #expect(AutocorrectStrength.allowed(.strong, action: .show) == .balanced)
+        #expect(AutocorrectStrength.allowed(.strong, action: .fix) == .strong)
+        #expect(AutocorrectStrength.allowed(.light, action: .show) == .light)
+        #expect(AutocorrectStrength.allowed(.strong, action: .underline) == .strong)
+        #expect(AutocorrectStrength.maxIndex(action: .show) == AutocorrectStrength.allCases.firstIndex(of: .balanced))
+        #expect(AutocorrectStrength.maxIndex(action: .fix) == AutocorrectStrength.allCases.count - 1)
     }
 
     @Test func generalSettingIsTheBaseLayer() {

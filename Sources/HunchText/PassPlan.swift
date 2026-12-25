@@ -107,6 +107,38 @@ public struct PassPlan: Sendable, Equatable {
         return out
     }
 
+    // MARK: The mark under each change
+
+    /// A changed word once the pass is in: UTF-16 units back from the caret to its start, and its length.
+    public struct Span: Sendable, Equatable {
+        public var back: Int
+        public var length: Int
+
+        public init(back: Int, length: Int) {
+            self.back = back
+            self.length = length
+        }
+    }
+
+    /// Each change's new text once the pass is in, left to right, counted back from the end of `after`
+    /// (where the caret is): the words the pass changed get a mark, not the whole retyped stretch.
+    /// Spaces at either end are left out; a change that leaves no text (a dropped word) has none.
+    public var changedSpans: [Span] {
+        let total = after.utf16.count
+        var shift = 0
+        var out: [Span] = []
+        for e in edits.sorted(by: { $0.range.lowerBound < $1.range.lowerBound }) {
+            let start = e.range.lowerBound + shift
+            shift += e.replacement.utf16.count - e.range.count
+            let units = Array(e.replacement.utf16)
+            let isSpace: (UInt16) -> Bool = { $0 == 0x20 || $0 == 0x09 || $0 == 0xA0 }
+            guard let first = units.firstIndex(where: { !isSpace($0) }),
+                  let last = units.lastIndex(where: { !isSpace($0) }) else { continue }
+            out.append(Span(back: total - (start + first), length: last - first + 1))
+        }
+        return out
+    }
+
     // MARK: Backspace right after
 
     /// What `AutoFixUndo.applied` is given so that Backspace takes back a change.

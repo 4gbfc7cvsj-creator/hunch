@@ -290,8 +290,7 @@ public struct CatchUpPlan: Sendable, Equatable {
     /// (where the user was typing) over unchanged text; nil when the field no longer holds `home`
     /// around the caret.
     public static func caretWalk(home: String, before: String, after: String) -> Int? {
-        guard home.hasPrefix(before), after.hasPrefix(home.dropFirst(before.count)) else { return nil }
-        return home.count - before.count
+        CaretMove.text(home: home, before: before, after: after)?.count
     }
 
     /// The caret is where it started and nothing changed (after undoing the moves).

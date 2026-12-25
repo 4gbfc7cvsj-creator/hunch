@@ -89,7 +89,7 @@ extension SuggestionCoordinator {
     }
 
     func startRequest(id: RequestID, context: TextContext) {
-        Self.perf("request id=\(id.raw)")
+        Self.perf("request id=\(id.raw) keyMs=\(lastKeyDown.map { String(Self.ms(since: $0)) } ?? "-")")
         // One still waiting out the pause is cancelled before any GPU work; one already at the model
         // keeps running (the engine aborts it at its next decode step if it can) for a late result.
         if let task = inflight, let atModel = inflightAtModel {
@@ -304,11 +304,18 @@ extension SuggestionCoordinator {
                 ? roomCharacters(for: context) : nil,
             threadTone: tone.reading.tone)
         var env = environment
+        let form = officialForm(for: context, screen: excerpt)
+        env.officialForm = form.isOfficial
         env.screenReadByAccessibility = screen?.excerptReadByAccessibility(for: context.field, policy: policy) ?? false
         var request = SuggestionRequestBuilder.make(id: id, context: context, policy: policy, settings: settings(),
                                                     environment: env)
         request.input.toneDiagnostic = toneDiagnostic(tone, context: context, policy: policy,
                                                       style: environment.style?.name)
+        if form.isOfficial, let diagnostic = request.input.toneDiagnostic {
+            let used = request.input.appInstructions?.contains(OfficialForm.instruction) == true
+            request.input.toneDiagnostic = diagnostic + "\nOfficial form (\(form.signals.joined(separator: "; "))): "
+                + (used ? "plain, neutral wording" : "found, but this place's own tone or a picked style is used")
+        }
         shorthandTone = (context.field, tone.reading.tone, environment.style?.id)
         if let line = ShorthandGate.consoleLine(shorthandOutcome(policy: policy, field: context.field)),
            let diagnostic = request.input.toneDiagnostic {

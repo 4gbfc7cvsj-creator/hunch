@@ -32,6 +32,8 @@ final class ConversationController {
         var sent: [String] = []
     }
     private var session: Session?
+    /// What was read of the chat, and whether the window still shows it.
+    private var watch = ReplyWatch(baseline: [])
     private var loop: Task<Void, Never>?
     private enum Phase { case waiting, summarizing, reading, listening, sending }
     private var phase = Phase.waiting
@@ -111,6 +113,11 @@ final class ConversationController {
     }
 
     private func begin() {
+        // A dictation is being spoken or put in: its box and mic are taken.
+        guard !dictation.isBusy else {
+            NSSound.beep()
+            return
+        }
         coordinator.requestContextNow()
         guard let front = NSWorkspace.shared.frontmostApplication, let bundleID = front.bundleIdentifier,
               front.processIdentifier != ProcessInfo.processInfo.processIdentifier else { return }
@@ -153,6 +160,12 @@ final class ConversationController {
         }
     }
 
+    /// Hunch is quitting: `say` is its own process and would talk on.
+    func appWillQuit() {
+        loop?.cancel()
+        speech.stop()
+    }
+
     /// Ends the conversation (shortcut, "stop", Esc, or a problem).
     private func end(_ message: String, problem: Bool = false) {
         loop?.cancel()
@@ -185,7 +198,7 @@ final class ConversationController {
             return
         }
         // An empty chat is fine: the mode can start a conversation.
-        var watch = ReplyWatch(baseline: first.messages)
+        watch = ReplyWatch(baseline: first.messages)
         SuggestionCoordinator.perf("conversation start app=\(session?.app.bundleID ?? "-") messages=\(first.messages.count)")
         // The user speaks first: the mic opens as soon as the mode is on (the user's ask, 2026-12-18),
         // with no spoken announcement (2026-12-19): the ridge turning red says it's listening.
@@ -202,7 +215,10 @@ final class ConversationController {
             }
             try? await Task.sleep(for: Self.pollEvery)
             guard !Task.isCancelled else { return }
+            // The user is dictating something themselves: nothing is read over the open mic; the reply waits.
+            guard !dictation.isBusy else { continue }
             guard let read = await current.reader.read(sent: current.sent) else { continue }
+            guard !Task.isCancelled, !dictation.isBusy else { continue }
             let now = ProcessInfo.processInfo.systemUptime
             guard let reply = watch.observe(read.messages, responding: read.responding, now: now) else { continue }
             SuggestionCoordinator.perf("conversation reply messages=\(reply.count) chars=\(reply.map(\.spoken.count).reduce(0, +))")
@@ -251,8 +267,19 @@ final class ConversationController {
                 show("Hunch reads replies, but answers only when the chat is in front", for: 3)
                 continue
             }
+            guard await showsSameChat() else {
+                show("Hunch answers only in the chat the conversation started in", for: 3)
+                continue
+            }
             await answerTurn()
         }
+    }
+
+    /// Whether the window still shows the chat the mode started in (another one may have been opened in
+    /// it). An unreadable window counts as the same: sending checks the box itself.
+    private func showsSameChat() async -> Bool {
+        guard let current = session, let read = await current.reader.read(sent: current.sent) else { return true }
+        return watch.isSameChat(read.messages)
     }
 
     /// Speaks a short line without waiting for it.
@@ -336,12 +363,12 @@ final class ConversationController {
         var text = inserted
         let confirm = settings().conversation.confirmBeforeSend
         let delay = settings().conversation.sendDelay
-        if !confirm, delay < 0.1 { return send(text) }
+        if !confirm, delay < 0.1 { return await send(text) }
         if !confirm {
             phase = .listening
             switch await listen(.autoSendPause, noSpeech: delay) {
             case .nothing, .command(.send):
-                return send(text)
+                return await send(text)
             case .command(.stop), .cancelled:
                 end("Voice conversation ended")
                 return true
@@ -369,7 +396,7 @@ final class ConversationController {
             guard !Task.isCancelled, session != nil else { return true }
             switch await listen(.confirming, noSpeech: Self.answerTimeout) {
             case .command(.send):
-                return send(text)
+                return await send(text)
             case .command(.cancel):
                 clearBox(text)
                 await speakAndWait("Cleared.")
@@ -399,8 +426,13 @@ final class ConversationController {
     }
 
     /// Presses Return in the chat (it must still be in front with a text box focused).
-    private func send(_ text: String) -> Bool {
+    private func send(_ text: String) async -> Bool {
         guard let current = session else { return true }
+        guard await showsSameChat() else {
+            end("Not sent: another chat is open. Your message is still in the box.", problem: true)
+            return true
+        }
+        guard !Task.isCancelled, session != nil else { return true }
         coordinator.requestContextNow()
         guard coordinator.focusIsOnTextField, inserter.pressKey(36, into: current.app) else {
             end("Couldn't send: the chat's text box isn't in front. Your message is still there.", problem: true)

@@ -17,10 +17,17 @@ public final class LocalWriter: WriteGenerating, WritePrefilling {
     private let framer = WriteForMeFramer()
     private let promptTokenBudget: Int
     private let maxTokens: Int
-    /// Request ids for the host's latest-wins executor. A dedicated host counts from 1; the shared
-    /// autocomplete host passes the coordinator's current id so the write isn't cancelled at once.
+    /// Request ids for the host's latest-wins executor. A host of its own uses one id for everything
+    /// (`ownHostID`); the shared autocomplete host passes the coordinator's current id so the write
+    /// isn't cancelled at once.
     private let nextID: @Sendable () -> RequestID
-    private let lastProfile = Mutex<ModelProfile?>(nil)
+    /// The id of every request on a host only writers use. The app makes a new writer per draft, and the
+    /// host outlives them: ids counted per writer started over below the host's watermark, so it refused
+    /// them all, and a count shared by the writers would let a quick reply cancel a draft. With one id the
+    /// requests take turns, and a writer stops its own (`cancelWrites`).
+    public static let ownHostID = RequestID(1)
+    /// The model last seen loaded, and which one it was: kept across idle releases.
+    private let lastLoaded = Mutex<(entry: ModelEntryID, profile: ModelProfile)?>(nil)
     private let active = Mutex<Task<String, any Error>?>(nil)
     fileprivate let lastReplyScoresBox = Mutex<[ReplyScore]>([])
     /// The scores of the replies the last suggested-replies request wrote (`ReplyScoring`).
@@ -31,7 +38,7 @@ public final class LocalWriter: WriteGenerating, WritePrefilling {
     public var lastNoneChance: Double? { lastNoneChanceBox.withLock { $0 } }
 
     public init(host: any ModelHosting, promptTokenBudget: Int, maxTokens: Int = 900,
-                nextID: @escaping @Sendable () -> RequestID) {
+                nextID: @escaping @Sendable () -> RequestID = { LocalWriter.ownHostID }) {
         self.host = host
         self.promptTokenBudget = promptTokenBudget
         self.maxTokens = maxTokens
@@ -43,7 +50,7 @@ public final class LocalWriter: WriteGenerating, WritePrefilling {
     }
 
     public func write(_ request: WriteRequest, partial: @escaping @Sendable (String) -> Void) async throws -> String {
-        let task = Task { try await self.run(request, partial: partial) }
+        let task = Task { try await Self.retryingSwap { try await self.run(request, partial: partial) } }
         let previous = active.withLock { slot -> Task<String, any Error>? in
             let old = slot
             slot = task
@@ -53,16 +60,45 @@ public final class LocalWriter: WriteGenerating, WritePrefilling {
         return try await withTaskCancellationHandler { try await task.value } onCancel: { task.cancel() }
     }
 
-    private func run(_ request: WriteRequest, partial: @escaping @Sendable (String) -> Void) async throws -> String {
-        let id = nextID()
+    /// The model to frame a prompt for, and which one it is. Loads it when it was released while idle, or
+    /// swapped for another, since this writer last saw one ready.
+    private func loadedModel(_ id: RequestID) async throws -> (entry: ModelEntryID, profile: ModelProfile) {
         var state = await host.state()
-        // Released while idle (or never seen ready): load it the way any request would, to read its profile.
-        if lastProfile.withLock({ $0 }) == nil, !Self.isReady(state) {
+        let known = lastLoaded.withLock { $0 }
+        let waits = switch state {
+        case .ready: false
+        case .releasedIdle(let entry), .loading(let entry, _): known?.entry != entry
+        default: known == nil
+        }
+        if waits {
             try await host.withSession(id) { _ in }
             state = await host.state()
         }
-        if case .ready(_, let loaded) = state { lastProfile.withLock { $0 = loaded } }
-        guard let profile = lastProfile.withLock({ $0 }) else { throw WriteError.failed("the model is not loaded") }
+        if case .ready(let entry, let profile) = state {
+            lastLoaded.withLock { $0 = (entry, profile) }
+            return (entry, profile)
+        }
+        guard let known else { throw WriteError.failed("the model is not loaded") }
+        return known
+    }
+
+    /// Another model was loaded between framing the prompt and running it.
+    struct ModelSwapped: Error {}
+
+    /// The prompt was framed for `entry`: with another model loaded meanwhile (a Dynamic Power swap), its
+    /// chat markers would be plain text there.
+    static func requireModel(_ entry: ModelEntryID, in session: any LanguageModelSession) throws {
+        if let actual = session.modelEntryID, actual != entry { throw ModelSwapped() }
+    }
+
+    /// Once more, framed for the new model, when the model was swapped before `body` ran.
+    private static func retryingSwap(_ body: () async throws -> String) async throws -> String {
+        do { return try await body() } catch is ModelSwapped { return try await body() }
+    }
+
+    private func run(_ request: WriteRequest, partial: @escaping @Sendable (String) -> Void) async throws -> String {
+        let id = nextID()
+        let (entry, profile) = try await loadedModel(id)
 
         let clock = ContinuousClock()
         let started = clock.now
@@ -76,8 +112,12 @@ public final class LocalWriter: WriteGenerating, WritePrefilling {
         let mode = request.mode, shape = request.shape
         // Suggested replies are a list the app parses: no draft clean-up.
         let isReplies = request.replies != nil
-        let clean: @Sendable (String) -> String = { isReplies ? $0 : DraftCleanup.clean($0, mode: mode, shape: shape) }
+        let source = request.source
+        let clean: @Sendable (String) -> String = {
+            isReplies ? $0 : DraftCleanup.clean($0, mode: mode, shape: shape, source: source)
+        }
         let raw = try await host.withSession(id) { session -> String in
+            try Self.requireModel(entry, in: session)
             // With `PromptCacheSwitches.writerOwnCache` (on by default): the writer keeps its prompt in its own
             // parked slot (1) and reuses it, instead of re-reading from scratch on sequence 0 and
             // evicting the suggestion prompt there.
@@ -134,18 +174,13 @@ public final class LocalWriter: WriteGenerating, WritePrefilling {
     public func prefill(_ request: WriteRequest) async {
         guard PromptCacheSwitches.writerOwnCache, !Task.isCancelled else { return }
         let id = nextID()
-        var state = await host.state()
-        if lastProfile.withLock({ $0 }) == nil, !Self.isReady(state) {
-            try? await host.withSession(id) { _ in }
-            state = await host.state()
-        }
-        if case .ready(_, let loaded) = state { lastProfile.withLock { $0 = loaded } }
-        guard let profile = lastProfile.withLock({ $0 }), !Task.isCancelled else { return }
+        guard let (entry, profile) = try? await loadedModel(id), !Task.isCancelled else { return }
         let framed = framer.frame(request, profile: profile, budget: promptTokenBudget, counter: ApproximateTokenCounter())
         guard let source = framed.segments.firstIndex(where: { $0.label == "transcript" || $0.label == "source" }),
               source > 0 else { return }
         let head = Array(framed.segments[..<source])
         _ = try? await host.withSession(id) { session in
+            try Self.requireModel(entry, in: session)
             guard let parking = (session as? any PromptParkingSession).flatMap({ $0.parkSlots > 1 ? $0 : nil }) else { return }
             try parking.swapParkedPrompt(slot: 1)
             defer { try? parking.swapParkedPrompt(slot: 1) }
@@ -199,11 +234,6 @@ public final class LocalWriter: WriteGenerating, WritePrefilling {
             note: cleaned == raw ? nil : "The model's text is shown above; the draft the app uses is that text after clean-up.")
     }
 
-    private static func isReady(_ state: ModelLoadState) -> Bool {
-        if case .ready = state { return true }
-        return false
-    }
-
     /// Where a base model's document would go on past the draft.
     static let documentStops = ["\n\n\n", "\nTheir quick note", "\nTheir rough draft", "\nWhat they had to answer",
                                 "\nThe full message", "\nThe same text after", "\nThe finished", "\nAbout the writer",
@@ -229,12 +259,13 @@ public final class LocalWriter: WriteGenerating, WritePrefilling {
     /// `ReplyGate`: the chance the model answers "yes" to "is a message on this screen waiting for my reply?"
     /// (one prefill, nothing generated). Nil for a base model (no chat markers).
     public func replyWaitingChance(screen: String) async throws -> Double? {
-        var known = lastProfile.withLock { $0 }
-        if known == nil, case .ready(_, let loaded) = await host.state() { known = loaded }
-        guard let profile = known, let markers = profile.markers else { return nil }
+        let id = nextID()
+        let (entry, profile) = try await loadedModel(id)
+        guard let markers = profile.markers else { return nil }
         let segments = ReplyGate.segments(screen: screen, markers: markers)
         let addBOS = profile.addsBOS
-        return try await host.withSession(nextID()) { session in
+        return try await host.withSession(id) { session in
+            try Self.requireModel(entry, in: session)
             let tokens = try session.tokenize(segments, addBOS: addBOS)
             _ = try session.syncPrompt(tokens, plan: ReusePlan(action: .coldPrefill, tokensToDecode: tokens.count))
             var lp: [Float] = []
@@ -247,12 +278,13 @@ public final class LocalWriter: WriteGenerating, WritePrefilling {
     /// `ReplyKind`: each kind's chance for the newest message on screen (one prefill, nothing generated).
     /// Nil for a base model (no chat markers).
     public func replyKindChances(screen: String) async throws -> [ReplyKind: Double]? {
-        var known = lastProfile.withLock { $0 }
-        if known == nil, case .ready(_, let loaded) = await host.state() { known = loaded }
-        guard let profile = known, let markers = profile.markers else { return nil }
+        let id = nextID()
+        let (entry, profile) = try await loadedModel(id)
+        guard let markers = profile.markers else { return nil }
         let segments = ReplyKind.segments(screen: screen, markers: markers)
         let addBOS = profile.addsBOS
-        return try await host.withSession(nextID()) { session in
+        return try await host.withSession(id) { session in
+            try Self.requireModel(entry, in: session)
             let tokens = try session.tokenize(segments, addBOS: addBOS)
             _ = try session.syncPrompt(tokens, plan: ReusePlan(action: .coldPrefill, tokensToDecode: tokens.count))
             var lp: [Float] = []
@@ -562,7 +594,7 @@ extension LocalWriter: DirectPromptGenerating {
     }
 
     public func chat(_ turns: [ChatTurn], partial: @escaping @Sendable (String) -> Void) async throws -> String {
-        let task = Task { try await self.runChat(turns, partial: partial) }
+        let task = Task { try await Self.retryingSwap { try await self.runChat(turns, partial: partial) } }
         let previous = active.withLock { slot -> Task<String, any Error>? in
             let old = slot
             slot = task
@@ -574,13 +606,7 @@ extension LocalWriter: DirectPromptGenerating {
 
     private func runChat(_ turns: [ChatTurn], partial: @escaping @Sendable (String) -> Void) async throws -> String {
         let id = nextID()
-        var state = await host.state()
-        if lastProfile.withLock({ $0 }) == nil, !Self.isReady(state) {
-            try await host.withSession(id) { _ in }
-            state = await host.state()
-        }
-        if case .ready(_, let loaded) = state { lastProfile.withLock { $0 = loaded } }
-        guard let profile = lastProfile.withLock({ $0 }) else { throw WriteError.failed("the model is not loaded") }
+        let (entry, profile) = try await loadedModel(id)
         guard profile.isInstruct, let markers = profile.markers else {
             throw WriteError.failed("the local model isn't a chat (instruct) model")
         }
@@ -588,6 +614,7 @@ extension LocalWriter: DirectPromptGenerating {
                                          counter: ApproximateTokenCounter())
         let maxTokens = self.maxTokens
         let raw = try await host.withSession(id) { session -> String in
+            try Self.requireModel(entry, in: session)
             let tokens = try session.tokenize(segments, addBOS: profile.addsBOS)
             _ = try session.syncPrompt(tokens, plan: ReusePlan(action: .coldPrefill, tokensToDecode: tokens.count))
             return try Self.decode(session, maxTokens: maxTokens, stops: [], penalty: 0, progress: { partial($0) })

@@ -8,10 +8,12 @@ import HunchText
 /// and the document framer's header phrases for the preface-echo check. `typoCheck: false` drops only the
 /// spell checker.
 func makeEvalPostProcessor(typoCheck: Bool, knownWords: Set<String> = []) -> DefaultPostProcessor {
-    DefaultPostProcessor(spellChecker: typoCheck ? SystemSpellChecker.cached() : nil,
-                         spellLanguages: Locale.preferredLanguages,
-                         knownWords: knownWords,
-                         prefaceTexts: DocumentFramer.prefacePhrases)
+    var post = DefaultPostProcessor(spellChecker: typoCheck ? SystemSpellChecker.cached() : nil,
+                                    spellLanguages: Locale.preferredLanguages,
+                                    knownWords: knownWords,
+                                    prefaceTexts: DocumentFramer.prefacePhrases)
+    post.minCharacters = DefaultPostProcessor.appMinCharacters
+    return post
 }
 
 /// Never flags anything; isolates the preface check from the AI-voice rules in tests.

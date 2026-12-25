@@ -227,6 +227,15 @@ private func rejection(_ s: String) -> C.Rejection? {
         #expect(values.allSatisfy { $0 == true })
     }
 
+    @Test func theMistakeActionReplacesTheOlderSwitch() {
+        guard let c = changes("hunch://setOverride?app=a.b&autocorrectAction=underline") else { Issue.record("no parse"); return }
+        var patch = AppPolicyPatch()
+        patch.fixAutomaticallyAllowed = false
+        for change in c { change.apply(to: &patch) }
+        #expect(patch.autocorrectAction == .underline && patch.fixAutomaticallyAllowed == nil)
+        #expect(changes("hunch://setOverride?app=a.b&autocorrectAction=sometimes") == nil)
+    }
+
     @Test func newerChoicesParseAndReplaceTheOlderField() {
         guard let c = changes("hunch://setOverride?category=Work&autocorrectStrength=Strong&length=veryLong"
                               + "&shellCommandMode=never&writeShape=aiPrompt&acceptWordKey=off&acceptFullKey=shortcuts")

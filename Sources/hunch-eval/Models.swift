@@ -5,7 +5,20 @@ import HunchLlama
 import HunchModels
 import HunchPrompt
 
-let evalRuntimeOptions = RuntimeOptions(contextTokens: RuntimeOptions.defaultContextTokens, batchTokens: 512, gpuLayers: -1, loadMode: .mmap,
+/// The context size: the app's, or `HUNCH_EVAL_CONTEXT` tokens (runs with a much larger screen budget).
+let evalContextTokens = ProcessInfo.processInfo.environment["HUNCH_EVAL_CONTEXT"].flatMap(Int.init)
+    ?? RuntimeOptions.defaultContextTokens
+
+/// The app's detector; `HUNCH_EVAL_NO_THOUGHT_BLOCK=1` leaves out the reasoning-off block, to measure what it does.
+struct EvalProfileDetector: ModelProfileDetecting {
+    func detect(_ summary: GGUFSummary, fileName: String) -> ModelProfile {
+        var profile = DefaultModelProfileDetector().detect(summary, fileName: fileName)
+        if ProcessInfo.processInfo.environment["HUNCH_EVAL_NO_THOUGHT_BLOCK"] == "1" { profile.markers?.reasoningOff = nil }
+        return profile
+    }
+}
+
+let evalRuntimeOptions = RuntimeOptions(contextTokens: evalContextTokens, batchTokens: 512, gpuLayers: -1, loadMode: .mmap,
                                         fullSlidingWindowCache: true, maxSequences: 4, idleReleaseAfterSeconds: nil)
 
 func makeEntry(path: String) -> ModelEntry {

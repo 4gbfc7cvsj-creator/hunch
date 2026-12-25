@@ -282,21 +282,21 @@ import Testing
 
 @Suite struct DraftCleanupTests {
     @Test func stripsPrefaceFenceQuotesAndSubject() {
-        #expect(DraftCleanup.clean("Here's a draft:\n\nHi Jordan,\n\nThanks!", mode: .write, shape: .email)
+        #expect(DraftCleanup.clean("Here's a draft:\n\nHi Jordan,\n\nThanks!", mode: .write, shape: .email, source: "")
             == "Hi Jordan,\n\nThanks!")
-        #expect(DraftCleanup.clean("```\nHello there\n```", mode: .write, shape: .paragraph) == "Hello there")
-        #expect(DraftCleanup.clean("\u{201C}Sounds good, see you then.\u{201D}", mode: .polish, shape: .paragraph)
+        #expect(DraftCleanup.clean("```\nHello there\n```", mode: .write, shape: .paragraph, source: "") == "Hello there")
+        #expect(DraftCleanup.clean("\u{201C}Sounds good, see you then.\u{201D}", mode: .polish, shape: .paragraph, source: "")
             == "Sounds good, see you then.")
-        #expect(DraftCleanup.clean("Subject: New rate\n\nHi Jordan,", mode: .write, shape: .email) == "Hi Jordan,")
+        #expect(DraftCleanup.clean("Subject: New rate\n\nHi Jordan,", mode: .write, shape: .email, source: "") == "Hi Jordan,")
     }
 
     @Test func collapsesBlankLinesAndBold() {
-        #expect(DraftCleanup.clean("One  \n\n\n\nTwo **now**", mode: .write, shape: .paragraph) == "One\n\nTwo now")
+        #expect(DraftCleanup.clean("One  \n\n\n\nTwo **now**", mode: .write, shape: .paragraph, source: "") == "One\n\nTwo now")
     }
 
     @Test func keepsQuotesInsideText() {
         let text = "\"Yes\" he said, then \"no\""
-        #expect(DraftCleanup.clean(text, mode: .polish, shape: .paragraph) == text)
+        #expect(DraftCleanup.clean(text, mode: .polish, shape: .paragraph, source: "") == text)
     }
 }
 
@@ -467,18 +467,18 @@ import Testing
 @Suite struct DraftNarrationTests {
     @Test func narrationEndingInHandOffIsDropped() {
         let raw = "I\u{2019}ll reply to Mom\u{2019}s message with a polite and professional response. Here\u{2019}s the reply:\n\nHi Mom,\nSounds lovely!"
-        #expect(DraftCleanup.clean(raw, mode: .write, shape: .message) == "Hi Mom,\nSounds lovely!")
+        #expect(DraftCleanup.clean(raw, mode: .write, shape: .message, source: "") == "Hi Mom,\nSounds lovely!")
     }
 
     @Test func labelInFrontIsDropped() {
-        #expect(DraftCleanup.clean("Reply: sounds good, see you at 7", mode: .write, shape: .message)
+        #expect(DraftCleanup.clean("Reply: sounds good, see you at 7", mode: .write, shape: .message, source: "")
                 == "sounds good, see you at 7")
     }
 
     @Test func ordinaryFirstLinesStay() {
         let raw = "Quick update on the launch:\n\nWe shipped it this morning."
-        #expect(DraftCleanup.clean(raw, mode: .write, shape: .message) == raw)
-        #expect(DraftCleanup.clean("Meeting moved: now at 3pm", mode: .write, shape: .message) == "Meeting moved: now at 3pm")
+        #expect(DraftCleanup.clean(raw, mode: .write, shape: .message, source: "") == raw)
+        #expect(DraftCleanup.clean("Meeting moved: now at 3pm", mode: .write, shape: .message, source: "") == "Meeting moved: now at 3pm")
     }
 }
 
@@ -486,9 +486,9 @@ import Testing
 /// "here's the draft agenda" stays whole.
 @Test func handOffPrefaceOnlyAsTheLineEnding() {
     let narrated = "I'll reply to Mom's message with a warm response. Here's the reply:\nSounds great, see you Sunday!"
-    #expect(DraftCleanup.clean(narrated, mode: .write, shape: .message) == "Sounds great, see you Sunday!")
+    #expect(DraftCleanup.clean(narrated, mode: .write, shape: .message, source: "") == "Sounds great, see you Sunday!")
     let email = "Sam, here's the draft agenda for Friday:\n1. Budget\n2. Hiring"
-    #expect(DraftCleanup.clean(email, mode: .write, shape: .email) == email)
+    #expect(DraftCleanup.clean(email, mode: .write, shape: .email, source: "") == email)
 }
 
 @Suite struct PiecewiseDeleteTests {

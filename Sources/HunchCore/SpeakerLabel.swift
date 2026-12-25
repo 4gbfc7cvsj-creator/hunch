@@ -37,9 +37,15 @@ public enum SpeakerLabel {
     /// common heading ("Note", "Update", "Pros").
     static func readsAsName(_ label: String) -> Bool {
         let words = label.split(separator: " ")
-        guard words.allSatisfy({ $0.first?.isUppercase == true }) else { return false }
+        guard words.allSatisfy({ $0.first?.isUppercase == true || nameParticles.contains($0.lowercased()) }) else { return false }
         return !(words.count == 1 && headingWords.contains(label.lowercased()))
     }
+
+    /// Lowercase words inside a name ("Maria de Souza", "Ludwig van Beek").
+    static let nameParticles: Set<String> = [
+        "de", "da", "do", "dos", "das", "del", "della", "der", "den", "di", "du", "la", "le", "van", "von", "ter",
+        "ten", "bin", "bint", "ibn", "al", "el", "y", "e",
+    ]
 
     /// One-word headings that start lines inside a message, never a sender.
     static let headingWords: Set<String> = [

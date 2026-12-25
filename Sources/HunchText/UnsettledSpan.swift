@@ -90,7 +90,8 @@ public struct UnsettledSpan<Field: Hashable & Sendable>: Sendable {
                 settle(throughCount: stemCount, total: total)
                 guard p.deleteCount <= stemCount else { continue }
                 let tail = p.trailing + String(before.dropFirst(stemCount))
-                return .fix(SpanFix(before: before, word: p.misspelled, replacement: p.replacement, tail: tail))
+                return .fix(SpanFix(before: before, word: p.misspelled, replacement: p.replacement, tail: tail,
+                                    quoted: p.quoted))
             case .ambiguous(let typo)?:
                 guard typo.deleteCount <= stemCount else { settle(throughCount: stemCount, total: total); continue }
                 let slot = Slot(stem: stem, typo: typo, stemCount: stemCount)
@@ -129,13 +130,17 @@ public struct UnsettledSpan<Field: Hashable & Sendable>: Sendable {
         switch finding(before) {
         case .fix(let p)?: fix = p
         case .ambiguous(let t)?: fix = t.preferred.map {
-            CorrectionProposal(misspelled: t.misspelled, replacement: $0, deleteCount: t.deleteCount, trailing: t.trailing)
+            var p = CorrectionProposal(misspelled: t.misspelled, replacement: $0, deleteCount: t.deleteCount,
+                                       trailing: t.trailing)
+            p.quoted = t.quoted
+            return p
         }
         case nil: fix = nil
         }
         if let p = fix, p.deleteCount <= unchecked.count {
             unchecked = ""
-            return .fix(SpanFix(before: before, word: p.misspelled, replacement: p.replacement, tail: p.trailing))
+            return .fix(SpanFix(before: before, word: p.misspelled, replacement: p.replacement, tail: p.trailing,
+                                quoted: p.quoted))
         }
         return nil
     }
@@ -178,7 +183,8 @@ public struct UnsettledSpan<Field: Hashable & Sendable>: Sendable {
                 // The waiting words first, with this word as typed after them; the fix on the next call.
                 if !waiting.isEmpty { return trigger(before, end: before.count).map { .choose($0) } }
                 unchecked = ""
-                return .fix(SpanFix(before: before, word: p.misspelled, replacement: p.replacement, tail: p.trailing))
+                return .fix(SpanFix(before: before, word: p.misspelled, replacement: p.replacement, tail: p.trailing,
+                                quoted: p.quoted))
             default:
                 unchecked = ""
             }
@@ -373,10 +379,14 @@ public struct SpanFix: Sendable, Equatable {
     /// What followed the word then (its trailing text, maybe more words).
     public var tail: String
 
+    /// Inside quotes with Fix quotes off: underlined, never put in.
+    public var quoted: Bool
+
     /// How far back from the caret (when decided) the fix reaches, in UTF-16 units: the word and its tail.
     public var changedUTF16: Int { word.utf16.count + tail.utf16.count }
 
-    public init(before: String, word: String, replacement: String, tail: String) {
+    public init(before: String, word: String, replacement: String, tail: String, quoted: Bool = false) {
+        self.quoted = quoted
         self.before = before
         self.word = word
         self.replacement = replacement

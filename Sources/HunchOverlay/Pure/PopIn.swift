@@ -41,6 +41,9 @@ public enum PopIn {
         if recipe.wiggleOn { ms.append(recipe.wiggleMs) }
         if recipe.blurOn { ms.append(recipe.blurMs) }
         if recipe.growOn { ms.append(recipe.growMs) }
+        // Not the later tear: the text has settled by then.
+        if recipe.glitchOn { ms.append(recipe.glitchMs) }
+        if recipe.sceneOn { ms.append(SceneTiming.seconds(recipe, characters: characters).settle * 1000) }
         let typing = recipe.typewriterOn ? typewriterDuration(recipe, characters: characters) : 0
         return max(ms.max()! / 1000, typing, perLetterDuration(recipe, characters: characters))
     }
@@ -734,6 +737,11 @@ public enum PopIn {
             m = max(m, grow + max(0, recipe.phaseBlur) * unit * 2 + 2)
         }
         if recipe.rippleOn { m = max(m, abs(recipe.rippleStrength) * unit + 2) }
+        if recipe.glitchOn {
+            m = max(m, max(abs(recipe.glitchTear), abs(recipe.glitchLaterTear)) * unit + 2)
+            m = max(m, max(0, recipe.glitchGlow) * unit * 1.5 + 2)
+        }
+        if recipe.sceneOn { m = max(m, SceneTiming.room(recipe, height: Double(size.height), unit: unit)) }
         if recipe.pawsOn { m = max(m, max(0, recipe.pawSize) * unit * 1.35 + 3) }
         if recipe.imprintOn {
             // Letters grow about their baseline, so up by their height's extra.
@@ -752,10 +760,10 @@ public enum PopIn {
     /// The ghost's color. The per-app "Always grey" wins over the choice. Grey is already light, so it
     /// is solid from the default strength (0.5) up and fades below it; every other color is drawn at
     /// `opacity` (the host's own alpha, at least 0.2, scales "match text"). Follow effect uses
-    /// `effect` (the style's final color), or matches the text when the style has none.
+    /// `effect` (the style's final color, at `effectOpacity`), or matches the text when the style has none.
     public static func color(choice: SuggestionColorChoice, opacity: Double, textColor: RGBAColor?,
                              greyForced: Bool, accent: RGBAColor, custom: RGBAColor,
-                             effect: RGBAColor? = nil) -> RGBAColor {
+                             effect: RGBAColor? = nil, effectOpacity: Double? = nil) -> RGBAColor {
         let strength = CGFloat(opacity)
         func greyColor() -> RGBAColor {
             var g = grey
@@ -766,7 +774,7 @@ public enum PopIn {
         var choice = choice
         if choice == .followEffect {
             if var c = effect {
-                c.alpha = strength
+                c.alpha = effectOpacity.map { CGFloat($0) } ?? strength
                 return c
             }
             choice = .matchText

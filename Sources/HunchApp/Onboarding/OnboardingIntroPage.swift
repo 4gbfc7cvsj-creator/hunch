@@ -15,7 +15,7 @@ struct IntroVideoPage: View {
     /// The video is 1280 x 800.
     private static let aspect: CGFloat = 1.6
     /// Where a paused video rests before it has played: a suggestion showing in the chat reply.
-    private static let stillTime = 3.0
+    private static let stillTime = 4.1
 
     static func videoURL(dark: Bool) -> URL? {
         Bundle.main.url(forResource: dark ? "intro-dark" : "intro-light", withExtension: "mp4")
@@ -58,8 +58,9 @@ struct IntroVideoPage: View {
             .onAppear { if playing == nil { playing = !reduceMotion } }
             .accessibilityElement()
             .accessibilityLabel("Intro video")
-            .accessibilityValue("Hunch finishes a reply in a chat, shows suggestion effects, polishes a "
-                + "rough email and types a dictated note. Everything runs on this Mac.")
+            .accessibilityValue("Two friends plan a trip. Hunch finishes a message, offers quick replies, "
+                + "fixes typos, polishes a rough email, types a dictated message without its false starts, works "
+                + "out a sum and a date, and shows suggestions in four effects. Nothing leaves your Mac.")
             .accessibilityHint(isPlaying ? "Click to pause" : "Click to play")
             .accessibilityAddTraits(.isButton)
     }

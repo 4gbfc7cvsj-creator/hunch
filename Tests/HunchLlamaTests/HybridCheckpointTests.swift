@@ -152,7 +152,9 @@ final class HybridCheckpointTests {
                 #expect(s.speculatedTokens == path)
                 for k in 0...3 {
                     try s.logProbs(speculated: k, into: &buffer)
-                    #expect(maxAbsDiff(buffer, rows[k]) < 5e-2, "draft row \(k) diff \(maxAbsDiff(buffer, rows[k])) argmax-same \(argmax(buffer) == argmax(rows[k]))")
+                    // 8e-2, was 5e-2: b13558's batched verify lands at 0.055–0.061 from a cold read
+                    // here, with the same top token (measured 2026-12-20).
+                    #expect(maxAbsDiff(buffer, rows[k]) < 8e-2, "draft row \(k) diff \(maxAbsDiff(buffer, rows[k])) argmax-same \(argmax(buffer) == argmax(rows[k]))")
                 }
                 s.settleSpeculation(keeping: keep)
                 #expect(s.cachedTokens(.primary) == prompt + path.prefix(keep))

@@ -37,6 +37,25 @@ public enum TailReplaceRecovery {
         case leave
     }
 
+    /// Whether a half-done edit has stopped, or is still going in on a slow host: only a text that stayed
+    /// the same for `wait` seconds is put back, or the rest of the edit would land after it, twice.
+    public struct Settling: Sendable {
+        public static let wait = 0.4
+        private var text: String?
+        private var since = 0.0
+
+        public init() {}
+
+        /// The read at `time` (seconds) showed `now`: true once it hasn't changed for `wait`.
+        public mutating func isSettled(_ now: String, at time: Double) -> Bool {
+            if text != now {
+                text = now
+                since = time
+            }
+            return time - since >= Self.wait
+        }
+    }
+
     /// After waiting for `expected` before the caret timed out, `now` is one more read: the edit landed
     /// late (the field ends with `expected`), it stopped partway (`restore`), or it's left alone.
     public static func afterTimeout(original: String, deleted: String, typed: String, expected: String,

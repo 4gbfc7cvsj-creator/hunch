@@ -51,15 +51,15 @@ struct DictationGeneralRows: View {
                            set: { model.set(\.dictation.preset, to: DictationPreset.allCases[$0]) }),
                        value: presetName)
             .searchAnchor("dictation.cleanupLevel")
-            .disabled(!model.settings.dictation.cleanupEnabled)
+            .dependentRow(enabled: model.settings.dictation.cleanupEnabled)
             Toggle(isOn: model.bind(\.dictation.boostAfterDictation)) {
                 SettingLabel("Offer Polish", info: "For a few seconds after the text goes in, the pill shows a blue ghost with sparkles. Click it, or press "
                      + "the \(SettingsLinks.md("Write for me shortcut", "shortcuts.writeForMe")), to polish the paragraphs you dictated into.")
             }
             .searchAnchor("dictation.offerPolish")
             Toggle(isOn: model.bind(\.dictation.liveWords)) {
-                SettingLabel("Show words as you speak", info: "Each time you pause, what you just said goes into the text box, so you can "
-                     + "check it as you talk. When you stop, it's replaced with the cleaned-up text.")
+                SettingLabel("Show words as you speak", info: "Each time you pause, what you just said shows at the text box, so you can "
+                     + "check it as you talk. When you stop, the cleaned-up text goes in.")
             }
             .searchAnchor("dictation.liveWords")
             Toggle(isOn: model.bind(\.dictation.instantWords)) {
@@ -68,7 +68,7 @@ struct DictationGeneralRows: View {
                      + "change as you go. macOS asks once for Speech Recognition access. Nothing leaves this Mac.")
             }
             .searchAnchor("dictation.instantWords")
-            .disabled(!model.settings.dictation.liveWords)
+            .dependentRow(enabled: model.settings.dictation.liveWords)
             .onChange(of: model.settings.dictation.instantWords) { _, on in
                 if on, RoughRecognizer.authorization == .notDetermined {
                     Task { _ = await RoughRecognizer.requestAuthorization() }
@@ -81,6 +81,7 @@ struct DictationGeneralRows: View {
         switch model.settings.dictation.preset {
         case .light: "Light"
         case .standard: "Standard"
+        case .thorough: "Thorough"
         case .polished: "Polished"
         }
     }
@@ -89,6 +90,8 @@ struct DictationGeneralRows: View {
         switch model.settings.dictation.preset {
         case .light: "Adds punctuation and capitals and removes filler words. Your wording stays as you said it."
         case .standard: "Adds punctuation, removes filler, and fixes grammar and run-on sentences."
+        case .thorough: "Same cleanup as Standard. When you stop, the last part is heard and cleaned again with the rest, "
+            + "so a late \u{201C}scratch that\u{201D} can still change it. Takes a moment longer to finish."
         case .polished: "Fixes punctuation, filler and grammar, and smooths clumsy phrasing while keeping your meaning and voice."
         }
     }
@@ -142,7 +145,7 @@ struct DictationLearningSection: View {
             }
             .searchAnchor("personalization.learnFromFixes")
         } header: {
-            Text("Dictation Learning")
+            Text("Dictation learning")
         } footer: {
             FooterText("Tips: The dictation log is in "
                        + SettingsLinks.md("Privacy & Data \u{2192} Diagnostics", "privacy.debugLogging") + ".")
@@ -317,6 +320,7 @@ struct ConversationRows: View {
                     SettingLabel("Summarize replies longer than", info: "How long a reply would take to read aloud at the speed set below.")
                 }
                 .searchAnchor("dictation.conversationSummarizeAfter")
+                .dependentRow()
             }
             Picker(selection: Binding(get: { model.settings.conversation.voiceIdentifier ?? "" },
                                       set: { model.set(\.conversation.voiceIdentifier, to: $0.isEmpty ? nil : $0) })) {

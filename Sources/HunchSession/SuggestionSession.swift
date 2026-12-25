@@ -545,8 +545,12 @@ public struct SuggestionSession: Sendable {
               let live, live.context.field == current.ghost.field else {
             // No ghost yet, but a hold is active: queue the press for the next suggestion.
             if let hold, now <= hold.until, live?.context.field == hold.field,
-               pendingAccepts.count < Self.maxPendingAccepts {
-                pendingAccepts.append((action, options))
+               let app = live?.context.app {
+                if pendingAccepts.count < Self.maxPendingAccepts { pendingAccepts.append((action, options)) }
+                // A burst goes on: the next quick press is owned too, counted from this one.
+                if !hold.forEdit {
+                    return [.holdAccept(field: hold.field, app: app, urlHost: live?.context.urlHost)]
+                }
             }
             return []
         }
@@ -662,6 +666,9 @@ public struct SuggestionSession: Sendable {
         if hold.forEdit, pendingAccepts.isEmpty { return false }
         return now <= hold.until
     }
+
+    /// The hold is for an autocorrect edit, not for the last word having been accepted.
+    public var holdIsForEdit: Bool { hold?.forEdit ?? false }
 
     /// An accept hold for an autocorrect edit that hasn't been read back yet: the coordinator keeps
     /// the hold-only arbiter snapshot fresh meanwhile.

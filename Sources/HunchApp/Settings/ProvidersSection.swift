@@ -164,7 +164,7 @@ struct ProvidersSection: View {
         } header: {
             SettingLabel("Providers", info: "Online services and model servers Hunch can use, each with its API key "
                          + "(kept in your Keychain). Add one here, then pick it and a model for the Language "
-                         + "Model, Writing, or Macros (Ask a Model and model commands).")
+                         + "Model, Writing, or Macros (Ask a model and model commands).")
         }
         .sheet(item: $editing) { form in ProviderSheet(form: form, done: { editing = nil }) }
         .confirmationDialog("Remove \(removing?.name ?? "this provider")?",
@@ -174,7 +174,7 @@ struct ProvidersSection: View {
                 removing = nil
             }
         } message: {
-            Text("Its key is deleted. Features and model commands using it go back to this Mac's model, and its Ask a Model entries are removed.")
+            Text("Its key is deleted. Features and model commands using it go back to this Mac's model, and its Ask a model entries are removed.")
         }
     }
 

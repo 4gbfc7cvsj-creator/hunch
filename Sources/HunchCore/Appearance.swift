@@ -15,28 +15,31 @@ public enum PopInAnimation: String, Codable, Sendable, CaseIterable {
     case wiggle
     /// Spooky: sharpens from a blur.
     case materialize
-    /// Matrix: scrambled green characters lock into the real text left to right (Scramble + Color fade).
+    /// Matrix: code falls onto each letter and turns into it (Scene: Code rain).
     case decode
-    /// Wisteria: letters hang down and swing into place in lilac, shedding petals.
+    /// Wisteria: letters open from a growing vine, then petals fall (Scene: Vine).
     case wisteria
-    /// Autumn: letters hang down and swing into place in orange, shedding red-to-yellow leaves.
+    /// Autumn: the words start under leaves that a breeze carries away (Scene: Leaves).
     case autumn
-    /// Winter: letters hang down and swing into place in icy cyan, shedding snowflakes.
+    /// Winter: the letters fall like snowflakes (Scene: Snow).
     case winter
-    /// Neon: letters flicker on like a sign warming up, in hot pink, throwing a few sparks.
+    /// Neon: a sign's words strike on one by one, one letter catching late (Scene: Neon sign).
     case neon
-    /// Ocean: a ripple runs through the letters in sea blue while bubbles float up.
+    /// Ocean: a low swell carries the letters in, then ebbs (Scene: Swell).
     case ocean
-    /// Stardust: letters fly in from scattered spots and lock into place in gold, among sparkles.
+    /// Stardust: a comet lights each letter as it passes and sheds dust (Scene: Comet).
     case stardust
-    /// Ember: each letter flares with a warm glow that cools, while embers drift up on the wind.
+    /// Ember: a burning edge crosses the line, and the letters cool behind it (Scene: Burn).
     case ember
     /// Spooky (stored as `ghost`, its old name, so saved settings load): each letter appears through
-    /// a liquid ripple that calms, fading from pale green to lavender, while small wisps and mist drift up.
+    /// a liquid ripple that calms, fading from pale green to lavender, while ghosts rise behind (Scene: Ghosts).
     case spooky = "ghost"
     /// Paws: calico toe-bean prints walk along the line, and the letters under each step are
     /// stamped into the page.
     case paws
+    /// Cyberpunk: a strip of yellow bursts into torn cyan-hot slices that slide into place, with one
+    /// small tear a few seconds later.
+    case cyberpunk
     /// Built from effects in Settings → Appearance (`AppearanceSettings.customRecipe`).
     case custom
 }
@@ -300,10 +303,43 @@ public struct PopInRecipe: Codable, Sendable, Equatable {
     public var imprintMsPerLetter: Double = 30
     public var imprintMaxMs: Double = 600
 
+    /// Glitch: the whole line starts as a thin strip, bursts into sideways-torn slices in the glitch
+    /// color, and slides together in the final color. One small tear can follow while it's shown.
+    public var glitchOn = false
+    /// From the first streaks to the text standing still.
+    public var glitchMs: Double = 700
+    /// How far slices are torn sideways at first, in points.
+    public var glitchTear: Double = 16
+    /// How many slices the line is cut into.
+    public var glitchSlices: Double = 12
+    public var glitchColor = StoredColor(red: 0.208, green: 0.902, blue: 0.949)
+    /// The halo's blur radius at the burst, in points.
+    public var glitchGlow: Double = 7
+    /// The thin edge in the glitch color that stays below and right of the letters, in points (0 = none).
+    public var glitchEdge: Double = 0.5
+    /// How long after settling the later tear comes, in ms; 0 = never.
+    public var glitchLaterMs: Double = 4000
+    /// How long the later tear lasts, and how far it moves slices, in points.
+    public var glitchLaterLengthMs: Double = 450
+    public var glitchLaterTear: Double = 2
+
+    /// Scene: one event crosses the whole line and leaves the words behind it. It draws the letters
+    /// itself, so the per-letter effects and Glitch don't show next to it.
+    public var sceneOn = false
+    public var scene: EffectScene = .rain
+    /// In percent, as the three below: 100 is the scene as designed.
+    public var sceneSpeed: Double = 100
+    public var sceneGlow: Double = 100
+    /// How many flecks, sparks, leaves or falling characters.
+    public var sceneParticles: Double = 100
+
     /// Final color: the color the suggestion settles in when Settings → Appearance → Color is
     /// "Follow effect" (drawn at the chosen strength). Off = Match text.
     public var finalColorOn = false
     public var finalColor = StoredColor(red: 0.55, green: 0.35, blue: 0.85)
+    /// The final color on light backgrounds, where a bright one is hard to read. Off = `finalColor`.
+    public var finalColorLightOn = false
+    public var finalColorLight = StoredColor(red: 0.55, green: 0.35, blue: 0.85)
 
     /// `particleEmitMs` from here up means "while shown".
     public static let particleEmitWhileShown: Double = 6000
@@ -328,7 +364,10 @@ public struct PopInRecipe: Codable, Sendable, Equatable {
              rippleOn, rippleStrength, rippleWaves, rippleMs, rippleMsPerLetter, rippleMaxMs,
              pawsOn, pawLettersPerStep, pawStepMs, pawMaxMs, pawSize, pawLingerMs, pawTrail, pawTrailOpacity, pawSpread,
              imprintOn, imprintFromPercent, imprintDepth, imprintMs, imprintMsPerLetter, imprintMaxMs,
-             finalColorOn, finalColor
+             glitchOn, glitchMs, glitchTear, glitchSlices, glitchColor, glitchGlow, glitchEdge,
+             glitchLaterMs, glitchLaterLengthMs, glitchLaterTear,
+             sceneOn, scene, sceneSpeed, sceneGlow, sceneParticles,
+             finalColorOn, finalColor, finalColorLightOn, finalColorLight
         // Older builds: Decode's own color, now the Color fade effect.
         case decodeFlash, decodeFlashMs
     }
@@ -411,7 +450,17 @@ public struct PopInRecipe: Codable, Sendable, Equatable {
         imprintOn = v(.imprintOn, d.imprintOn); imprintFromPercent = v(.imprintFromPercent, d.imprintFromPercent)
         imprintDepth = v(.imprintDepth, d.imprintDepth); imprintMs = v(.imprintMs, d.imprintMs)
         imprintMsPerLetter = v(.imprintMsPerLetter, d.imprintMsPerLetter); imprintMaxMs = v(.imprintMaxMs, d.imprintMaxMs)
+        glitchOn = v(.glitchOn, d.glitchOn); glitchMs = v(.glitchMs, d.glitchMs); glitchTear = v(.glitchTear, d.glitchTear)
+        glitchSlices = v(.glitchSlices, d.glitchSlices); glitchColor = v(.glitchColor, d.glitchColor)
+        glitchGlow = v(.glitchGlow, d.glitchGlow); glitchEdge = v(.glitchEdge, d.glitchEdge)
+        glitchLaterMs = v(.glitchLaterMs, d.glitchLaterMs)
+        glitchLaterLengthMs = v(.glitchLaterLengthMs, d.glitchLaterLengthMs)
+        glitchLaterTear = v(.glitchLaterTear, d.glitchLaterTear)
+        sceneOn = v(.sceneOn, d.sceneOn); scene = v(.scene, d.scene); sceneSpeed = v(.sceneSpeed, d.sceneSpeed)
+        sceneGlow = v(.sceneGlow, d.sceneGlow); sceneParticles = v(.sceneParticles, d.sceneParticles)
         finalColorOn = v(.finalColorOn, d.finalColorOn); finalColor = v(.finalColor, d.finalColor)
+        finalColorLightOn = v(.finalColorLightOn, d.finalColorLightOn)
+        finalColorLight = v(.finalColorLight, d.finalColorLight)
         if c.contains(.colorFadeOn) {
             colorFadeOn = v(.colorFadeOn, d.colorFadeOn)
         } else if decodeOn {
@@ -490,7 +539,18 @@ public struct PopInRecipe: Codable, Sendable, Equatable {
         try c.encode(imprintOn, forKey: .imprintOn); try c.encode(imprintFromPercent, forKey: .imprintFromPercent)
         try c.encode(imprintDepth, forKey: .imprintDepth); try c.encode(imprintMs, forKey: .imprintMs)
         try c.encode(imprintMsPerLetter, forKey: .imprintMsPerLetter); try c.encode(imprintMaxMs, forKey: .imprintMaxMs)
+        try c.encode(glitchOn, forKey: .glitchOn); try c.encode(glitchMs, forKey: .glitchMs)
+        try c.encode(glitchTear, forKey: .glitchTear); try c.encode(glitchSlices, forKey: .glitchSlices)
+        try c.encode(glitchColor, forKey: .glitchColor); try c.encode(glitchGlow, forKey: .glitchGlow)
+        try c.encode(glitchEdge, forKey: .glitchEdge); try c.encode(glitchLaterMs, forKey: .glitchLaterMs)
+        try c.encode(glitchLaterLengthMs, forKey: .glitchLaterLengthMs)
+        try c.encode(glitchLaterTear, forKey: .glitchLaterTear)
+        try c.encode(sceneOn, forKey: .sceneOn); try c.encode(scene, forKey: .scene)
+        try c.encode(sceneSpeed, forKey: .sceneSpeed); try c.encode(sceneGlow, forKey: .sceneGlow)
+        try c.encode(sceneParticles, forKey: .sceneParticles)
         try c.encode(finalColorOn, forKey: .finalColorOn); try c.encode(finalColor, forKey: .finalColor)
+        try c.encode(finalColorLightOn, forKey: .finalColorLightOn)
+        try c.encode(finalColorLight, forKey: .finalColorLight)
     }
 
     private struct AnyKey: CodingKey {
@@ -505,7 +565,13 @@ public struct PopInRecipe: Codable, Sendable, Equatable {
     public var isEmpty: Bool {
         !(fadeOn || slideOn || riseOn || wiggleOn || blurOn || growOn || typewriterOn || decodeOn || colorFadeOn
           || hangOn || particlesOn || flickerOn || waveOn || assembleOn || glowOn || phaseOn || rippleOn
-          || pawsOn || imprintOn)
+          || pawsOn || imprintOn || glitchOn || sceneOn)
+    }
+
+    /// The final color for a light or dark background; nil when it's off.
+    public func finalColor(onLight: Bool) -> StoredColor? {
+        guard finalColorOn else { return nil }
+        return onLight && finalColorLightOn ? finalColorLight : finalColor
     }
 
     /// The built-in styles' tuned recipes.
@@ -531,111 +597,40 @@ public struct PopInRecipe: Codable, Sendable, Equatable {
             r.fadeOn = true; r.fadeMs = 240
             r.blurOn = true; r.blurRadius = 3.5; r.blurMs = 300
         case .decode:
-            r.decodeOn = true; r.decodeMsPerLetter = 30; r.decodeMaxMs = 500; r.decodeScrambleMs = 25
-            r.decodeCharacters = .katakana
-            r.colorFadeOn = true; r.colorFadeColor = .green; r.colorFadeMs = 350
+            r.scene(.rain, settlesIn: 0x3DF57A, onLight: 0x0A8A3A)
         case .wisteria:
-            r.fadeOn = true; r.fadeMs = 250
-            r.colorFadeOn = true; r.colorFadeColor = .custom; r.colorFadeCustom = StoredColor(hex: 0xB88CF2)
-            r.colorFadeMs = 700
-            r.hang(maxMs: 500)
-            r.particles(.petal, .blossom, from: 0xE0CCFA, to: 0x8554CC, size: 4, variation: 40)
+            r.scene(.vine, settlesIn: 0xC29BFF, onLight: 0x7440C4)
         case .autumn:
-            r.colorFadeOn = true; r.colorFadeColor = .custom; r.colorFadeCustom = StoredColor(hex: 0xFD9219)
-            r.colorFadeMs = 500
-            r.hang(maxMs: 700)
-            r.particles(.petal, .leaf, from: 0xFF0000, to: 0xFEED00, density: 0.3, size: 5, variation: 50)
+            r.scene(.leaves, settlesIn: 0xFF9A3C, onLight: 0xBD5600)
         case .winter:
-            r.colorFadeOn = true; r.colorFadeColor = .custom; r.colorFadeCustom = StoredColor(hex: 0xACF1EB)
-            r.colorFadeMs = 590
-            r.hang(maxMs: 700, swing: 16)
-            r.particles(.snowflake, from: 0xB9F8F2, to: 0x00FAFF, density: 0.2, size: 7, variation: 50,
-                        speed: 6, spread: 75, flutter: 7, spin: 80, lifeMs: 900)
-            r.particleEmitMs = 750; r.particleTrickle = 2
+            r.scene(.snow, settlesIn: 0xAEEBFF, onLight: 0x17789A)
         case .neon:
-            r.flickerOn = true; r.flickerCount = 3; r.flickerMs = 450; r.flickerMsPerLetter = 10; r.flickerMaxMs = 550
-            r.colorFadeOn = true; r.colorFadeColor = .custom; r.colorFadeCustom = StoredColor(hex: 0xFF3FD2)
-            r.colorFadeMs = 900
-            r.glowOn = true; r.glowColor = StoredColor(hex: 0xFF3FD2); r.glowRadius = 6; r.glowMs = 900
-            r.particles(.dot, .square, from: 0xFFFFFF, to: 0xFF3FD2, density: 0.15, size: 2, variation: 40,
-                        speed: 30, spread: 140, flutter: 0, spin: 0, lifeMs: 500)
-            r.particleGravity = 120; r.particleFadeMs = 250; r.particleRoom = 22
+            r.scene(.neon, settlesIn: 0xFF4FD8, onLight: 0xCF0099)
         case .ocean:
-            r.waveOn = true; r.waveHeight = 3; r.waveCount = 1.5; r.waveMs = 800; r.waveMsPerLetter = 30; r.waveMaxMs = 600
-            r.colorFadeOn = true; r.colorFadeColor = .custom; r.colorFadeCustom = StoredColor(hex: 0x2FA4FF)
-            r.colorFadeMs = 700
-            r.particles(.bubble, from: 0xBDEBFF, to: 0x3F9DFF, density: 0.2, size: 5, variation: 50,
-                        speed: 4, spread: 60, flutter: 3, spin: 0, lifeMs: 1600)
-            r.particleGravity = 18; r.particleGravityDirection = 180; r.particleDirection = 180
+            r.scene(.swell, settlesIn: 0x5CBDFF, onLight: 0x0A6FC2)
         case .stardust:
-            r.assembleOn = true; r.assembleDistance = 14; r.assembleSpin = 120; r.assembleMs = 550
-            r.assembleMsPerLetter = 25; r.assembleMaxMs = 500
-            r.colorFadeOn = true; r.colorFadeColor = .custom; r.colorFadeCustom = StoredColor(hex: 0xFFD45E)
-            r.colorFadeMs = 600
-            r.particles(.sparkle, .star, from: 0xFFF6CF, to: 0xFFC53D, density: 0.3, size: 5, variation: 50,
-                        speed: 8, spread: 360, flutter: 1, spin: 200, lifeMs: 900)
-            r.particleGravity = 6
+            r.scene(.comet, settlesIn: 0xFFD45E, onLight: 0x9A6E00)
         case .ember:
-            r.glowOn = true; r.glowColor = StoredColor(hex: 0xFF8A1F); r.glowRadius = 6; r.glowMs = 900
-            r.glowMsPerLetter = 30; r.glowMaxMs = 600
-            r.colorFadeOn = true; r.colorFadeColor = .custom; r.colorFadeCustom = StoredColor(hex: 0xFF6A00)
-            r.colorFadeMs = 900
-            r.particles(.dot, from: 0xFFD27A, to: 0xFF3B00, density: 0.25, size: 3, variation: 50,
-                        speed: 10, spread: 50, flutter: 2, spin: 0, lifeMs: 1300)
-            r.particleGravity = 30; r.particleGravityDirection = 135; r.particleDirection = 180
-            r.particleEmitMs = 1500; r.particleTrickle = 3
+            r.scene(.burn, settlesIn: 0xFF8C42, onLight: 0xC94700)
         case .spooky:
-            r.rippleOn = true; r.rippleStrength = 2; r.rippleWaves = 1.5; r.rippleMs = 800
-            r.rippleMsPerLetter = 30; r.rippleMaxMs = 600
-            r.glowOn = true; r.glowColor = StoredColor(hex: 0x7A6BFF); r.glowRadius = 5; r.glowMs = 800
-            r.colorFadeOn = true; r.colorFadeColor = .custom; r.colorFadeCustom = StoredColor(hex: 0x94DE98)
-            r.colorFadeMs = 900
-            r.particles(.wisp, .mist, from: 0xF4F1FF, to: 0x8C7DFF, density: 0.2, size: 6, variation: 40,
-                        speed: 2, spread: 50, flutter: 3, spin: 0, lifeMs: 1700)
-            r.particleGravity = 10; r.particleGravityDirection = 180; r.particleDirection = 180
-            r.particleFadeMs = 700
-            r.particleEmitMs = 1500; r.particleTrickle = 1.5
-            r.finalColor = StoredColor(hex: 0x988EDB)
+            r.scene(.ghosts, settlesIn: 0xB0A4F2, onLight: 0x6554BE)
         case .paws:
             r.pawsOn = true; r.pawLettersPerStep = 4; r.pawStepMs = 100; r.pawMaxMs = 600
             r.pawSize = 13; r.pawLingerMs = 450
             r.imprintOn = true; r.imprintFromPercent = 120; r.imprintDepth = 70; r.imprintMs = 450
-        }
-        // Styles with a color of their own settle in it (with Color set to Follow effect): their Color
-        // fade color, or Matrix's green.
-        switch style {
-        case .decode:
-            r.finalColorOn = true; r.finalColor = StoredColor(red: 0.2, green: 0.95, blue: 0.4)
-        case .wisteria, .autumn, .winter, .neon, .ocean, .stardust, .ember:
-            r.finalColorOn = true; r.finalColor = r.colorFadeCustom
-        case .spooky:
-            // Settles in lavender, not its pale green flash.
-            r.finalColorOn = true
-        default:
-            break
+        case .cyberpunk:
+            r.glitchOn = true
+            r.finalColorOn = true; r.finalColor = StoredColor(hex: 0xFCEE0A)
+            r.finalColorLightOn = true; r.finalColorLight = StoredColor(hex: 0x806B00)
         }
         return r
     }
 
-    /// The seasonal styles' hang: drop 5 pt, bob 1 pt, 40 ms a letter, settle 400 ms.
-    private mutating func hang(maxMs: Double, swing: Double = 10) {
-        hangOn = true
-        hangDrop = 5; hangBob = 1; hangSwing = swing
-        hangMsPerLetter = 40; hangMaxMs = maxMs; hangMs = 400
-    }
-
-    /// The seasonal styles' particles: pop-in only, falling straight down, 500 ms fade-out, 30 pt room.
-    private mutating func particles(_ shapes: ParticleShape..., from: UInt32, to: UInt32, density: Double = 0.5,
-                                    size: Double, variation: Double, speed: Double = 12, spread: Double = 50,
-                                    flutter: Double = 3, spin: Double = 120, lifeMs: Double = 1400) {
-        particlesOn = true
-        particleShapes = shapes
-        particleColorA = StoredColor(hex: from); particleColorB = StoredColor(hex: to)
-        particleDensity = density; particleSize = size; particleSizeVariation = variation
-        particleSpeed = speed; particleGravity = 25; particleGravityDirection = 0; particleDirection = 0
-        particleSpread = spread
-        particleFlutter = flutter; particleSpin = spin; particleLifeMs = lifeMs; particleFadeMs = 500
-        particleEmitMs = 0; particleRoom = 30
+    private mutating func scene(_ scene: EffectScene, settlesIn dark: UInt32, onLight light: UInt32) {
+        sceneOn = true
+        self.scene = scene
+        finalColorOn = true; finalColor = StoredColor(hex: dark)
+        finalColorLightOn = true; finalColorLight = StoredColor(hex: light)
     }
 
     /// A custom recipe's starting point: a fade and a small rise.
@@ -674,6 +669,28 @@ public struct StoredColor: Codable, Sendable, Equatable {
         self.init(red: Double((hex >> 16) & 0xFF) / 255, green: Double((hex >> 8) & 0xFF) / 255,
                   blue: Double(hex & 0xFF) / 255)
     }
+}
+
+/// What crosses the line in a Scene.
+public enum EffectScene: String, Codable, Sendable, CaseIterable {
+    /// Code falls down onto each letter and turns into it.
+    case rain
+    /// Words strike on like a neon sign, one letter catching late.
+    case neon
+    /// A comet lights the letters as it passes and sheds dust.
+    case comet
+    /// A burning edge leaves cooling letters behind.
+    case burn
+    /// A low swell carries the letters in, then ebbs.
+    case swell
+    /// A vine grows and the letters open from it; petals fall after.
+    case vine
+    /// The words start under leaves, and a breeze carries them away.
+    case leaves
+    /// The letters fall like snowflakes.
+    case snow
+    /// The letters ripple into place while ghosts rise behind them.
+    case ghosts
 }
 
 /// Settings → Appearance: how suggestions animate in and how they're colored. Global; the per-app
@@ -716,12 +733,17 @@ public struct AppearanceSettings: Codable, Sendable, Equatable {
         return r.finalColorOn ? r.finalColor : nil
     }
 
+    /// `effectColor` for a light or dark background.
+    public func effectColor(onLight: Bool) -> StoredColor? { currentRecipe.finalColor(onLight: onLight) }
+
     /// The color that marks the effect, for the held-back placeholder (drawn without the effect's
     /// animation): Follow effect's final color, else Color fade's, else Glow's; nil when it has none
     /// (the placeholder then takes the ordinary suggestion color).
-    public var signatureColor: StoredColor? {
+    public var signatureColor: StoredColor? { signatureColor(onLight: false) }
+
+    public func signatureColor(onLight: Bool) -> StoredColor? {
         let r = currentRecipe
-        if r.finalColorOn { return r.finalColor }
+        if let c = r.finalColor(onLight: onLight) { return c }
         if r.colorFadeOn {
             switch r.colorFadeColor {
             case .green: return StoredColor(red: 0.2, green: 0.95, blue: 0.4)
@@ -737,11 +759,29 @@ public struct AppearanceSettings: Codable, Sendable, Equatable {
         opacity.isFinite ? min(max(opacity, Self.opacityRange.lowerBound), Self.opacityRange.upperBound) : 0.5
     }
 
+    /// The strength of an effect's own color. A scene leaves its letters lit, close to full strength at
+    /// the default 0.5; the slider still dims and brightens them.
+    public var effectOpacity: Double {
+        currentRecipe.sceneOn ? 1 - pow(1 - clampedOpacity, 3.5) : clampedOpacity
+    }
+
     /// The effects a style plays: the custom recipe, a tuned preset, or the preset as shipped.
     public func recipe(for style: PopInAnimation) -> PopInRecipe {
         if style == .custom { return customRecipe }
-        return presetTuning[style.rawValue] ?? .preset(style)
+        let preset = PopInRecipe.preset(style)
+        // Slider edits from before a style became a scene belong to the effect it replaced.
+        guard let tuned = presetTuning[style.rawValue], tuned.sceneOn || !preset.sceneOn else { return preset }
+        return tuned
     }
 
     public var currentRecipe: PopInRecipe { recipe(for: animation) }
+
+    /// This own look with the sliders of `main` (Settings → Appearance). An own look picks the effect,
+    /// color and strength; it has no sliders, so the ones saved with it are only an old copy.
+    public func withSliders(of main: AppearanceSettings) -> AppearanceSettings {
+        var look = self
+        look.presetTuning = main.presetTuning
+        look.customRecipe = main.customRecipe
+        return look
+    }
 }

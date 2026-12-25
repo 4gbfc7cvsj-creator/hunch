@@ -489,6 +489,7 @@ func runRepliesCheckCommand(_ args: [String]) async -> Int32 {
     var hanPreference: HanVariant? = .traditional
     var gateProbe = false
     var kinds = false
+    var yesGate = false
     var i = 0
     func value() -> String? { i += 1; return i < args.count ? args[i] : nil }
     while i < args.count {
@@ -505,6 +506,7 @@ func runRepliesCheckCommand(_ args: [String]) async -> Int32 {
         case "--han": let v = value(); hanPreference = v.flatMap(HanVariant.init(rawValue:))
         case "--gate-probe": gateProbe = true
         case "--kinds": kinds = true
+        case "--yes-gate": yesGate = true
         default:
             printErr("unknown option \(args[i])")
             return ExitCode.usage
@@ -538,7 +540,7 @@ func runRepliesCheckCommand(_ args: [String]) async -> Int32 {
     var options = evalRuntimeOptions
     options.contextTokens = contextTokens
     options.maxSequences = 1
-    let host = LlamaModelHost(profileDetector: DefaultModelProfileDetector())
+    let host = LlamaModelHost(profileDetector: EvalProfileDetector())
     await host.load(entry, options: options)
     guard case .ready(_, let profile) = await host.state() else {
         printErr("load failed: \(await host.state())")
@@ -571,6 +573,26 @@ func runRepliesCheckCommand(_ args: [String]) async -> Int32 {
         let start = ContinuousClock.now
         do {
             // As the app with `ReplyKind` on: the kind question first; nothing waiting means no bubble.
+            // As the app: no bubble while the other side is still going.
+            if let screen = request.context.screenContext, ReplyGate.otherSideInProgress(screen) {
+                let ms = Int((ContinuousClock.now - start) / .milliseconds(1))
+                var result = scoreMoment(m, run: 1, raw: "", shown: [], ms: ms)
+                result.kind = "inProgress"
+                results.append(result)
+                printOut("\(m.id): no bubble (the other side is still going)")
+                continue
+            }
+            // `--yes-gate`: the app's yes/no question first; below the floor, no bubble.
+            if yesGate, let screen = request.context.screenContext,
+               let yes = try await writer.replyWaitingChance(screen: screen), yes < ReplyGate.floor {
+                let ms = Int((ContinuousClock.now - start) / .milliseconds(1))
+                var result = scoreMoment(m, run: 1, raw: "", shown: [], ms: ms)
+                result.gateYes = yes
+                result.kind = "gated"
+                results.append(result)
+                printOut("\(m.id): gated by the yes/no question, \(ms) ms")
+                continue
+            }
             var chances: [ReplyKind: Double]?
             if kinds, let screen = request.context.screenContext {
                 chances = try await writer.replyKindChances(screen: screen)

@@ -1,5 +1,5 @@
 /// Holds the user's key presses while Hunch edits text behind the caret (autocorrect catch-up,
-/// automatic fixes), then hands them back in order to be posted again ("replayed").
+/// automatic fixes) or puts an accepted suggestion in, then hands them back in order to be posted again ("replayed").
 ///
 /// Pure bookkeeping, generic over the event so it is testable without posting anything. Every held
 /// press gets an order number; a replayed press carries it back to the tap, so presses typed while
@@ -19,7 +19,17 @@ public struct KeyHoldQueue<Event> {
     /// Replays that never come back (another tap ate one) stop the draining after this.
     public static var maxDrainNanoseconds: UInt64 { 1_000_000_000 }
 
+    /// What the keys wait for. The two can overlap: keys are posted once neither needs them held.
+    public enum Holder: Hashable, Sendable {
+        /// Autocorrect changing text behind the caret.
+        case edit
+        /// An accepted suggestion (or other ghost) on its way in.
+        case accept
+    }
+
     public private(set) var mode: Mode = .idle
+    /// Who holds now, each with its own deadline (empty unless `mode` is `.holding`).
+    private var holders: [Holder: UInt64] = [:]
     private var queue: [(order: Int, event: Event)] = []
     private var nextOrder = 1
 
@@ -29,9 +39,19 @@ public struct KeyHoldQueue<Event> {
     public var isActive: Bool { mode != .idle }
     public var heldCount: Int { queue.count }
 
+    /// The most an accept holds keys: an insert is posted within milliseconds unless the main thread is busy.
+    public static var maxAcceptHoldNanoseconds: UInt64 { 1_000_000_000 }
+
     /// Starts (or extends) a hold. Presses already waiting stay in the queue, in order.
-    public mutating func begin(now: UInt64, maxDuration: UInt64 = Self.maxHoldNanoseconds) {
-        mode = .holding(deadline: now &+ min(maxDuration, Self.maxHoldNanoseconds))
+    public mutating func begin(_ holder: Holder = .edit, now: UInt64, maxDuration: UInt64 = Self.maxHoldNanoseconds) {
+        holders[holder] = now &+ min(maxDuration, Self.maxHoldNanoseconds)
+        updateDeadline()
+    }
+
+    public func isHeld(by holder: Holder) -> Bool { holders[holder] != nil }
+
+    private mutating func updateDeadline() {
+        if let latest = holders.values.max() { mode = .holding(deadline: latest) }
     }
 
     /// A key press from the user. True when it is held (the tap consumes it).
@@ -75,9 +95,14 @@ public struct KeyHoldQueue<Event> {
         return flush(now: now)
     }
 
-    /// The edit is done (or abandoned): the held presses to post, in order. Safe to call when idle.
-    public mutating func release(now: UInt64) -> [(order: Int, event: Event)] {
-        guard case .holding = mode else { return [] }
+    /// The edit or accept is done (or abandoned): the held presses to post, in order, unless the other
+    /// one still needs them held. Safe to call when idle.
+    public mutating func release(_ holder: Holder = .edit, now: UInt64) -> [(order: Int, event: Event)] {
+        guard holders.removeValue(forKey: holder) != nil else { return [] }
+        guard holders.isEmpty else {
+            updateDeadline()
+            return []
+        }
         return flush(now: now)
     }
 
@@ -87,8 +112,13 @@ public struct KeyHoldQueue<Event> {
         switch mode {
         case .idle:
             return []
-        case .holding(let deadline):
-            return now >= deadline ? flush(now: now) : []
+        case .holding:
+            holders = holders.filter { now < $0.value }
+            guard holders.isEmpty else {
+                updateDeadline()
+                return []
+            }
+            return flush(now: now)
         case .draining(_, let since):
             guard now &- since >= Self.maxDrainNanoseconds else { return [] }
             let out = queue

@@ -63,10 +63,13 @@ public enum WindowSelection {
 struct ExcerptCacheStore<Excerpt: Sendable>: Sendable {
     var cached: (field: FieldID, excerpt: Excerpt?)?
     var throttle: CaptureThrottle
+    /// Goes up at each purge: a capture started before one must not be stored after it.
+    private(set) var epoch = 0
 
     init(interval: Duration) { throttle = CaptureThrottle(interval: interval) }
 
     mutating func purge() {
+        epoch += 1
         cached = nil
         throttle = CaptureThrottle(interval: throttle.interval)
     }

@@ -3,7 +3,8 @@
 // pure function of time), ffmpeg encodes them. No npm packages; needs Node 22+, Chrome and ffmpeg.
 //
 //   node render.mjs --theme dark --frames <effect frames folder> --out intro-dark.mp4
-//   node render.mjs --theme dark --frames <folder> --stills 1.5,7.2 --stills-dir <folder>   (PNG spot checks)
+//   node render.mjs --theme dark --frames <folder> --stills 1.5,7.2 --stills-dir <folder>   (PNG spot checks;
+//     --stills all: one of every scene, at the moments intro.html names in STILLS)
 import { spawn } from "node:child_process";
 import { createServer } from "node:http";
 import { mkdtempSync, readFileSync, writeFileSync, mkdirSync, rmSync, existsSync, statSync } from "node:fs";
@@ -35,7 +36,7 @@ await new Promise((r) => server.listen(0, "127.0.0.1", r));
 const port = server.address().port;
 
 // Chrome, driven over the DevTools protocol.
-const profile = mkdtempSync(join(tmpdir(), "ghosttype-intro-"));
+const profile = mkdtempSync(join(tmpdir(), "hunch-intro-"));
 const browser = spawn(chrome, [
   "--headless=new", "--remote-debugging-port=0", `--user-data-dir=${profile}`, "--hide-scrollbars",
   "--no-first-run", "--no-default-browser-check", "--disable-extensions", "--mute-audio",
@@ -94,9 +95,9 @@ try {
   if (args.stills) {
     const dir = resolve(args["stills-dir"] || ".");
     mkdirSync(dir, { recursive: true });
-    for (const t of String(args.stills).split(",").map(Number)) {
-      writeFileSync(join(dir, `${theme}-${t.toFixed(2).padStart(5, "0")}.png`), await shoot(t));
-    }
+    const moments = args.stills === "all" ? Object.entries(await evaluate("window.STILLS"))
+      : String(args.stills).split(",").map((t) => [Number(t).toFixed(2).padStart(5, "0"), Number(t)]);
+    for (const [name, t] of moments) writeFileSync(join(dir, `${theme}-${name}.png`), await shoot(t));
   } else {
     const out = resolve(args.out || `intro-${theme}.mp4`);
     mkdirSync(dirname(out), { recursive: true });

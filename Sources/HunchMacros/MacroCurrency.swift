@@ -45,7 +45,7 @@ public enum MacroCurrency {
         public var to: String
     }
 
-    /// Reads "100 usd to twd" (also `in`, `->`, `→`; codes, symbols, English and Chinese names).
+    /// Reads "100 usd to twd" (also `in`, `into`, `as`, `=`, `->`, `→`; "10k usd"; "usd to eur" for one; codes, symbols, English and Chinese names).
     /// nil when it isn't one, or both sides are the same currency.
     public static func parse(_ query: String) -> Query? {
         let text = query.trimmingCharacters(in: .whitespaces)
@@ -94,12 +94,12 @@ public enum MacroCurrency {
         return value < 0 && !shownZero ? "-" + out : out
     }
 
-    /// Every way to split on "->", "→", " to " or " in ", the last separator first.
+    /// Every way to split on a separator (`MacroUnits.separators`), the last one first.
     private static func splits(_ text: String) -> [(String, String)] {
         let lower = text.lowercased()
         guard lower.count == text.count else { return [] }
         var found: [(Int, String, String)] = []
-        for separator in ["->", "→", " to ", " in "] {
+        for separator in MacroUnits.separators {
             var from = lower.startIndex
             while let range = lower.range(of: separator, range: from..<lower.endIndex) {
                 let left = String(lower[..<range.lowerBound]), right = String(lower[range.upperBound...])
@@ -126,11 +126,16 @@ public enum MacroCurrency {
             }
         }
         // The number, then the currency.
-        guard let (value, after) = number(t), let code = currency(after) else { return nil }
-        return (value, code)
+        if let (value, after) = number(t) { return currency(after).map { (value, $0) } }
+        // No number: one of it ("usd to eur"). Only well-known ones; many codes are English words (ALL, TOP, TRY).
+        guard let code = currency(t), t.count > 1, plainCodes.contains(code) else { return nil }
+        return (1, code)
     }
 
-    /// A leading number ("1,000.5", "-3") and what follows it.
+    static let plainCodes: Set<String> = ["USD", "EUR", "GBP", "JPY", "CNY", "TWD", "HKD", "KRW", "AUD", "CAD", "SGD",
+                                          "NZD", "INR", "THB", "CHF", "MXN", "BRL"]
+
+    /// A leading number ("1,000.5", "-3", "10k", "1.5m") and what follows it.
     private static func number(_ text: String) -> (Double, String)? {
         var end = text.startIndex
         if end < text.endIndex, text[end] == "-" { end = text.index(after: end) }
@@ -140,7 +145,14 @@ public enum MacroCurrency {
             end = text.index(after: end)
         }
         let sign = text.hasPrefix("-") ? "-" : ""
-        guard let digits = plainNumber(raw), let value = Double(sign + digits), value.isFinite else { return nil }
+        guard let digits = plainNumber(raw), var value = Double(sign + digits), value.isFinite else { return nil }
+        if end < text.endIndex, let scale = ["k": 1_000.0, "m": 1_000_000][String(text[end])] {
+            let next = text.index(after: end)
+            if next == text.endIndex || text[next].isWhitespace {
+                value *= scale
+                end = next
+            }
+        }
         return (value, String(text[end...]))
     }
 
@@ -199,7 +211,7 @@ public enum MacroCurrency {
     static let names: [String: String] = {
         var t: [String: String] = [:]
         func add(_ code: String, _ words: [String]) { for w in words { t[w] = code } }
-        add("USD", ["$", "us$", "dollar", "us dollar", "american dollar", "美金", "美元"])
+        add("USD", ["$", "us$", "dollar", "buck", "us dollar", "american dollar", "美金", "美元"])
         add("EUR", ["€", "euro", "歐元", "欧元"])
         add("GBP", ["£", "pound", "pound sterling", "sterling", "quid", "英鎊", "英镑"])
         add("JPY", ["¥", "円", "yen", "日圓", "日元", "日幣", "日币"])

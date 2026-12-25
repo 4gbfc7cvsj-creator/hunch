@@ -26,6 +26,9 @@ struct ToneCase: Codable, Sendable {
     var domain: String?
     var screen: String
     var before: String
+    /// The window title and the field's label (official-form cases, eval/forms).
+    var title: String?
+    var label: String?
 }
 
 struct ToneArm: Codable, Sendable {
@@ -55,6 +58,13 @@ struct ToneArm: Codable, Sendable {
     /// "screen" (screen text, and so the thread note read from it, as in the app without screen text),
     /// "about" (About me / the writer's name), "place" (app, site and field label), "habits" (writing habits).
     var drop: [String]?
+    /// Mode "app": the note for an official form (`OfficialForm`), in the tone's place. "app" does what the app does
+    /// (`RequestEnvironment.officialForm`: its note, and the text called a form entry); nil sends none.
+    var formNote: String?
+    /// Send `formNote` everywhere, not only where `OfficialForm` reads a form.
+    var formNoteAlways: Bool?
+    /// Also call the text "a form entry" where `OfficialForm` reads a form.
+    var formSurface: Bool?
 }
 
 struct ToneSample: Codable, Sendable {
@@ -64,6 +74,8 @@ struct ToneSample: Codable, Sendable {
     var suppressed: String?
     /// The tone the heuristic read off the thread (heuristic arms only; "none" = no clear tone).
     var thread: String? = nil
+    /// `OfficialForm` read an official form here (mode "app").
+    var form: Bool? = nil
 }
 
 struct TonePayload: Codable {
@@ -182,6 +194,9 @@ private func executeTone(model: String, armsPath: String, casesPath: String, wri
             } else {
                 policy.customInstructions = toneInstructions(arm, category: c.category, thread: thread)
             }
+            let form = OfficialForm.read(screen: c.screen, label: c.label, title: c.title, host: c.domain,
+                                         surface: c.surface).isOfficial
+            if let note = arm.formNote, note != "app", form || arm.formNoteAlways == true, thread == nil { policy.tone = note }
             let drop = Set(arm.drop ?? [])
             if drop.contains("tone") || drop.contains("categoryTone") { policy.tone = nil }
             if drop.contains("tone") || drop.contains("screen") { threadTone = nil }
@@ -189,11 +204,13 @@ private func executeTone(model: String, armsPath: String, casesPath: String, wri
             let context = TextContext(app: AppIdentity(bundleID: "eval.tone", pid: 1, localizedName: c.app),
                                       field: FieldID(pid: 1, elementHash: c.id.hashValue, generation: 1),
                                       urlHost: c.domain, before: c.before, after: "",
-                                      metadata: FieldMetadata(surface: c.surface), contentSignature: 0)
-            let env = RequestEnvironment(screenContext: c.screen.isEmpty ? nil : c.screen, preferredLanguages: ["en"],
+                                      metadata: FieldMetadata(label: c.label, surface: c.surface), contentSignature: 0)
+            var env = RequestEnvironment(screenContext: c.screen.isEmpty ? nil : c.screen, preferredLanguages: ["en"],
                                          fullUserName: writer, loginName: "alex", threadTone: threadTone)
+            env.officialForm = form && arm.formNote == "app"
             var request = SuggestionRequestBuilder.make(id: counter.next(), context: context, policy: policy,
                                                         settings: settings, environment: env)
+            if arm.formSurface == true, form { request.input.surface = .form }
             if drop.contains("screen") { request.input.screenContext = nil }
             if drop.contains("about") { request.input.aboutWriter = nil }
             if drop.contains("habits") { request.input.globalInstructions = nil }
@@ -204,7 +221,8 @@ private func executeTone(model: String, armsPath: String, casesPath: String, wri
             }
             var sample = ToneSample(caseID: c.id, arm: arm.id, text: "",
                                     thread: arm.mode.hasPrefix("heuristic") || arm.mode == "app"
-                                        ? thread?.rawValue ?? "none" : nil)
+                                        ? thread?.rawValue ?? "none" : nil,
+                                    form: c.label == nil ? nil : form)
             if writeMode {
                 var input = request.input
                 input.before = ""

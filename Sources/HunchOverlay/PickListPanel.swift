@@ -30,8 +30,10 @@ public final class PickListPanel {
         let panel = self.panel ?? makePanel()
         self.panel = panel
         let content = makeContent(rows: rows, selected: selected)
-        panel.contentView = content
+        // Before it goes in: a content view takes the window's size, and read back that way the list
+        // stayed as tall as the first window, its top rows cut off.
         let size = content.frame.size
+        panel.contentView = content
         var origin = CGPoint(x: topLeft.x, y: topLeft.y - size.height)
         if let screen = NSScreen.screens.first(where: { $0.frame.contains(topLeft) }) ?? NSScreen.main {
             let visible = screen.visibleFrame.insetBy(dx: 4, dy: 4)
@@ -44,6 +46,8 @@ public final class PickListPanel {
     }
 
     public func hide() { panel?.orderOut(nil) }
+
+    var frameForTesting: CGRect { panel?.frame ?? .zero }
 
     /// The list's content (also for offscreen renders).
     public func makeContent(rows: [PickRow], selected: Int) -> NSView {

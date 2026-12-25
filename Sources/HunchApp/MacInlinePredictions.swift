@@ -3,7 +3,7 @@ import AppKit
 /// macOS's own inline predictive text (System Settings → Keyboard → Text Input → "Show inline
 /// predictive text"). When it is on, Apple apps draw their own grey prediction at the caret, so
 /// Hunch's suggestion can appear on top of a second one. Hunch only reads the setting and
-/// points the user to it; it never changes system settings.
+/// points the user to it; it never changes this one.
 enum MacInlinePredictions {
     static let defaultsKey = "NSAutomaticInlinePredictionEnabled"
 

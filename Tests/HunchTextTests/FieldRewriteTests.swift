@@ -56,6 +56,45 @@ struct FieldRewriteTests {
         #expect(run("i think we dont", "i think we don't", options: on).0 == "i think we don't")
     }
 
+    @Test func pronounIKeepsItsCapital() {
+        #expect(run("I paused a bit and I think I saw it", "i paused a bit and i think i saw it").0
+                == "I paused a bit and I think I saw it")
+        #expect(run("When I was tping earlier", "when i was typing earlier").0.contains("I was typing"))
+        #expect(run("and I'm not sure abuot it", "and i'm not sure about it").0 == "and I'm not sure about it")
+        // Inside a wider change, and only the pronoun.
+        #expect(FieldRewrite.keepingPronounI(original: "I wsa", replacement: "i was in") == "I was in")
+        #expect(FieldRewrite.keepingPronounI(original: "its", replacement: "i") == "i")
+        #expect(FieldRewrite.keepingPronounI(original: "I. e", replacement: "i.e.") == "i.e.")
+        // Typed lowercase, it can still get its capital.
+        #expect(run("then i went home", "then I went home").0 == "then I went home")
+    }
+
+    /// Capitals off (chats): the pronoun goes in as it was typed, whatever the model writes.
+    @Test func pronounIStaysAsTypedWithCapitalsOff() {
+        var chat = RewriteOptions()
+        chat.fixesCapitals = false
+        let cases = [("then i went hoem and i slept", "Then I went home and I slept.", "then i went home and i slept"),
+                     ("then I went hoem and I slept", "then i went home and i slept", "then I went home and I slept"),
+                     ("i wsa there and i'm fine", "I was there and I'm fine", "i was there and i'm fine"),
+                     ("I wsa there but i left", "I was there but I left", "I was there but i left")]
+        for (typed, revised, want) in cases {
+            let edits = FieldRewrite.edits(target: RewriteTarget.find(before: typed, finished: true)!, revised: revised, options: chat).edits
+            #expect(FieldRewrite.apply(edits, to: typed) == want)
+        }
+    }
+
+    @Test func addsNoWordAfterTheLastOneTyped() {
+        for typed in ["I will check it before I", "I will check it before I "] {
+            let (out, r) = run(typed, "I will check it before I do.")
+            #expect(out == typed)
+            #expect(r.rejected.contains { $0.reason == .endWord })
+        }
+        #expect(run("I will check it before I ", "I will check it before I'm ").0 == "I will check it before I ")
+        // A word left out earlier still goes in, and the last word can still be fixed or split.
+        #expect(run("send it me tomorow", "send it to me tomorrow").0 == "send it to me tomorrow")
+        #expect(run("i like it alot", "i like it a lot").0 == "i like it a lot")
+    }
+
     @Test func neverAddsOrDropsANot() {
         var chat = RewriteOptions()
         chat.fixesPunctuation = false

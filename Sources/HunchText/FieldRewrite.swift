@@ -140,6 +140,8 @@ public struct RejectedRewrite: Sendable, Equatable {
         case addedMark
         /// A change to the marks at the very end of what the writer typed so far.
         case endMark
+        /// A word put in after the last word the writer typed ("before I" → "before I do").
+        case endWord
     }
     public var original: String
     public var replacement: String
@@ -185,6 +187,9 @@ public enum FieldRewrite {
     public struct Result: Sendable, Equatable {
         public var edits: [RewriteEdit]
         public var rejected: [RejectedRewrite]
+        /// Changes that never go in by themselves but are worth an underline: wrong words in quotes with
+        /// Fix quotes off, and a long run of words typed together ("thankyousomuch").
+        public var open: [RewriteEdit] = []
     }
 
     /// The changes from `target.text` to the model's `revised` text that may go in. `locked`:
@@ -271,7 +276,22 @@ public enum FieldRewrite {
             return protects(t, in: target.text) || t.range.upperBound > heldFrom || locked.contains { $0.overlaps(span) }
                 || options.keptWords.contains(core(t.text).lowercased()) || manual[k]
         }
-        for hunk in joinedAcrossOneWord(hunks(keys, b.map(key)), keys, holds: holds) {
+        var open: [RewriteEdit] = []
+        let stretches = joinedAcrossOneWord(hunks(keys, b.map(key)), keys, holds: holds).flatMap { hunk -> [Hunk] in
+            guard let run = runTogether(hunk, a, b), !holds(run.typed),
+                  options.isKnownWord?(core(a[run.typed].text)) != true else { return [hunk] }
+            let t = a[run.typed]
+            let marks = trailingPunctuation(t.text)
+            let words = b[run.words].map(\.text).joined(separator: " ")
+            let split = String(words.dropLast(trailingPunctuation(words).count)) + marks
+            open.append(RewriteEdit(range: (t.range.lowerBound + target.start)..<(t.range.upperBound + target.start),
+                                    original: t.text, replacement: split, kind: .spacing))
+            rejected.append(RejectedRewrite(original: t.text, replacement: split, reason: .reworded))
+            return [Hunk(a: hunk.a.lowerBound..<run.typed, b: hunk.b.lowerBound..<run.words.lowerBound),
+                    Hunk(a: (run.typed + 1)..<hunk.a.upperBound, b: run.words.upperBound..<hunk.b.upperBound)]
+                .filter { !$0.a.isEmpty || !$0.b.isEmpty }
+        }
+        for hunk in stretches {
             let orig = Array(a[hunk.a]), new = Array(b[hunk.b])
             let origText = orig.map(\.text).joined(separator: " "), newText = new.map(\.text).joined(separator: " ")
             func reject(_ reason: RejectedRewrite.Reason) {
@@ -336,6 +356,16 @@ public enum FieldRewrite {
                         || (ra.isEmpty && insideQuote(at: hunk.a.lowerBound + ra.lowerBound)) {
                         rejected.append(RejectedRewrite(original: typed, replacement: new[rb].map(\.text).joined(separator: " "),
                                                         reason: .quoted))
+                        if !ra.isEmpty, kind != .added, kind != .dropped,
+                           ra.allSatisfy({ quoted.contains(hunk.a.lowerBound + $0) }) {
+                            open.append(edit(for: op, a: a, hunk: hunk, new: new, target: target, options: options))
+                        }
+                        continue
+                    }
+                    // Nothing is added after the last word typed: the writer may be mid-sentence.
+                    if kind == .added, hunk.a.lowerBound + ra.upperBound == a.count {
+                        rejected.append(RejectedRewrite(original: typed, replacement: new[rb].map(\.text).joined(separator: " "),
+                                                        reason: .endWord))
                         continue
                     }
                     // Where the model dropped or added content words, only words that are no real word are
@@ -385,6 +415,18 @@ public enum FieldRewrite {
             fixed.replacement = kept
             return fixed
         }
+        // "I" never becomes "i", alone or in a contraction, also inside a wider change.
+        limited = limited.compactMap { e in
+            let kept = keepingPronounI(original: e.original, replacement: e.replacement)
+            guard kept != e.replacement else { return e }
+            guard kept != e.original else {
+                rejected.append(RejectedRewrite(original: e.original, replacement: e.replacement, reason: .capitals))
+                return nil
+            }
+            var fixed = e
+            fixed.replacement = kept
+            return fixed
+        }
         // The end of what is typed so far is the writer's: they may be mid-sentence. The last word's
         // marks (and any mark after it) are never added, dropped or changed; a spelling fix to the
         // last word goes in with the marks as typed ("teh," → "the,"). Mid-text marks follow the switches.
@@ -424,7 +466,56 @@ public enum FieldRewrite {
                 RejectedRewrite(original: $0.original, replacement: $0.replacement, reason: .rephrased)
             })
         }
-        return Result(edits: limited.sorted { $0.range.lowerBound < $1.range.lowerBound }, rejected: rejected)
+        return Result(edits: limited.sorted { $0.range.lowerBound < $1.range.lowerBound }, rejected: rejected,
+                      open: open.sorted { $0.range.lowerBound < $1.range.lowerBound })
+    }
+
+    /// `replacement` with its lowercase pronoun ("i", "i'm") back in capitals where `original` has it as "I".
+    /// Text with both spellings typed is left alone.
+    static func keepingPronounI(original: String, replacement: String) -> String {
+        func isPronoun(_ word: Substring, _ letter: Character) -> Bool {
+            let c = core(String(word))
+            guard c.first == letter else { return false }
+            return c.count == 1 || ["'m", "'ll", "'ve", "'d", "'re", "'s"]
+                .contains(c.dropFirst().lowercased().replacingOccurrences(of: "’", with: "'"))
+        }
+        let typed = original.split(whereSeparator: \.isWhitespace)
+        guard typed.contains(where: { isPronoun($0, "I") }), !typed.contains(where: { isPronoun($0, "i") }) else {
+            return replacement
+        }
+        var out = replacement
+        for word in replacement.split(whereSeparator: \.isWhitespace).reversed() where isPronoun(word, "i") {
+            guard let at = word.firstIndex(of: "i") else { continue }
+            out.replaceSubrange(at...at, with: "I")
+        }
+        return out
+    }
+
+    /// Fewest words in a run typed together that is offered as a split: shorter ones are put in by the
+    /// usual rules (`match`).
+    static let runTogetherWords = 4
+
+    /// A typed word in `hunk` that the model only split into words, every letter the same.
+    static func runTogether(_ hunk: Hunk, _ a: [Token], _ b: [Token]) -> (typed: Int, words: Range<Int>)? {
+        func letters(_ s: String) -> String { s.lowercased().filter { $0.isLetter || $0.isNumber } }
+        for i in hunk.a {
+            let whole = letters(a[i].text)
+            guard whole.count >= runTogetherWords * 2 else { continue }
+            for j in hunk.b {
+                var joined = ""
+                for k in j..<hunk.b.upperBound {
+                    let next = letters(b[k].text)
+                    guard !next.isEmpty else { break }
+                    joined += next
+                    guard whole.hasPrefix(joined) else { break }
+                    if joined == whole {
+                        if k - j + 1 >= runTogetherWords { return (i, j..<(k + 1)) }
+                        break
+                    }
+                }
+            }
+        }
+        return nil
     }
 
     /// Longest stretch of differing words lined up word by word.

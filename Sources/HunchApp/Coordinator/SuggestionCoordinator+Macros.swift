@@ -84,12 +84,12 @@ extension SuggestionCoordinator {
     }
 
     /// Shows a macro's ghost when the caret follows a trigger and a query with a result (Settings →
-    /// Macros); true when it took the context. Works with suggestions off. Shells and spreadsheet
-    /// formulas only get Ask (their `/` and `=` belong to the command line or the formula).
+    /// Macros); true when it took the context. Works with the general Suggestions switch off, but not where
+    /// Hunch is off for the app or site (`MacroGate`). Shells and spreadsheet formulas only get Ask (their `/` and `=` belong to the command line or the formula).
     func showMacroIfTriggered(_ context: TextContext, geometry: CaretGeometry, policy: AppPolicy) -> Bool {
         // This app's or category's own kinds and triggers (Apps & Sites → Macros) over Settings → Macros.
         var macroSettings = settings().macros.effective(kinds: policy.macroKinds, triggers: policy.macroTriggers)
-        macroSettings.enabled = macroSettings.enabled && (policy.macrosEnabled ?? true)
+        macroSettings.enabled = MacroGate.allows(settings: settings(), policy: policy)
         // Only on-Mac models where the app is local only (the user, 2026-12-04; job 61 S2).
         let localOnly = LocalOnly.isOn(policy)
         let models = PromptModel.usable(settings().directPrompts, localOnly: localOnly)
@@ -127,7 +127,6 @@ extension SuggestionCoordinator {
         }
         // Currency: fetch rates when none are cached or they're a day old (only once allowed).
         if match.usesRates, macroSettings.currencyAllowed == true { currencyRates.refreshIfStale() }
-        // Every kind, Ask included, works with suggestions off here (Apps & Sites → Macros decides).
         send(.escape(pauseBriefly: false))
         holdReleaser?.cancel()
         holdReleaser = nil
@@ -237,7 +236,7 @@ extension SuggestionCoordinator {
         guard latestBefore?.field == ghost.field, latestBefore?.before == ghost.before else { return }
         let policy = policy(bundleID: ghost.app.bundleID, urlHost: ghost.urlHost)
         let inserter = self.inserter
-        Task {
+        insertReplacement {
             if case .failed(let reason) = await inserter.replace(deletingBackward: ghost.deleteCount, with: word,
                                                                   into: ghost.app, mode: policy.insertion,
                                                                   chunkSize: policy.injectionChunkSize ?? 16,
@@ -299,16 +298,16 @@ extension SuggestionCoordinator {
                 let outcome = await inserter.replaceHoldingClipboard(
                     deletingBackward: ghost.deleteCount,
                     withPasteboard: GIFInsertRules.pasteboardEntries(fileURL: file.url, data: file.data),
-                    into: ghost.app)
+                    into: ghost.app, holder: .macro)
                 if case .failed(let reason) = outcome {
                     Self.perf("gif insert: paste failed: \(reason)")
-                    inserter.releaseClipboard(restore: true)
+                    inserter.releaseClipboard(restore: true, holder: .macro)
                     NSSound.beep()
                     return
                 }
                 // An image can't be seen in a text read: give the app time to take it, then put the clipboard back.
                 try? await Task.sleep(for: .milliseconds(1500))
-                inserter.releaseClipboard(restore: true)
+                inserter.releaseClipboard(restore: true, holder: .macro)
                 return
             }
             Self.perf("gif insert: download failed, typing the link")
@@ -475,10 +474,10 @@ extension SuggestionCoordinator {
         let caretBack = ghost.caretBack
         let app = ghost.app
         if ghost.isMacro, mode == .paste || mode == .pasteMatchStyle {
-            Task { await pasteMacro(ghost, mode: mode, policy: policy) }
+            insertReplacement { await self.pasteMacro(ghost, mode: mode, policy: policy) }
             return
         }
-        Task {
+        insertReplacement {
             _ = await inserter.replace(deletingBackward: ghost.deleteCount, with: ghost.replacement, into: ghost.app,
                                        mode: mode, chunkSize: policy.injectionChunkSize ?? 16,
                                        workarounds: policy.insertionWorkarounds)
@@ -522,10 +521,10 @@ extension SuggestionCoordinator {
         let pasted = ContinuousClock.now
         let outcome = await inserter.insertHoldingClipboard(ghost.replacement, into: app, mode: mode,
                                                             chunkSize: policy.injectionChunkSize ?? 16,
-                                                            workarounds: policy.insertionWorkarounds)
+                                                            workarounds: policy.insertionWorkarounds, holder: .macro)
         if case .failed(let reason) = outcome {
             Self.perf("macro paste: insert failed: \(reason)")
-            inserter.releaseClipboard(restore: true)
+            inserter.releaseClipboard(restore: true, holder: .macro)
             // The trigger and query are already gone: type them back rather than leave nothing.
             if ghost.deleteCount > 0 {
                 let typed = String(ghost.before.suffix(ghost.deleteCount))
@@ -542,7 +541,7 @@ extension SuggestionCoordinator {
         let landed = await awaitMacroRead(of: ghost.field, since: pasted, shows: full, cut: cut)
         if !landed { Self.perf("macro paste: text not seen in the field") }
         // Put back now: the read showed the paste (or the wait ran out, well past any host seen).
-        inserter.releaseClipboard(restore: true)
+        inserter.releaseClipboard(restore: true, holder: .macro)
         // Arrow keys only once the paste is seen: a paste still pending would land after them, and
         // in a field read differently they would move the caret somewhere unknown.
         guard landed else {

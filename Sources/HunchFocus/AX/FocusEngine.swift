@@ -84,6 +84,14 @@ final class FocusEngine: @unchecked Sendable {
         }
     }
 
+    /// Reads the focused field now and emits the result even when nothing changed since the last
+    /// emission: a caller waiting for a read taken after some moment (dictation's paste) would
+    /// otherwise wait for a field that never changes.
+    func forceFreshRead() {
+        deduper.reset()
+        tickSoon(after: 0)
+    }
+
     private func scheduleNext() {
         guard let timer else { return }
         let schedule = owner.configuration.schedule
@@ -181,11 +189,18 @@ final class FocusEngine: @unchecked Sendable {
         }
         var app = front
         var policy = policies.resolve(bundleID: front.bundleID, urlHost: nil)
+        // Off in the browser: a site with settings of its own may still be on, so the page's address
+        // (never its text) is looked at before giving up.
+        var browserOff: BlockReason?
         if let reason = systemBlock(app: app, policy: policy) {
-            detachObserver()
-            forgetElement()
-            emit(.blocked(reason, app))
-            return
+            if Self.siteMayBeOn(reason, bundleID: app.bundleID) {
+                browserOff = reason
+            } else {
+                detachObserver()
+                forgetElement()
+                emit(.blocked(reason, app))
+                return
+            }
         }
 
         // Stage 2: focused element and metadata.
@@ -193,22 +208,29 @@ final class FocusEngine: @unchecked Sendable {
         if policy.policy.wakeChromiumAX || waker.isElectron(pid: front.pid) { waker.wakeIfNeeded(pid: front.pid) }
         guard let element = focusedElement(frontPID: front.pid), !owner.isPaused else {
             GeometryDebugLog.shared.note("\(front.bundleID) noFocusedElement timeout=\(client.sawTimeout)")
+            // The app was too busy to answer, which doesn't mean the field lost focus.
+            if !owner.isPaused, browserOff == nil,
+               SlowAnswer.keepsField(timedOut: client.sawTimeout, sameApp: lastElementPID == front.pid,
+                                     consecutiveTimeouts: backoffPID == front.pid ? backoff.consecutive : 0) { return }
             forgetElement()
-            emit(.focusLost)
+            emit(browserOff.map { .blocked($0, app) } ?? .focusLost)
             return
         }
         guard let pid = client.pid(element) else {
             forgetElement()
-            emit(.focusLost)
+            emit(browserOff.map { .blocked($0, app) } ?? .focusLost)
             return
         }
         if pid != front.pid {
             // Focus lives in another process (e.g. a launcher panel): gate that app instead.
             if pid == owner.ownPID, !(owner.isOwnInputsOpen && isOwnTextInput(element)) {
-                // One of this app's panels has the keyboard for a moment: keep the field.
-                if owner.isLendingFocus { return }
                 forgetElement()
                 emit(.blocked(.ownProcess, front))
+                return
+            }
+            if let browserOff {
+                forgetElement()
+                emit(.blocked(browserOff, front))
                 return
             }
             app = reader.appIdentity(for: pid)
@@ -233,7 +255,17 @@ final class FocusEngine: @unchecked Sendable {
                     emit(.blocked(reason, app))
                     return
                 }
+                browserOff = nil
             }
+        } else if client.sawTimeout {
+            // Which site this is isn't known yet: read nothing until it is.
+            GeometryDebugLog.shared.note("\(app.bundleID) hostTimeout")
+            if let browserOff { emit(.blocked(browserOff, app)) }
+            return
+        }
+        if let browserOff {
+            emit(.blocked(browserOff, app))
+            return
         }
 
         // A terminal that exposes no text to Accessibility: nothing to probe or read.
@@ -324,6 +356,12 @@ final class FocusEngine: @unchecked Sendable {
         return reader.wordBoundsBehindCaret(element, field: field, pass: pass, textToCaret: textToCaret, word: word)
     }
 
+    /// For `AXFocusTracker.visibleArea`.
+    func visibleArea(field: FieldID) -> CGRect? {
+        guard let pass = freshPass(for: field), let element = lastElement else { return nil }
+        return reader.visibleArea(element, field: field, pass: pass)
+    }
+
     /// For `AXFocusTracker.boundsBehindCaret`.
     func boundsBehindCaret(field: FieldID, back: Int, length: Int) -> Result<CGRect, BehindCaret.BoundsMiss> {
         guard let pass = freshPass(for: field), let element = lastElement else { return .failure(.focusMoved) }
@@ -349,7 +387,8 @@ final class FocusEngine: @unchecked Sendable {
         client.resetTimeoutFlag()
         var app = front
         var policy = policies.resolve(bundleID: front.bundleID, urlHost: nil)
-        guard systemBlock(app: app, policy: policy) == nil else { return nil }
+        // As in a tick: a browser that is off may be on a site that isn't (checked with the host below).
+        if let reason = systemBlock(app: app, policy: policy), !Self.siteMayBeOn(reason, bundleID: app.bundleID) { return nil }
 
         guard let element = focusedElement(frontPID: front.pid), !client.sawTimeout,
               let pid = client.pid(element), pid == field.pid else { return nil }
@@ -367,6 +406,8 @@ final class FocusEngine: @unchecked Sendable {
         if let host = reader.webHost(for: element, field: field) {
             policy = policies.resolve(bundleID: app.bundleID, urlHost: host)
             guard systemBlock(app: app, policy: policy) == nil else { return nil }
+        } else if client.sawTimeout {
+            return nil
         }
         guard TerminalHosts.profile(for: app.bundleID) != .unsupported else { return nil }
         let probe = reader.probe(element)
@@ -383,6 +424,12 @@ final class FocusEngine: @unchecked Sendable {
         app.pid == owner.ownPID && owner.isOwnInputsOpen ? -1 : owner.ownPID
     }
 
+    /// A browser blocked only because Hunch is off in it: a site's own category or settings replace the
+    /// browser's, so the site decides.
+    static func siteMayBeOn(_ reason: BlockReason, bundleID: String) -> Bool {
+        reason == .appDisabled && Seeds.browsers.contains(bundleID)
+    }
+
     private func systemBlock(app: AppIdentity, policy: ResolvedPolicy) -> BlockReason? {
         let secure = owner.secureInput()
         let probe = SystemProbe(secureEventInputEnabled: secure.enabled, secureInputOwnerPID: secure.ownerPID,
@@ -393,7 +440,15 @@ final class FocusEngine: @unchecked Sendable {
         return nil
     }
 
+    /// The element the keyboard is in: the reported one, or the text box hidden behind it.
     private func focusedElement(frontPID: pid_t) -> AXUIElement? {
+        guard let reported = reportedFocus(frontPID: frontPID) else { return nil }
+        if let box = HiddenTextBox.behind(reported, client: client) { return box }
+        // A timed-out look can't tell a button from a box behind it: no answer, like any other timeout.
+        return client.sawTimeout ? nil : reported
+    }
+
+    private func reportedFocus(frontPID: pid_t) -> AXUIElement? {
         if let e = client.element(systemWide, AXName.focusedUIElement) { return e }
         if client.sawTimeout { return nil }
         // Fallback: ask the frontmost app directly (more reliable for some Electron hosts).

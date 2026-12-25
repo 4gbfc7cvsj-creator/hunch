@@ -122,6 +122,61 @@ final class LiveWordsBubbleSweepLinesTests: XCTestCase {
         XCTAssertTrue(rects.allSatisfy { $0.width > 0 && $0.maxX <= 300.5 })
     }
 
+    func testSpanRectsCoverOnlyTheChunkBeingCleaned() {
+        let settled = Array(repeating: "settled", count: 30).joined(separator: " ")
+        let cleaning = Array(repeating: "cleaning", count: 30).joined(separator: " ")
+        let text = LiveWordsBubble.lastLines(parts: ["", settled, "", cleaning, "heard after", ""], width: 300,
+                                             colors: LiveWordsBubble.partColors(typed: .labelColor))
+        let all = LiveWordsBubble.lineRects(text, width: 300)
+        let span = LiveWordsBubble.spanRects(text, parts: 3...3, width: 300)
+        XCTAssertFalse(span.isEmpty)
+        XCTAssertLessThan(span.count, all.count)
+        // It starts after the settled text's lines.
+        XCTAssertGreaterThan(span.first?.minY ?? 0, 0)
+        for (a, b) in zip(span, span.dropFirst()) { XCTAssertEqual(a.maxY, b.minY, accuracy: 0.5) }
+        XCTAssertTrue(LiveWordsBubble.spanRects(text, parts: 2...2, width: 300).isEmpty)
+    }
+
+    func testStopSweepCoversOnlyWhatIsCleanedAgain() {
+        XCTAssertEqual(LiveWordsBubble.PulseSpan.atStop(settledChunks: false, tailOnly: false), .all)
+        XCTAssertEqual(LiveWordsBubble.PulseSpan.atStop(settledChunks: false, tailOnly: true), .all)
+        XCTAssertEqual(LiveWordsBubble.PulseSpan.atStop(settledChunks: true, tailOnly: false), .fromRedo)
+        XCTAssertEqual(LiveWordsBubble.PulseSpan.atStop(settledChunks: true, tailOnly: true), .afterSettled)
+        // The tail-only sweep leaves every settled chunk alone; the full pass takes the last one too.
+        XCTAssertEqual(LiveWordsBubble.PulseSpan.afterSettled.parts, 3...5)
+        XCTAssertFalse(LiveWordsBubble.PulseSpan.afterSettled.parts.contains(1))
+        XCTAssertFalse(LiveWordsBubble.PulseSpan.afterSettled.parts.contains(2))
+    }
+
+    func testTailOnlySweepSkipsTheSettledLines() {
+        let settled = Array(repeating: "settled", count: 40).joined(separator: " ")
+        let tail = Array(repeating: "tail", count: 12).joined(separator: " ")
+        let text = LiveWordsBubble.lastLines(parts: ["", settled, "", "", tail, "rough"], width: 300,
+                                             colors: LiveWordsBubble.partColors(typed: .labelColor))
+        let all = LiveWordsBubble.lineRects(text, width: 300)
+        let span = LiveWordsBubble.spanRects(text, parts: LiveWordsBubble.PulseSpan.afterSettled.parts, width: 300)
+        let settledLines = LiveWordsBubble.spanRects(text, parts: 1...1, width: 300)
+        XCTAssertFalse(span.isEmpty)
+        XCTAssertLessThan(span.count, all.count)
+        // No line that is settled text only sweeps: the sweep starts on the settled text's last line at
+        // the earliest, and ends with the text.
+        XCTAssertGreaterThanOrEqual(span.first?.minY ?? 0, settledLines.last?.minY ?? .infinity)
+        XCTAssertEqual(span.last?.maxY ?? 0, all.last?.maxY ?? -1, accuracy: 0.5)
+        // Nothing after the last chunk: nothing sweeps.
+        let none = LiveWordsBubble.lastLines(parts: ["", settled, "", "", "", ""], width: 300,
+                                             colors: LiveWordsBubble.partColors(typed: .labelColor))
+        XCTAssertTrue(LiveWordsBubble.spanRects(none, parts: 3...5, width: 300).isEmpty)
+    }
+
+    func testSettledTextIsInTheTextColor() {
+        let colors = LiveWordsBubble.partColors(typed: .labelColor)
+        XCTAssertEqual(colors.count, 6)
+        XCTAssertEqual(colors[1], NSColor.labelColor)
+        XCTAssertEqual(colors[2], NSColor.labelColor)
+        XCTAssertEqual(colors[3], NSColor.secondaryLabelColor)
+        XCTAssertEqual(colors[5], NSColor.tertiaryLabelColor)
+    }
+
     func testNoTextNoLines() {
         XCTAssertTrue(LiveWordsBubble.lineRects(NSAttributedString(), width: 300).isEmpty)
     }

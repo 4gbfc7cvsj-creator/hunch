@@ -1,0 +1,7 @@
+[
+  {"id": "base", "mode": "app"},
+  {"id": "record", "mode": "app", "formNote": "app"},
+  {"id": "record-entry", "mode": "app", "formNote": "app", "formSurface": true},
+  {"id": "careful", "mode": "app", "formNote": "This is an official form: write it plainly and neutrally, in complete sentences, with nothing chatty or exaggerated."},
+  {"id": "always", "mode": "app", "formNoteAlways": true, "formNote": "If this is an official form, application or report, write plain, complete, neutral sentences, because others will read it as a record. Anywhere else, write the way I usually do."}
+]

@@ -60,7 +60,7 @@ let package = Package(
         ),
         .executableTarget(
             name: "hunch-eval",
-            dependencies: ["HunchCore", "HunchModels", "HunchPrompt", "HunchDecode", "HunchText", "HunchLlama", "HunchEngine", "HunchScreen", "HunchSession", "HunchHistory", "HunchPolicy"]
+            dependencies: ["HunchCore", "HunchModels", "HunchPrompt", "HunchDecode", "HunchText", "HunchLlama", "HunchEngine", "HunchScreen", "HunchSession", "HunchHistory", "HunchPolicy", "HunchWhisper"]
         ),
 
         // Tests for pure logic.

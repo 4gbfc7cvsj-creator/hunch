@@ -39,6 +39,14 @@ import Testing
         #expect(d.session.visibleGhost?.remaining == " three four")
     }
 
+    @Test func eachPressInABurstKeepsTheKeysOwned() {
+        var d = exhausted()
+        let hold = SessionCommand.holdAccept(field: Fixture.fieldA, app: Fixture.app, urlHost: nil)
+        for _ in 0..<4 { #expect(d.send(Self.word) == [hold]) }
+        d.now = d.now + .milliseconds(1500)
+        #expect(d.send(Self.word).isEmpty)
+    }
+
     @Test func expiredHoldDropsQueuedPresses() {
         var d = exhausted()
         d.send(Self.word)

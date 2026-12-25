@@ -3,7 +3,6 @@ import HunchCore
 import HunchEngine
 import HunchLlama
 import HunchModels
-import Synchronization
 
 /// Write for me on the local side: the Language Model already loaded for suggestions (the default,
 /// and whenever the writing model is that same file), or a separate writing model in its own host,
@@ -60,7 +59,6 @@ extension ModelController {
         guard let entry = instructEntry(), let summary = entry.summary else { return nil }
         let host = writeHost ?? LlamaModelHost(profileDetector: detector)
         writeHost = host
-        let counter = WriteRequestCounter()
         var options = RuntimeOptions(contextTokens: Self.writeContextTokens, maxSequences: 1,
                                      idleReleaseAfterSeconds: Self.writeIdleReleaseSeconds)
         options.contextTokens = summary.contextLength.map { min(Self.writeContextTokens, max($0, 2048)) }
@@ -78,7 +76,7 @@ extension ModelController {
         let loading = writeLoading
         return LocalWriter(host: WaitingHost(host: host, loading: loading),
                            promptTokenBudget: options.contextTokens - Self.writeDraftTokens - 64,
-                           maxTokens: Self.writeDraftTokens, nextID: { counter.next() })
+                           maxTokens: Self.writeDraftTokens)
     }
 
     /// The Language Model as a writer, on the host suggestions already use (an instruct model writes
@@ -112,12 +110,6 @@ extension ModelController {
         writeLoading = nil
         Task { await host.unload() }
     }
-}
-
-/// Monotonic ids for the write host's executor (only write jobs run there).
-final class WriteRequestCounter: Sendable {
-    private let value = Atomic<UInt64>(0)
-    func next() -> RequestID { RequestID(value.add(1, ordering: .relaxed).newValue) }
 }
 
 /// A host whose first use waits for the background load to finish (instead of failing with

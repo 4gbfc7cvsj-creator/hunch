@@ -23,16 +23,16 @@ public enum AutocorrectDemo {
     /// The six autocorrect switches, as the Settings pane has them.
     public struct Switches: Sendable, Equatable {
         public var suggestCorrections: Bool
-        public var applyAutomatically: Bool
+        public var action: AutocorrectAction
         public var capitalization: Bool
         public var punctuation: Bool
         public var confusedWords: Bool
         public var allowChatShorthand: Bool
 
-        public init(suggestCorrections: Bool = true, applyAutomatically: Bool = true, capitalization: Bool = true,
+        public init(suggestCorrections: Bool = true, action: AutocorrectAction = .fix, capitalization: Bool = true,
                     punctuation: Bool = true, confusedWords: Bool = true, allowChatShorthand: Bool = true) {
             self.suggestCorrections = suggestCorrections
-            self.applyAutomatically = applyAutomatically
+            self.action = action
             self.capitalization = capitalization
             self.punctuation = punctuation
             self.confusedWords = confusedWords

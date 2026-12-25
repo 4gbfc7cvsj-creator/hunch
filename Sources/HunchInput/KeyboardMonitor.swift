@@ -290,10 +290,17 @@ public final class KeyboardMonitor: KeyboardMonitoring, @unchecked Sendable {
         }
     }
 
-    /// Ends a hold: the held presses are posted again, in order, ahead of anything typed meanwhile.
-    public func releaseHeldKeys() {
+    /// Ends autocorrect's hold: the held presses are posted again, in order, ahead of anything typed
+    /// meanwhile (once an accept isn't holding them too).
+    public func releaseHeldKeys() { release(.edit) }
+
+    /// Ends the hold an accept key started when it was consumed: the accepted text is posted, or there
+    /// was nothing to insert.
+    public func releaseAcceptHold() { release(.accept) }
+
+    private func release(_ holder: KeyHoldQueue<CGEvent>.Holder) {
         guard let loop = lock.withLock({ runLoop }) else {
-            let events = lock.withLock { holdQueue.release(now: Self.uptimeNanoseconds()) }
+            let events = lock.withLock { holdQueue.release(holder, now: Self.uptimeNanoseconds()) }
             postReplays(events)
             return
         }
@@ -302,20 +309,16 @@ public final class KeyboardMonitor: KeyboardMonitoring, @unchecked Sendable {
             guard let self else { return }
             let events = self.lock.withLock {
                 defer { self.applyTapStateLocked() }
-                return self.holdQueue.release(now: Self.uptimeNanoseconds())
+                return self.holdQueue.release(holder, now: Self.uptimeNanoseconds())
             }
             self.postReplays(events)
         }
         CFRunLoopWakeUp(loop)
     }
 
-    /// Whether key presses are held right now (a hold that hit its time limit was released).
-    public var isHoldingKeys: Bool {
-        lock.withLock {
-            if case .holding = holdQueue.mode { return true }
-            return false
-        }
-    }
+    /// Whether key presses are held for autocorrect right now (a hold that hit its time limit was
+    /// released). An accept's hold doesn't count: it can end in the middle of an edit.
+    public var isHoldingKeys: Bool { lock.withLock { holdQueue.isHeld(by: .edit) } }
 
     /// Re-reads the arbiter's bindings. Call after `DefaultAcceptanceArbiter.setBindings`;
     /// the tap thread also re-checks every `secureInputPollInterval`.
@@ -578,6 +581,13 @@ public final class KeyboardMonitor: KeyboardMonitoring, @unchecked Sendable {
         switch Self.verdict(arbiter, Self.chord(of: event), ghostVisible: ghost, editableFocus: focus,
                             catchUpWaiting: catchUp, revertWaiting: revert) {
         case .accept(let action):
+            // Keys typed from here on wait until the accepted text is in (the coordinator releases them),
+            // or a fast next key would land before it.
+            lock.withLock {
+                holdQueue.begin(.accept, now: Self.uptimeNanoseconds(),
+                                maxDuration: KeyHoldQueue<CGEvent>.maxAcceptHoldNanoseconds)
+                applyTapStateLocked()
+            }
             emit(.accept(action))
             return nil
         case .dismiss:

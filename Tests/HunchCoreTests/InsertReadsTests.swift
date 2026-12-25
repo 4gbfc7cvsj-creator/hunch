@@ -3,7 +3,7 @@ import Testing
 @testable import HunchCore
 
 @Suite struct InsertReadsTests {
-    /// Macros work with Suggestions off, so a macro's insert must still see the field (review: model
+    /// Macros work with the general Suggestions switch off, so a macro's insert must still see the field (review: model
     /// commands fell back to the clipboard with Suggestions off).
     @Test func insertReadsFollowSuggestionsOrMacros() {
         for suggestions in [false, true] {
@@ -16,7 +16,8 @@ import Testing
                         var p = AppPolicy()
                         p.enabled = appSuggestions
                         p.macrosEnabled = appMacros
-                        let expected = (suggestions && appSuggestions) || (macros && appMacros != false)
+                        let expected = appSuggestions && (suggestions || (macros && appMacros != false))
+                        #expect(MacroGate.allows(settings: s, policy: p) == (appSuggestions && macros && appMacros != false))
                         #expect(InsertReadGate.allows(settings: s, policy: p) == expected)
                     }
                 }

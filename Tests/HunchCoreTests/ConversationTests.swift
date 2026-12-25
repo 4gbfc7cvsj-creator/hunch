@@ -187,6 +187,43 @@ import Testing
         #expect(w.observe(m, responding: false, now: 1.2)?.map(\.text) == ["One.", "Two."])
     }
 
+    @Test func anotherChatInTheWindowIsNotRead() {
+        let a = [msg(.them, "Are we still on for Saturday morning?"), msg(.me, "Yes, see you at the market")]
+        let b = [msg(.me, "Did the parcel arrive?"), msg(.them, "It came this morning, thank you so much")]
+        var w = ReplyWatch(baseline: a, settle: 1)
+        #expect(!w.isSameChat(b))
+        #expect(w.observe(b, responding: false, now: 0) == nil)
+        #expect(w.observe(b, responding: false, now: 5) == nil)
+        // Back in the first chat, its new reply is read.
+        let back = a + [msg(.them, "Great, bring the big bags")]
+        #expect(w.observe(back, responding: false, now: 6) == nil)
+        #expect(w.observe(back, responding: false, now: 7.5)?.map(\.text) == ["Great, bring the big bags"])
+    }
+
+    @Test func aShortTextInBothChatsIsNotTheSameChat() {
+        let w = ReplyWatch(baseline: [msg(.me, "Lunch?"), msg(.them, "ok"), msg(.me, "Noon")])
+        #expect(!w.isSameChat([msg(.me, "Parcel?"), msg(.them, "ok"), msg(.them, "Tomorrow"), msg(.me, "Thanks")]))
+        // Its own chat with one more message is.
+        #expect(w.isSameChat([msg(.me, "Lunch?"), msg(.them, "ok"), msg(.me, "Noon"), msg(.them, "Deal")]))
+    }
+
+    @Test func anEmptyChatsFirstMessagesAreItsOwnButAFullChatIsNot() {
+        let w = ReplyWatch(baseline: [])
+        #expect(w.isSameChat([msg(.me, "hi"), msg(.them, "Hello")]))
+        #expect(!w.isSameChat((0..<6).map { msg(.them, "message \($0)") }))
+    }
+
+    @Test func aRepeatedShortReplyIsReadAgainAfterMyNewMessage() {
+        let start = [msg(.me, "Lunch at noon?"), msg(.them, "ok")]
+        var w = ReplyWatch(baseline: start, settle: 1)
+        let next = start + [msg(.me, "And the tickets?"), msg(.them, "ok")]
+        #expect(w.observe(next, responding: false, now: 0) == nil)
+        #expect(w.observe(next, responding: false, now: 1.5)?.map(\.text) == ["ok"])
+        // Once.
+        #expect(w.observe(next, responding: false, now: 3) == nil)
+        #expect(w.observe(next, responding: false, now: 6) == nil)
+    }
+
     // MARK: Silence
 
     /// Feeds `level` every 50 ms from `from` to `to`.

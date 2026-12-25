@@ -1,5 +1,7 @@
 import AppKit
 import HunchCore
+import HunchMacros
+import HunchOverlay
 import HunchSettingsStore
 import SwiftUI
 
@@ -23,8 +25,9 @@ enum AutocorrectPageSnapshot {
         let states: [(String, @Sendable (inout HunchSettings) -> Void, Int, Int)] = [
             ("all-on", { _ in }, 1, 8),
             ("before-landing", { _ in }, 1, 7),
-            ("auto-off-landing", { $0.autocorrectFixAutomatically = false }, 1, 8),
-            ("auto-off", { $0.autocorrectFixAutomatically = false }, 1, 5),
+            ("auto-off-landing", { $0.autocorrectAction = .show }, 1, 8),
+            ("auto-off", { $0.autocorrectAction = .show }, 1, 5),
+            ("underline", { $0.autocorrectAction = .underline }, 1, 8),
             ("shorthand-off", { $0.autocorrectLeaveChatShorthand = false }, 0, 5),
             ("suggest-off", { $0.autocorrectEnabled = false }, 1, 9),
         ]
@@ -34,7 +37,7 @@ enum AutocorrectPageSnapshot {
             let store = JSONSettingsStore(fileURL: file)
             try? store.update {
                 $0.autocorrectEnabled = true
-                $0.autocorrectFixAutomatically = true
+                $0.autocorrectAction = .fix
                 $0.autocorrectCapitalization = true
                 $0.fixPunctuation = true
                 $0.autocorrectFixConfusedWords = true
@@ -42,15 +45,35 @@ enum AutocorrectPageSnapshot {
                 change(&$0)
             }
             let model = SettingsModel(store: store)
+            render(AutocorrectPane(model: model), to: dir.appendingPathComponent("pane-\(name).png"), dark: false, whole: true)
             for dark in [false, true] {
                 render(AutocorrectPage(settings: model, frozen: (sentence, words)),
                        to: dir.appendingPathComponent("autocorrect-\(name)-\(dark ? "dark" : "light").png"), dark: dark)
             }
         }
+        writeFixBubbles(to: dir)
         writeQuickRepliesPage(to: dir)
         writeOtherPages(to: dir)
         writeQuickStartPages(to: dir)
         exit(0)
+    }
+
+    /// The bubble over an underlined word: not fixed, fixed, and a guess too long for one line.
+    private static func writeFixBubbles(to dir: URL) {
+        let bubbles: [(String, FixChoices)] = [
+            ("open", .init(typed: "definately", alternatives: ["definitely", "defiantly"], isOpen: true)),
+            ("one", .init(typed: "teh", alternatives: ["the"], isOpen: true)),
+            ("fixed", .init(typed: "beleive", alternatives: ["belief", "relieve"])),
+            ("fixed-alone", .init(typed: "tomorow", alternatives: [])),
+            ("long", .init(typed: "x", alternatives: [String(repeating: "thank you so much for ", count: 3) + "this"], isOpen: true)),
+        ]
+        for (name, choices) in bubbles {
+            for dark in [false, true] {
+                let image = FixUnderlinePresenter.snapshot(choices, dark: dark, hovering: name == "open")
+                try? image?.representation(using: .png, properties: [:])?
+                    .write(to: dir.appendingPathComponent("bubble-\(name)-\(dark ? "dark" : "light").png"))
+            }
+        }
     }
 
     /// The Quick replies page: each layout with the replies up (none and the second highlighted) and
@@ -91,12 +114,14 @@ enum AutocorrectPageSnapshot {
         let file = dir.appendingPathComponent("settings-others.json")
         try? FileManager.default.removeItem(at: file)
         let store = JSONSettingsStore(fileURL: file)
+        try? store.update { $0 = .firstLaunch }
         let settings = SettingsModel(store: store)
         let onboarding = OnboardingModel(permissions: PermissionsModel(), models: ModelsPaneModel(), settings: settings)
+        onboarding.path = .custom
         settings.set(\.suggestedRepliesEnabled, to: true)
         SuggestedRepliesStatus.shared.blockedReason = "Needs an instruct model: the Language Model is a base model. "
             + "Turn on a separate writing model in Settings → Models."
-        for step in [OnboardingFlow.Step.quickReplies, .autocorrect] {
+        for step in [OnboardingFlow.Step.quickReplies, .autocorrect, .writeForMe, .dictation, .macros, .appearance, .done] {
             onboarding.step = step
             for dark in [false, true] {
                 render(OnboardingView(model: onboarding), to: dir.appendingPathComponent(
@@ -108,6 +133,14 @@ enum AutocorrectPageSnapshot {
             render(SuggestionsPage(model: onboarding), to: dir.appendingPathComponent("suggestions-\(tag).png"), dark: dark)
             render(WriteForMePage(settings: settings), to: dir.appendingPathComponent("writeforme-\(tag).png"), dark: dark)
             render(AppearancePage(settings: settings), to: dir.appendingPathComponent("appearance-\(tag).png"), dark: dark)
+            for (name, time) in [("listening", 4.7), ("processing", 6.4), ("inserted", 9.0)] {
+                render(DictationPage(model: onboarding, frozen: time),
+                       to: dir.appendingPathComponent("dictation-\(name)-\(tag).png"), dark: dark)
+            }
+            for example in MacrosDemo.script.indices {
+                render(MacrosPage(settings: settings, frozen: example),
+                       to: dir.appendingPathComponent("macros-\(example)-\(tag).png"), dark: dark)
+            }
             render(IntroVideoPage(), to: dir.appendingPathComponent("intro-\(tag).png"), dark: dark)
         }
     }
@@ -117,7 +150,9 @@ enum AutocorrectPageSnapshot {
     private static func writeQuickStartPages(to dir: URL) {
         let file = dir.appendingPathComponent("settings-quickstart.json")
         try? FileManager.default.removeItem(at: file)
-        let settings = SettingsModel(store: JSONSettingsStore(fileURL: file))
+        let store = JSONSettingsStore(fileURL: file)
+        try? store.update { $0 = .firstLaunch }
+        let settings = SettingsModel(store: store)
         let models = ModelsPaneModel()
         let gib: Int64 = 1 << 30
         func row(_ id: String, _ name: String, _ bytes: Int64, recommended: Bool = false) -> CatalogRow {

@@ -18,6 +18,10 @@ public struct RecordedFix: Sendable, Equatable {
     public var automatic: Bool
     /// How sure fix-as-you-type was of the fix (nil: not recorded, a rewrite pass's change).
     public var confidence: FixConfidence?
+    /// A word not fixed yet (`FixHistory.mark`): what it could be, likeliest first. `original` and
+    /// `replacement` are then both the word as typed. Empty for a fix that went in.
+    public var guesses: [String] = []
+    public var isOpen: Bool { !guesses.isEmpty }
 
     /// The text between the replacement and the caret.
     public var tail: Substring { span.dropFirst(replacement.count) }
@@ -67,10 +71,18 @@ public struct FixHistory<Field: Hashable & Sendable>: Sendable {
     private var pendingReads = 0
     static var maxPendingReads: Int { 8 }
     /// Oldest first.
-    public private(set) var entries: [RecordedFix] = []
-    private var nextID = 1
+    public internal(set) var entries: [RecordedFix] = []
+    private var nextID: Int
+    /// Most entries kept.
+    private let limit: Int
 
-    public init() {}
+    public init() { self.init(firstID: 1, limit: Self.capacity) }
+
+    /// `firstID`: a second list (the words not fixed yet) numbers its entries apart from the first's.
+    public init(firstID: Int, limit: Int) {
+        nextID = firstID
+        self.limit = limit
+    }
 
     public var trackedField: Field? { field }
     public var isEmpty: Bool { entries.isEmpty }
@@ -117,7 +129,7 @@ public struct FixHistory<Field: Hashable & Sendable>: Sendable {
         nextID += 1
         entries.removeAll { $0.span == entry.span && $0.original == entry.original }
         entries.append(entry)
-        while entries.count > Self.capacity { entries.removeFirst() }
+        while entries.count > limit { entries.removeFirst() }
         home = after
         pendingReads = Self.maxPendingReads
         return entry.id
@@ -158,10 +170,11 @@ public struct FixHistory<Field: Hashable & Sendable>: Sendable {
             return false
         }
         // The caret moved back over unchanged text (an arrow key, a click into the text): park.
-        if home.hasPrefix(before), after.hasPrefix(home.dropFirst(before.count)) { return false }
+        if CaretMove.text(home: home, before: before, after: after) != nil { return false }
         let old = entries
         if MissedFixTracker<Field>.appended(from: home, to: before) == nil,
-           let edit = Self.edit(old: home + homeAfter, home: home.count, new: before + after, caret: before.count) {
+           let edit = Self.edit(old: home + homeAfter, home: home.count, new: before + CaretMove.completed(after: after, from: home + homeAfter, caret: before.count),
+                                caret: before.count) {
             apply(edit)
             return entries != old
         }
@@ -317,6 +330,56 @@ public struct FixHistory<Field: Hashable & Sendable>: Sendable {
         }
     }
 
+    // MARK: Words not fixed yet (`OpenFixes`)
+
+    /// Brings the list to the text `before` a word was found in. Returns what was typed after it already
+    /// (the list is ahead), nil when the two texts don't belong together.
+    mutating func follow(field: Field, to before: String) -> String? {
+        if self.field != field {
+            reset()
+            self.field = field
+        }
+        guard let home, home != before else {
+            self.home = before
+            return ""
+        }
+        if let typedOn = MissedFixTracker<Field>.appended(from: before, to: home) { return typedOn }
+        guard entries.isEmpty || MissedFixTracker<Field>.appended(from: home, to: before) != nil else { return nil }
+        follow(from: home, to: before)
+        self.home = before
+        return ""
+    }
+
+    mutating func insertOpen(word: String, span: String, anchor: String, guesses: [String]) -> Int {
+        var entry = RecordedFix(id: nextID, original: word, replacement: word, span: span, anchor: anchor, automatic: false)
+        entry.guesses = guesses
+        nextID += 1
+        entries.append(entry)
+        // Farthest from the caret first: those leave first when there are too many.
+        entries.sort { $0.span.count > $1.span.count }
+        while entries.count > limit { entries.removeFirst() }
+        return entry.id
+    }
+
+    mutating func offer(id: Int, guesses: [String]) -> Int? {
+        guard let i = entries.firstIndex(where: { $0.id == id }) else { return nil }
+        entries[i].guesses = guesses
+        return id
+    }
+
+    /// Hunch changed the end of the text `before` the caret from `old` to `new`: open words before the
+    /// change follow it, those it reaches into leave (also ones only partly inside it).
+    public mutating func edited(field: Field, before: String, from old: String, to new: String) {
+        guard self.field == field, let home else { return }
+        if home != before { follow(from: home, to: before) }
+        self.home = before
+        rewriteEnd(from: old, to: new)
+        let now = self.home ?? ""
+        entries = entries.filter { now.hasSuffix($0.span) && Self.anchorHolds($0, before: now) }
+        editedAway = []
+        if !entries.isEmpty { pendingReads = Self.maxPendingReads }
+    }
+
     /// The fix was changed in place to `word` (another pick than the word as typed): the entry
     /// stays, as a fix of the same typed text to `word`, and is now the user's own pick. The text
     /// change itself is followed here (older entries' tails and `home`).
@@ -352,10 +415,7 @@ public struct FixHistory<Field: Hashable & Sendable>: Sendable {
 
     /// `caretBack` against a given `home` (a fix kept aside while its menu is open).
     public static func caretBack(home: String, before: String, after: String) -> Int? {
-        if home == before { return 0 }
-        guard home.hasPrefix(before) else { return nil }
-        let moved = home.dropFirst(before.count)
-        return after.hasPrefix(moved) ? moved.utf16.count : nil
+        CaretMove.text(home: home, before: before, after: after)?.utf16.count
     }
 
     /// The plan that puts `fix` back, or nil when the text before the caret doesn't end with exactly

@@ -32,6 +32,22 @@ import Testing
         #expect(transcript?.kind == .content && transcript?.label == "transcript")
     }
 
+    @Test func settledTextIsReadOnlyContextLastBeforeTheTranscript() {
+        var context = fullContext
+        context.settledText = "We shipped the beta on Monday. Alex Morgan ran the demo."
+        let t = text(framer.frame(cleanup(context: context), profile: gemmaInstruct, budget: 4096,
+                                  counter: ScalarCounter()))
+        let settled = t.range(of: "Alex Morgan ran the demo.")!
+        #expect(t.contains("do not change, repeat or answer it"))
+        #expect(settled.lowerBound > t.range(of: "Hi team, quick update.")!.lowerBound)
+        // The last "<transcript>": the instructions name the tag first.
+        #expect(settled.lowerBound < t.range(of: "<transcript>", options: .backwards)!.lowerBound)
+        // Without it, no such section.
+        let plain = text(framer.frame(cleanup(context: fullContext), profile: gemmaInstruct, budget: 4096,
+                                      counter: ScalarCounter()))
+        #expect(!plain.contains("Already written in this same dictation"))
+    }
+
     @Test func shapeSetsLayoutNotContent() {
         func prompt(_ shape: WriteShape) -> String {
             var c = cleanup()
@@ -88,6 +104,15 @@ import Testing
         #expect(polished.contains("add nothing I didn't say"))
     }
 
+    @Test func thoroughUsesStandardsRules() {
+        let standard = text(framer.frame(cleanup(preset: .standard), profile: gemmaInstruct, budget: 4096,
+                                         counter: ScalarCounter()))
+        let thorough = text(framer.frame(cleanup(preset: .thorough), profile: gemmaInstruct, budget: 4096,
+                                         counter: ScalarCounter()))
+        #expect(thorough == standard)
+        #expect(thorough.contains("Also fix grammar and split run-on sentences"))
+    }
+
     @Test func contextBlocksAreReferenceAndDeduplicated() {
         let t = text(framer.frame(cleanup(context: fullContext), profile: gemmaInstruct, budget: 4096,
                                   counter: ScalarCounter()))
@@ -140,5 +165,21 @@ import Testing
         let capped = DictationFramer.whisperPrompt(spellings: (1...500).map { "Word\($0)" }, traditionalChinese: false,
                                                    maxCharacters: 50)
         #expect((capped?.count ?? 0) <= 51)
+    }
+
+    @Test func whisperPromptAddsNamesOnScreenAfterTheSpellings() {
+        #expect(DictationFramer.whisperPrompt(spellings: ["Hunch"], names: ["Siobhan", "hunch", "kubectl"],
+                                              traditionalChinese: false) == "Hunch, Siobhan, kubectl.")
+        #expect(DictationFramer.whisperPrompt(spellings: [], names: ["Siobhan"], traditionalChinese: false) == "Siobhan.")
+        // A full list of learned words leaves room for names; one too long is skipped, not the rest.
+        let many = (1...500).map { "Word\($0)" }
+        let p = DictationFramer.whisperPrompt(spellings: many, names: [String(repeating: "x", count: 400), "Siobhan"],
+                                              traditionalChinese: false)
+        #expect(p?.hasSuffix(", Siobhan.") == true)
+        #expect((p?.count ?? 0) <= 701)
+        // Whisper reads only the prompt's end: names never push the Chinese sentence out.
+        let zh = DictationFramer.whisperPrompt(spellings: many, names: ["Siobhan", "Joaquin", "Eilidh"], traditionalChinese: true)
+        #expect(zh?.hasPrefix("以下是繁體中文的句子。") == true)
+        #expect((zh?.count ?? 0) <= 413)
     }
 }

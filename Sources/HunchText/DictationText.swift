@@ -8,7 +8,9 @@ public enum DictationText {
 
     /// Whisper's transcript without its non-speech markers ("[BLANK_AUDIO]", "(music)", "[Music]",
     /// "*laughs*") and the subtitle credits it invents on silence. Empty when nothing was said.
-    public static func scrubTranscript(_ raw: String) -> String {
+    /// `keepsPhantoms`: one phrase of a longer dictation, where speech was heard: a sentence that only
+    /// looks like an invented credit ("Thanks for watching.") was really said.
+    public static func scrubTranscript(_ raw: String, keepsPhantoms: Bool = false) -> String {
         var text = raw
         for pattern in [#"\[[^\]]{1,40}\]"#, #"\((?:music|applause|laughter|laughs|silence|noise|inaudible|blank_audio)\)"#,
                         #"\*[^*\n]{1,30}\*"#, #"（[^）]{1,20}）"#] {
@@ -16,7 +18,7 @@ public enum DictationText {
         }
         let collapsed = text.replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
             .trimmingCharacters(in: .whitespacesAndNewlines)
-        return isPhantom(collapsed) ? "" : collapsed
+        return !keepsPhantoms && isPhantom(collapsed) ? "" : collapsed
     }
 
     /// Lines whisper writes on silence, with case, spaces and punctuation taken out.
@@ -52,6 +54,84 @@ public enum DictationText {
         return tokens(text).allSatisfy { fillers.contains($0) }
     }
 
+    /// Filler sounds (um, uh, erm, hmm) taken out before a chunk goes to the cleanup model. Phrase-by-phrase
+    /// Whisper often writes them as their own capitalized, punctuated bits ("Um. So I think"), which the
+    /// model tends to leave alone as finished text. A comma around the filler goes with it; a sentence
+    /// end after it stays when words come before it. "Mm-hmm", "umbrella" and "er" (a word in German)
+    /// stay, and so do "5 mm", "HMM" and, in German and Portuguese (`language`, Whisper's code), "um".
+    /// Chinese fillers are left to the model.
+    public static func droppingFillers(_ text: String, language: String? = nil) -> String {
+        let ns = text as NSString
+        let matches = fillerPattern.matches(in: text, range: NSRange(location: 0, length: ns.length))
+        guard !matches.isEmpty else { return text }
+        var out = text
+        for match in matches.reversed() {
+            guard let range = Range(match.range, in: out),
+                  let wordRange = Range(match.range(withName: "word"), in: out) else { continue }
+            let word = out[wordRange]
+            if word.allSatisfy(\.isUppercase) { continue }
+            if let language, umIsAWord.contains(language), word.lowercased() == "um" { continue }
+            var keep = ""
+            if let endRange = Range(match.range(withName: "end"), in: out), !endRange.isEmpty {
+                let before = out[..<range.lowerBound].trimmingCharacters(in: .whitespaces)
+                if let last = before.last, !".!?。！？".contains(last) { keep = String(out[endRange]) }
+            }
+            out.replaceSubrange(range, with: keep)
+        }
+        out = out.replacingOccurrences(of: #"[ \t]{2,}"#, with: " ", options: .regularExpression)
+            .replacingOccurrences(of: #"[ \t]+([,.!?…])"#, with: "$1", options: .regularExpression)
+        return out.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    /// Languages where "um" is a word ("um drei Uhr", "um livro").
+    private static let umIsAWord: Set<String> = ["de", "pt"]
+
+    /// The layout command ("new line", "new paragraph") `raw` starts and ends with, as line breaks.
+    /// A chunk's cleaned text is trimmed, so the break it made at an edge has to be put back
+    /// (`keepingBreaks`).
+    static func edgeBreaks(_ raw: String) -> (lead: String, trail: String) {
+        func breaks(_ pattern: NSRegularExpression) -> String {
+            guard let match = pattern.firstMatch(in: raw, range: NSRange(raw.startIndex..., in: raw)) else { return "" }
+            return match.range(withName: "paragraph").location != NSNotFound ? "\n\n" : "\n"
+        }
+        return (breaks(leadingLayout), breaks(trailingLayout))
+    }
+
+    /// `cleaned` with the line breaks the user asked for at the edges of `raw`. Only when the cleanup took
+    /// the words as a command: a text that still has them there ("I need a new line.") gets none.
+    public static func keepingBreaks(_ cleaned: String, raw: String) -> String {
+        let said = edgeBreaks(raw)
+        let body = cleaned.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !body.isEmpty else { return body }
+        func stillSaid(_ part: Substring) -> Bool {
+            anyLayout.firstMatch(in: String(part), range: NSRange(location: 0, length: String(part).utf16.count)) != nil
+        }
+        return (stillSaid(body.prefix(40)) ? "" : said.lead) + body + (stillSaid(body.suffix(40)) ? "" : said.trail)
+    }
+
+    /// Nothing but a layout command: no words to clean up or insert.
+    public static func isOnlyLayout(_ text: String) -> Bool {
+        onlyLayout.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)) != nil
+    }
+
+    private static let layoutCommand = #"(?:(?<paragraph>new paragraph|另起一段|新段落)|new ?line|換行|换行)"#
+    // swiftlint:disable force_try
+    private static let leadingLayout = try! NSRegularExpression(
+        pattern: #"^[^\p{L}\p{N}]*"# + layoutCommand + #"(?![a-z])"#, options: [.caseInsensitive])
+    private static let trailingLayout = try! NSRegularExpression(
+        pattern: #"(?<![a-z])"# + layoutCommand + #"[^\p{L}\p{N}]*$"#, options: [.caseInsensitive])
+    private static let anyLayout = try! NSRegularExpression(pattern: layoutCommand, options: [.caseInsensitive])
+    private static let onlyLayout = try! NSRegularExpression(
+        pattern: #"^[^\p{L}\p{N}]*"# + layoutCommand + #"[^\p{L}\p{N}]*$"#, options: [.caseInsensitive])
+    // swiftlint:enable force_try
+
+    // A filler word on its own, with a comma before it and the punctuation after it.
+    // swiftlint:disable:next force_try
+    private static let fillerPattern = try! NSRegularExpression(
+        pattern: #"(?:[,，][ \t]*)?(?<![\p{L}\p{N}'’\-])(?<word>u+m+|u+h+m*|erm+|h+m+|(?<![\p{N}][ \u00A0]?)m{2,})(?![\p{L}\p{N}'’\-])"#
+            + #"[,，…]*(?<end>[.!?](?![\p{L}\p{N}.]))?\.*"#,
+        options: [.caseInsensitive])
+
     // MARK: Cleanup output
 
     public enum Rejection: String, Sendable, Equatable {
@@ -69,7 +149,7 @@ public enum DictationText {
     /// - doubled: the cleaned text twice in a row.
     /// - copiedContext: a run of the field's text that wasn't said.
     public static func check(_ reply: String, transcript: String, textBefore: String?) -> Verdict {
-        let text = stripWrappers(reply)
+        let text = stripWrappers(reply, transcript: transcript)
         guard !text.isEmpty else { return .reject(.empty) }
         let said = tokens(transcript)
         let out = tokens(text)
@@ -82,12 +162,15 @@ public enum DictationText {
         return .accept(text)
     }
 
-    /// Removes tags and labels a model may wrap its reply in.
-    public static func stripWrappers(_ reply: String) -> String {
+    /// Removes tags and labels a model may wrap its reply in. A label the user said ("Output: the results
+    /// look fine") stays.
+    public static func stripWrappers(_ reply: String, transcript: String) -> String {
         var text = reply.replacingOccurrences(of: "</?transcript>", with: "", options: [.regularExpression, .caseInsensitive])
             .trimmingCharacters(in: .whitespacesAndNewlines)
         let labels = ["cleaned transcript:", "cleaned text:", "written:", "output:", "cleaned:"]
-        if let label = labels.first(where: { text.lowercased().hasPrefix($0) }) {
+        let opening = tokens(String(transcript.prefix(80))).prefix(5)
+        if let label = labels.first(where: { text.lowercased().hasPrefix($0) }),
+           !tokens(label).allSatisfy(opening.contains) {
             text = String(text.dropFirst(label.count)).trimmingCharacters(in: .whitespacesAndNewlines)
         }
         return text

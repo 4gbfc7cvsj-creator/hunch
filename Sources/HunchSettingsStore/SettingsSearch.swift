@@ -11,32 +11,50 @@ public enum SettingsSearch {
 
     /// A row that is only drawn while some other setting is on.
     public enum Requirement: Sendable, Equatable {
-        case suggestionsOn, autocorrectOn, autocorrectAutomatic, dictationOn, strongAutocorrect, voiceInstructionsOn, suggestedRepliesOn, conversationOn
+        case suggestionsOn, autocorrectOn, autocorrectAutomatic, autocorrectQuotes, dictationOn, strongAutocorrect, voiceInstructionsOn, suggestedRepliesOn, conversationOn,
+             conversationSendsAlone, conversationSummarizes
 
         public func isMet(_ s: HunchSettings) -> Bool {
             switch self {
             case .suggestionsOn: s.enabled
             case .autocorrectOn: s.autocorrectEnabled
-            case .autocorrectAutomatic: s.autocorrectEnabled && s.autocorrectFixAutomatically
+            case .autocorrectAutomatic: s.autocorrectEnabled && s.autocorrectAction == .fix
+            case .autocorrectQuotes: s.autocorrectEnabled && s.autocorrectAction != .underline
             case .dictationOn: s.dictation.enabled
-            case .strongAutocorrect: s.autocorrectEnabled && s.autocorrectFixAutomatically && s.autocorrectStrength == .strong
+            case .strongAutocorrect: s.autocorrectEnabled && s.autocorrectAction.allowsStrong && s.autocorrectStrength == .strong
             case .voiceInstructionsOn: s.experimentalVoiceInstructions
             case .suggestedRepliesOn: s.enabled && s.suggestedRepliesEnabled
             case .conversationOn: s.conversation.enabled
+            case .conversationSendsAlone: s.conversation.enabled && !s.conversation.confirmBeforeSend
+            case .conversationSummarizes: s.conversation.enabled && s.conversation.summarize
             }
         }
 
-        /// The switch that shows the row, and the words for "turn on … first".
-        public var gate: (anchor: String, name: String) {
+        /// The switch to change first with `s`, and the words that say so.
+        public func gate(_ s: HunchSettings) -> (anchor: String, hint: String) {
+            switch self {
+            case .conversationSendsAlone where s.conversation.enabled:
+                return ("dictation.conversationConfirm", "Turn off Confirm before send to see it")
+            case .conversationSummarizes where s.conversation.enabled:
+                return ("dictation.conversationSummarize", "Turn on Summarize long replies to see it")
+            case .autocorrectAutomatic where s.autocorrectEnabled:
+                return ("autocorrect.action", "Choose Fix it for me to see it")
+            case .autocorrectQuotes where s.autocorrectEnabled:
+                return ("autocorrect.action", "Choose Show the fix or Fix it for me to see it")
+            default:
+                return (gate.anchor, "Turn on \(gate.name) to see it")
+            }
+        }
+
+        private var gate: (anchor: String, name: String) {
             switch self {
             case .suggestionsOn: ("suggestions.enabled", "Suggestions")
-            case .autocorrectOn: ("autocorrect.suggest", "Suggest Corrections")
-            case .autocorrectAutomatic: ("autocorrect.automatic", "Apply Corrections Automatically")
+            case .autocorrectOn, .autocorrectAutomatic, .autocorrectQuotes: ("autocorrect.suggest", "Autocorrect")
             case .dictationOn: ("dictation.enabled", "Dictation")
             case .strongAutocorrect: ("autocorrect.strength", "Strong autocorrect")
             case .voiceInstructionsOn: ("dictation.voiceInstructions", "Voice instructions")
             case .suggestedRepliesOn: ("suggestions.suggestedReplies", "Quick replies")
-            case .conversationOn: ("dictation.conversation", "Voice conversation")
+            case .conversationOn, .conversationSendsAlone, .conversationSummarizes: ("dictation.conversation", "Voice conversation")
             }
         }
     }
@@ -153,13 +171,13 @@ public enum SettingsSearch {
               keywords: ["dates", "times", "format codes", "yyyy", "mmdd", "24h"]),
         Entry("macros.snippets", "Snippets", section: "Category",
               keywords: ["text expansion", "signature", "templates", "placeholders", "clipboard"]),
-        Entry("macros.commands", "Model Commands", section: "Category",
+        Entry("macros.commands", "Model commands", section: "Category",
               keywords: ["fix", "grammar", "formal", "shorter", "summary", "tldr", "rewrite", "prompt"]),
         Entry("macros.examples", "Examples", section: "Examples", keywords: ["date", "units", "convert", "today"]),
-        Entry("macros.ask", "Ask a Model", section: "Category",
+        Entry("macros.ask", "Ask a model", section: "Category",
               keywords: ["direct prompts", "prefix", "prompt", "online", "openai", "anthropic", "claude", "gemini",
                          "deepseek", "openrouter", "api key", "ask"]),
-        Entry("macros.online", "Online Macros", section: "Category",
+        Entry("macros.online", "Online macros", section: "Category",
               keywords: ["gif", "gifs", "giphy", "klipy", "search", "animated", "online", "api key"]),
     ]
 
@@ -228,7 +246,7 @@ public enum SettingsSearch {
         Entry("dictation.cleanupOn", "AI cleanup", section: "Dictation",
               keywords: ["dictation", "filler", "punctuation", "voice"], requires: .dictationOn),
         Entry("dictation.cleanupLevel", "Cleanup", section: "Dictation",
-              keywords: ["dictation", "light", "standard", "polished", "voice"], requires: .dictationOn),
+              keywords: ["dictation", "light", "standard", "thorough", "polished", "voice"], requires: .dictationOn),
         Entry("dictation.offerPolish", "Offer Polish", section: "Dictation",
               keywords: ["dictation", "write for me", "sparkles"], requires: .dictationOn),
         Entry("dictation.liveWords", "Show words as you speak", section: "Dictation",
@@ -246,13 +264,13 @@ public enum SettingsSearch {
         Entry("dictation.conversationSilence", "End my turn after", section: "Voice conversation (experimental)",
               keywords: ["voice", "conversation", "silence", "pause"], requires: .conversationOn),
         Entry("dictation.conversationSendDelay", "Send after", section: "Voice conversation (experimental)",
-              keywords: ["voice", "conversation", "send", "wait", "delay"], requires: .conversationOn),
+              keywords: ["voice", "conversation", "send", "wait", "delay"], requires: .conversationSendsAlone),
         Entry("dictation.conversationColors", "Colors", section: "Voice conversation (experimental)",
               keywords: ["voice", "conversation", "color", "line", "glow", "indicator"], requires: .conversationOn),
         Entry("dictation.conversationSummarize", "Summarize long replies", section: "Voice conversation (experimental)",
               keywords: ["voice", "conversation", "summary", "summarize", "long", "read"], requires: .conversationOn),
         Entry("dictation.conversationSummarizeAfter", "Summarize replies longer than", section: "Voice conversation (experimental)",
-              keywords: ["voice", "conversation", "summary", "length", "seconds"], requires: .conversationOn),
+              keywords: ["voice", "conversation", "summary", "length", "seconds"], requires: .conversationSummarizes),
         Entry("dictation.conversationVoice", "Voice", section: "Voice conversation (experimental)",
               keywords: ["voice", "conversation", "premium", "enhanced", "text to speech", "read aloud"], requires: .conversationOn),
         Entry("dictation.conversationSpeed", "Speed", section: "Voice conversation (experimental)",
@@ -265,6 +283,8 @@ public enum SettingsSearch {
             "general.suggestions": "suggestions.enabled",
             "general.dictation": "dictation.enabled",
             "personalization.screenAmount": "suggestions.screenAmount",
+            "privacy.console": "privacy.troubleshooting",
+            "privacy.interceptors": "privacy.troubleshooting",
         ]
         for name in ["midSentence", "heldBackHint", "suggestedReplies", "suggestedRepliesLayout", "trailingSpace",
                      "trailingPunctuation", "escape", "emoji", "skinTone", "alsoYellow", "emojiPeople",
@@ -287,29 +307,34 @@ public enum SettingsSearch {
         Entry("personalization.styles", "Suggestion styles",
               keywords: ["casual", "formal", "tone", "style", "shortcut"],
               requires: .suggestionsOn),
-        Entry("personalization.windowTitle", "Window title", section: "Suggestions Context",
+        Entry("personalization.windowTitle", "Window title", section: "Suggestions context",
               keywords: ["context", "privacy"], requires: .suggestionsOn),
-        Entry("personalization.clipboard", "Recent clipboard", section: "Suggestions Context",
+        Entry("personalization.clipboard", "Recent clipboard", section: "Suggestions context",
               keywords: ["context", "copy", "paste", "pasteboard"], requires: .suggestionsOn),
-        Entry("personalization.screenAwareness", "Screen Awareness", section: "Suggestions Context",
+        Entry("personalization.screenAwareness", "Screen awareness", section: "Suggestions context",
               keywords: ["screen context", "screen text", "nearby text", "ocr"], requires: .suggestionsOn),
-        Entry("personalization.learnWords", "Learn words and phrases", section: "Suggestions Context",
+        Entry("personalization.learnWords", "Learn words and phrases", section: "Suggestions context",
               keywords: ["learning", "vocabulary", "history", "names", "jargon"], requires: .suggestionsOn),
-        Entry("personalization.wordChoice", "Personalize word choice", section: "Suggestions Context",
+        Entry("personalization.wordChoice", "Personalize word choice", section: "Suggestions context",
               keywords: ["learning strength", "learned words"], requires: .suggestionsOn),
-        Entry("personalization.learnStyle", "Learn writing style", section: "Suggestions Context",
+        Entry("personalization.learnStyle", "Learn writing style", section: "Suggestions context",
               keywords: ["learning", "examples", "sound like me"], requires: .suggestionsOn),
-        Entry("personalization.learnFromFixes", "Learn from fixes", section: "Dictation Learning",
+        Entry("personalization.learnFromFixes", "Learn from fixes", section: "Dictation learning",
               keywords: ["dictation", "mishearing", "learning"], requires: .dictationOn),
         Entry("personalization.learnedData", "Learned data",
               keywords: ["delete", "history", "learned words", "vocabulary", "add word", "often mistyped", "typos", "learned replies", "usual answers", "avatar", "discord"]),
     ]
 
     private static let autocorrect: [Entry] = [
-        Entry("autocorrect.suggest", "Suggest Corrections", section: "Corrections",
-              keywords: ["autocorrect", "spelling", "typos", "spell check"]),
-        Entry("autocorrect.automatic", "Apply Corrections Automatically", section: "Corrections",
-              keywords: ["autocorrect", "auto fix", "spelling"], requires: .autocorrectOn),
+        Entry("autocorrect.suggest", "Autocorrect", section: "Corrections",
+              keywords: ["suggest corrections", "spelling", "typos", "spell check"]),
+        Entry("autocorrect.action", "When Hunch finds a mistake", section: "Corrections",
+              keywords: ["autocorrect", "auto fix", "spelling", "apply corrections automatically", "underline it",
+                         "show the fix", "fix it for me", "dotted line"], requires: .autocorrectOn),
+        Entry("autocorrect.unsure", "Underline the ones it isn\u{2019}t sure about", section: "Corrections",
+              keywords: ["dotted line", "guesses", "unsure", "autocorrect"], requires: .autocorrectAutomatic),
+        Entry("autocorrect.redLines", "Hide macOS\u{2019}s red lines", section: "Corrections",
+              keywords: ["red underline", "red squiggle", "check spelling while typing", "spell check"], requires: .autocorrectOn),
         Entry("autocorrect.strength", "Autocorrect strength", section: "Strength",
               keywords: ["light", "balanced", "strong", "rewrite", "spell checker"], requires: .autocorrectOn),
 
@@ -322,7 +347,7 @@ public enum SettingsSearch {
         Entry("autocorrect.shorthand", "Allow chat shorthand", section: "Customizations",
               keywords: ["lol", "slang", "abbreviations", "informal"], requires: .autocorrectOn),
         Entry("autocorrect.quotes", "Fix quotes", section: "Customizations",
-              keywords: ["quotation marks", "quoted", "literal", "as typed"], requires: .autocorrectOn),
+              keywords: ["quotation marks", "quoted", "literal", "as typed"], requires: .autocorrectQuotes),
         Entry("autocorrect.undoGesture", "Undo a fix with", section: "Advanced",
               keywords: ["undo", "backspace", "double tap", "double backspace", "revert fix", "command z",
                          "cmd z", "speed"],
@@ -343,14 +368,15 @@ public enum SettingsSearch {
         ("fade", "Fade in", []),
         ("materialize", "Materialize", []),
         ("typewriter", "Typewriter", []),
-        ("ghost", "Ghost", []),
+        ("ghost", "Spooky", ["ghost"]),
         ("decode", "Matrix", ["decode", "code"]),
         ("neon", "Neon", []),
         ("ocean", "Ocean", []),
         ("stardust", "Stardust", ["sparkle"]),
         ("ember", "Ember", ["fire"]),
+        ("cyberpunk", "Cyberpunk", ["glitch"]),
         ("wisteria", "Wisteria", []),
-        ("autumn", "Autumn", []),
+        ("autumn", "Autumn", ["leaves"]),
         ("winter", "Winter", ["snow"]),
         ("custom", "Custom", ["build your own"]),
     ]
@@ -418,10 +444,9 @@ public enum SettingsSearch {
         Entry("privacy.savedLogs", "Saved logs", section: "Diagnostics",
               keywords: ["logs", "eval captures", "typing samples", "outcomes", "dictation log", "delete log",
                          "show in finder"]),
-        Entry("privacy.console", "Diagnostic console", section: "Diagnostics",
-              keywords: ["debug", "requests", "prompt"]),
-        Entry("privacy.interceptors", "Apps that intercept keys", section: "Diagnostics",
-              keywords: ["secure input", "key tap", "keyboard", "conflict"]),
+        Entry("privacy.troubleshooting", "Troubleshooting", section: "Diagnostics",
+              keywords: ["diagnostic console", "debug", "requests", "prompt", "apps that intercept keys",
+                         "secure input", "key tap", "keyboard", "conflict"]),
     ]
 
     private static let about: [Entry] = [
@@ -439,14 +464,15 @@ public enum SettingsSearch {
         PlaceSetting("apps.suggestedReplies", "Quick replies", keywords: ["replies", "reply bubble", "suggested replies"]) {
             $0.suggestedRepliesAllowed != nil
         },
-        PlaceSetting("apps.autocorrect", "Suggest Corrections", keywords: ["autocorrect", "spelling"]) {
+        PlaceSetting("apps.autocorrect", "Autocorrect", keywords: ["suggest corrections", "spelling"]) {
             $0.autocorrectEnabled != nil
         },
         PlaceSetting("apps.autocorrectStrength", "Autocorrect strength", keywords: ["autocorrect"]) {
             $0.autocorrectStrength != nil
         },
-        PlaceSetting("apps.fixAutomatically", "Apply Corrections Automatically", keywords: ["autocorrect"]) {
-            $0.fixAutomaticallyAllowed != nil
+        PlaceSetting("apps.mistakeAction", "When Hunch finds a mistake",
+                     keywords: ["autocorrect", "apply corrections automatically", "underline", "fix it for me"]) {
+            $0.autocorrectAction != nil || $0.fixAutomaticallyAllowed != nil
         },
         PlaceSetting("apps.capitalization", "Auto-capitalization", keywords: ["autocorrect", "caps"]) {
             $0.autoCapitalizationAllowed != nil
@@ -461,7 +487,7 @@ public enum SettingsSearch {
         PlaceSetting("apps.shorthand", "Allow chat shorthand", keywords: ["autocorrect", "slang"]) {
             $0.leavesChatShorthand != nil
         },
-        PlaceSetting("apps.textReplacements", "Apply Text Replacements", keywords: ["autocorrect", "expansion"]) {
+        PlaceSetting("apps.textReplacements", "Apply text replacements", keywords: ["autocorrect", "expansion"]) {
             $0.appliesTextReplacements != nil
         },
         PlaceSetting("apps.length", "Suggestion length", keywords: ["words"]) {
@@ -542,7 +568,7 @@ public enum SettingsSearch {
         let anchor = movedAnchors[anchor] ?? anchor
         if placeSettings.contains(where: { $0.anchor == anchor }) { return anchor }
         guard let entry = entries.first(where: { $0.anchor == anchor }) else { return nil }
-        if let req = entry.requires, !req.isMet(settings) { return req.gate.anchor }
+        if let req = entry.requires, !req.isMet(settings) { return req.gate(settings).anchor }
         return anchor
     }
 

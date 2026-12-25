@@ -19,9 +19,12 @@ final class LearnedAsOf: @unchecked Sendable {
     struct Sentence { var text: String; var at: Date; var appKey: String? }
 
     /// Per case: its store and the time its learned state is read at.
-    private struct Snapshot { var service: HistoryService; var at: Date; var sentences: Int; var excluded: Int; var later: Int }
+    private struct Snapshot { var service: HistoryService; var samples: HistoryService?; var at: Date; var sentences: Int; var excluded: Int; var later: Int }
 
     private let sentences: [Sentence]
+    /// Sentences the writing samples leave out (`ReplayProfile.styleEchoBelow`), by text. Set before `prepare`.
+    private var echoes: Set<String> = []
+    private let snippets: [HunchHistory.StyleSnippet]
     private let manualWords: [String]
     private let blockedWords: [String]
     private let directory: URL
@@ -62,6 +65,7 @@ final class LearnedAsOf: @unchecked Sendable {
         realActiveWords = model.entries.values.filter { $0.active && !$0.blocked }.count
         sentences = model.style.snippets.map { Sentence(text: $0.text, at: $0.createdAt, appKey: $0.appKey) }
             .sorted { $0.at < $1.at }
+        snippets = model.style.snippets
         manualWords = model.entries.values.filter { $0.origin != .learned && !$0.blocked }.map(\.text).sorted()
         blockedWords = model.entries.values.filter(\.blocked).map(\.text).sorted()
         self.strength = strength
@@ -86,6 +90,13 @@ final class LearnedAsOf: @unchecked Sendable {
         c.capturedAt.flatMap { ISO8601DateFormatter().date(from: $0) }
     }
 
+    /// Writing samples only from sentences with less than `bar` of accepted suggestion text.
+    func leaveOutEchoes(below bar: Double) throws {
+        let echo = try StyleEcho(log: StyleEcho.liveLog)
+        echoes = Set(snippets.filter { $0.createdAt >= echo.since && echo.share($0) >= bar }.map(\.text))
+        printErr("learnedAsOf: writing samples leave out \(echoes.count) of \(snippets.count) sentences (accepted text ≥ \(bar))")
+    }
+
     /// Builds every case's store, oldest case first. Call before replaying.
     func prepare(_ cases: [ReplayCase]) async throws {
         let ordered = cases.sorted { (Self.time($0) ?? .distantFuture) < (Self.time($1) ?? .distantFuture) }
@@ -103,7 +114,8 @@ final class LearnedAsOf: @unchecked Sendable {
                 kept.append(s)
             }
             let service = try await build(kept, id: c.id, now: at)
-            lock.withLock { snapshots[c.id] = Snapshot(service: service, at: at, sentences: kept.count, excluded: excluded, later: later) }
+            let samples = echoes.isEmpty ? nil : try await sampleStore(kept.filter { !echoes.contains($0.text) })
+            lock.withLock { snapshots[c.id] = Snapshot(service: service, samples: samples, at: at, sentences: kept.count, excluded: excluded, later: later) }
         }
         printErr("learnedAsOf: \(ordered.count) cases, \(sentences.count) saved sentences, \(manualWords.count) words added by hand")
     }
@@ -124,6 +136,18 @@ final class LearnedAsOf: @unchecked Sendable {
         for w in blockedWords { _ = try? await service.block(text: w, now: now) }
         await Self.type(kept, into: service)
         _ = await service.consolidateIfDue(idle: true, now: now)
+        return service
+    }
+
+    /// A store that only has saved sentences, for the writing samples.
+    private func sampleStore(_ kept: [Sentence]) async throws -> HistoryService {
+        let store = EncryptedHistoryStore(url: directory.appendingPathComponent("\(UUID().uuidString).bin"), keys: keys)
+        let categories = AppCategories(patches: [:])
+        var model = VocabularyModel()
+        for s in kept { _ = model.style.add(text: s.text, at: s.at, appKey: s.appKey, categoryOf: { categories.category(of: $0) }) }
+        try store.save(model)
+        let service = HistoryService(store: store, saveDelay: .seconds(3600))
+        await service.setAppCategories { categories }
         return service
     }
 
@@ -157,7 +181,7 @@ final class LearnedAsOf: @unchecked Sendable {
     /// of the replay's pool of other cases.
     func personalize(_ request: inout CompletionRequest, case c: ReplayCase, before: String, samples: Bool = false) async {
         if samples, c.surface != .code, let snap = lock.withLock({ snapshots[c.id] }) {
-            request.input.styleExamples = await snap.service.styleExamples(for: before, field: request.context.field,
+            request.input.styleExamples = await (snap.samples ?? snap.service).styleExamples(for: before, field: request.context.field,
                                                                            appKey: appKey(c), k: 2)
         }
         guard let got = await learned(case: c, before: before, screen: request.input.screenContext) else { return }

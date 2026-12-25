@@ -81,7 +81,7 @@ public enum EffectWrap {
     /// How long one line's sweep runs (typewriter or per-letter effects reaching its last letter),
     /// in seconds; 0 for effects that play on the whole line at once.
     public static func sweep(_ recipe: PopInRecipe, characters: Int) -> TimeInterval {
-        var t = 0.0
+        var t = recipe.sceneOn ? SceneTiming.seconds(recipe, characters: characters).sweep : 0
         if recipe.typewriterOn { t = max(t, PopIn.typewriterDuration(recipe, characters: characters)) }
         if PopIn.isPerLetter(recipe) {
             t = max(t, PopIn.sweepRate(recipe, characters: characters) * Double(max(1, characters)))
@@ -121,7 +121,13 @@ public enum EffectWrap {
 
     /// Extra seconds after settling for particles still in the air to finish.
     public static func linger(_ recipe: PopInRecipe) -> TimeInterval {
-        recipe.particlesOn ? max(0, recipe.particleLifeMs) / 1000 + 0.1 : 0
+        var t = recipe.particlesOn ? max(0, recipe.particleLifeMs) / 1000 + 0.1 : 0
+        if recipe.sceneOn {
+            // Long enough for a full-length line, whose dust and sparks last longest.
+            let scene = SceneTiming.seconds(recipe, characters: 24)
+            t = max(t, scene.end - scene.settle + 0.05)
+        }
+        return t
     }
 
     /// The part of streamed text ready to play: up to and including the last space or line break, so a

@@ -61,6 +61,8 @@ enum AXName {
     static let lineTextMarkerRangeForTextMarker = "AXLineTextMarkerRangeForTextMarker"
     static let attributedStringForTextMarkerRange = "AXAttributedStringForTextMarkerRange"
     static let backgroundColor = "AXBackgroundColor"
+    static let elementForTextMarker = "AXUIElementForTextMarker"
+    static let editableAncestor = "AXEditableAncestor"
 }
 
 /// The one `AXClient` read the line-start lookup needs, so tests can stand in for the host.
@@ -69,6 +71,36 @@ protocol TextBoundsReading {
 }
 
 extension AXClient: TextBoundsReading {}
+
+/// The `AXClient` reads `HiddenTextBox` needs, so tests can stand in for the page.
+protocol CaretElementReading {
+    var sawTimeout: Bool { get }
+    func string(_ element: AXUIElement, _ name: String) -> String?
+    func bool(_ element: AXUIElement, _ name: String) -> Bool?
+    func isSettable(_ element: AXUIElement, _ name: String) -> Bool
+    func element(_ element: AXUIElement, _ name: String) -> AXUIElement?
+    func elementAtCaret(_ element: AXUIElement) -> AXUIElement?
+}
+
+extension AXClient: CaretElementReading {}
+
+/// A text box inside something whose contents web engines leave out of the Accessibility tree. A
+/// page that puts its box in a `<div role="button">` makes Safari name the button as focused while
+/// the user types in the box. The caret still leads to it: the element at the caret, then the
+/// editable box around that. The box answers like any other (text, selection, secure subrole).
+enum HiddenTextBox {
+    /// The box the keyboard is in when `focused` isn't one itself; nil when there is none. Metadata
+    /// only, no text is read. The box must say it has the focus: a caret can stay behind in a box
+    /// after the focus moved to a real button.
+    static func behind(_ focused: AXUIElement, client: some CaretElementReading) -> AXUIElement? {
+        guard let role = client.string(focused, AXName.role), !EditabilityRule.textRoles.contains(role),
+              let atCaret = client.elementAtCaret(focused),
+              !client.isSettable(focused, AXName.value), !client.sawTimeout,
+              let box = client.element(atCaret, AXName.editableAncestor),
+              client.bool(box, AXName.focused) == true else { return nil }
+        return box
+    }
+}
 
 /// Thin, synchronous AX accessor. Confined to the AX thread. Every queried element gets the
 /// messaging timeout first, and timeouts are recorded so the tracker can back off a hung app.
@@ -209,6 +241,16 @@ final class AXClient {
                                        caretLine: caretLine) ?? (before, selected, after)
     }
 
+    /// The element the page's caret is in (web engines; nil where there are no text markers).
+    func elementAtCaret(_ element: AXUIElement) -> AXUIElement? {
+        guard let selection = attribute(element, AXName.selectedTextMarkerRange),
+              CFGetTypeID(selection) == AXTextMarkerRangeGetTypeID() else { return nil }
+        let caret = AXTextMarkerRangeCopyStartMarker(unsafeDowncast(selection, to: AXTextMarkerRange.self))
+        guard let found = parameterized(element, AXName.elementForTextMarker, caret),
+              CFGetTypeID(found) == AXUIElementGetTypeID() else { return nil }
+        return unsafeDowncast(found, to: AXUIElement.self)
+    }
+
     /// Chromium's text-marker route to the caret: `AXSelectedTextMarkerRange` → `AXBoundsForTextMarkerRange`.
     func selectedTextMarkerBounds(_ element: AXUIElement) -> CGRect? {
         guard let range = attribute(element, AXName.selectedTextMarkerRange) else { return nil }
@@ -286,6 +328,33 @@ final class AXClient {
         }
         return wordBounds(start: start, end: end)
     }
+
+    /// Bounds of `length` units at `location` of the field's text, asked of the static text inside it that
+    /// shows them (Chromium, Electron: the field itself gives no bounds by index).
+    func pieceBounds(_ element: AXUIElement, location: Int, length: Int) -> CGRect? {
+        guard let value = string(element, AXName.value), value.utf16.count <= ContextReader.markerReadLimit,
+              let word = string(element, location: location, length: length) else { return nil }
+        var pieces: [(element: AXUIElement, text: String)] = []
+        var visited = 0
+        func collect(_ node: AXUIElement, depth: Int) {
+            guard visited < Self.maxPieceNodes, depth < Self.maxPieceDepth else { return }
+            visited += 1
+            if depth > 0, string(node, AXName.role) == "AXStaticText" {
+                pieces.append((node, string(node, AXName.value) ?? ""))
+                return
+            }
+            for child in children(node) { collect(child, depth: depth + 1) }
+        }
+        collect(element, depth: 0)
+        guard visited < Self.maxPieceNodes,
+              let at = BehindCaret.leaf(pieces.map(\.text), in: value, holding: location..<(location + length)),
+              let read = string(pieces[at.index].element, location: at.location, length: length),
+              Self.sameText(read, word) else { return nil }
+        return bounds(pieces[at.index].element, location: at.location, length: length)
+    }
+
+    private static let maxPieceNodes = 400
+    private static let maxPieceDepth = 12
 
     /// Most characters walked marker by marker for a word's bounds.
     static let maxMarkerWalk = 160

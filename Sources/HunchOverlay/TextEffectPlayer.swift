@@ -26,7 +26,7 @@ public final class TextEffectPlayer {
     /// The effect a presentation plays: the app's own look, else Appearance; a plain fade with
     /// Reduce Motion on. Empty for None.
     public func recipe(tweaks: GhostTweaks) -> PopInRecipe {
-        PopIn.effective((tweaks.appearance ?? appearance).currentRecipe,
+        PopIn.effective(tweaks.look(main: appearance).currentRecipe,
                         reduceMotion: NSWorkspace.shared.accessibilityDisplayShouldReduceMotion)
     }
 

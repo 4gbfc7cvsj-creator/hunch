@@ -87,9 +87,15 @@ public struct AppPolicy: Codable, Sendable, Equatable {
     public var autocorrectEnabled: Bool
     /// How far autocorrect goes here. Base value: the general Strength setting.
     public var autocorrectStrength: AutocorrectStrength
-    /// Per-app switch for "Apply Corrections Automatically" (only effective where autocorrect is on and Fix
-    /// automatically is on in general). Off in Chats by default.
+    /// "When Hunch finds a mistake" here, before `fixAutomaticallyAllowed`; use `mistakeAction`.
+    public var autocorrectAction: AutocorrectAction
+    /// False: no fix goes in by itself here ("Fix it for me" acts as "Show the fix"; "Underline it" stays).
+    /// Off in the Private category by default.
     public var fixAutomaticallyAllowed: Bool
+    /// What happens with a mistake here.
+    public var mistakeAction: AutocorrectAction {
+        autocorrectAction == .fix && !fixAutomaticallyAllowed ? .show : autocorrectAction
+    }
     /// "Allow chat shorthand": leave chat shorthand ("ofc", "id", "tbh") alone instead of fixing it (`ChatShorthand`). On in
     /// Chats by default. Meant to fold into a later per-app "fix punctuation / capitalization /
     /// shorthand" switch (fix in formal apps, leave alone in chat apps).
@@ -169,6 +175,7 @@ public struct AppPolicy: Codable, Sendable, Equatable {
                 leavesChatShorthand: Bool = false, autoCapitalizationAllowed: Bool = true,
                 appliesTextReplacements: Bool = true, fixesPunctuation: Bool = true,
                 fixConfusedWordsAllowed: Bool = true, autocorrectStrength: AutocorrectStrength = .balanced,
+                autocorrectAction: AutocorrectAction = .show,
                 emoticonEmojiEnabled: Bool = true, emojiSearchEnabled: Bool = true,
                 smartQuotesEnabled: Bool = true, excludeSearchFields: Bool = false, suggestedRepliesAllowed: Bool = true,
                 insertionWorkarounds: InsertionWorkarounds = .init(), shellCommandMode: ShellCommandMode = .automatic,
@@ -210,6 +217,7 @@ public struct AppPolicy: Codable, Sendable, Equatable {
         self.fixesPunctuation = fixesPunctuation
         self.fixConfusedWordsAllowed = fixConfusedWordsAllowed
         self.autocorrectStrength = autocorrectStrength
+        self.autocorrectAction = autocorrectAction
         self.emoticonEmojiEnabled = emoticonEmojiEnabled
         self.emojiSearchEnabled = emojiSearchEnabled
         self.smartQuotesEnabled = smartQuotesEnabled
@@ -267,7 +275,10 @@ public struct AppPolicyPatch: Codable, Sendable, Equatable {
     public var autocorrectEnabled: Bool?
     /// Per-app autocorrect Strength; nil follows the general setting.
     public var autocorrectStrength: AutocorrectStrength?
-    /// Per-app "Apply Corrections Automatically"; nil follows the layer below (on, gated by the general switch).
+    /// Per-app "When Hunch finds a mistake"; nil follows the layer below, ending at the general choice.
+    public var autocorrectAction: AutocorrectAction?
+    /// Whether fixes may go in by themselves; nil follows the layer below. From before `autocorrectAction`,
+    /// which wins over it in the same patch.
     public var fixAutomaticallyAllowed: Bool?
     /// Per-app "Allow chat shorthand"; nil follows the layer below (off, on in Chats).
     public var leavesChatShorthand: Bool?
@@ -314,8 +325,8 @@ public struct AppPolicyPatch: Codable, Sendable, Equatable {
     public var writeShape: WriteShape?
     /// A saved custom shape instead of a preset. Set alone: choosing a preset clears it.
     public var writeCustomShapeID: UUID?
-    /// "Own look": the whole appearance used here instead of Settings → Appearance (nil follows the
-    /// layer below, and in the end Settings → Appearance).
+    /// "Own look": the effect, color and strength used here instead of Settings → Appearance (nil follows
+    /// the layer below, and in the end Settings → Appearance). Its sliders are ignored (`withSliders`).
     public var appearance: AppearanceSettings?
     public init() {}
 

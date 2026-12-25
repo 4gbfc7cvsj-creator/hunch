@@ -149,6 +149,42 @@ struct PopInRecipeEditor: View {
                 pace(.glow, \.glowMsPerLetter, \.glowMaxMs)
                 slider("Cool down", \.glowMs, 100...3000, step: 10, unit: "ms", note: "how long one letter glows")
             }
+            effect("Glitch", on: \.glitchOn) {
+                HStack {
+                    Text("Color").frame(width: 80, alignment: .leading)
+                    ColorPicker("Glitch color", selection: colorBinding(\.glitchColor), supportsOpacity: false).labelsHidden()
+                }
+                slider("Length", \.glitchMs, 200...3000, step: 50, unit: "ms", note: "until the text stands still")
+                slider("Tear", \.glitchTear, 0...40, step: 1, unit: "pt", note: "how far slices are torn sideways at first")
+                slider("Slices", \.glitchSlices, 3...24, step: 1, unit: "", note: "more = thinner")
+                slider("Glow", \.glitchGlow, 0...20, step: 0.5, unit: "pt", note: "how far the halo spreads")
+                slider("Edge", \.glitchEdge, 0...2, step: 0.25, unit: "pt", note: "the colored edge that stays on the letters")
+                slider("Later tear", \.glitchLaterMs, 0...10000, step: 250, unit: "ms",
+                       note: "how long after settling one more tear comes; 0 = never")
+                if recipe.glitchLaterMs > 0 {
+                    slider("Its size", \.glitchLaterTear, 0...10, step: 0.25, unit: "pt")
+                    slider("Its length", \.glitchLaterLengthMs, 50...1500, step: 50, unit: "ms")
+                }
+            }
+            effect("Scene", on: \.sceneOn) {
+                if buildYourOwn {
+                    HStack {
+                        Text("Plays").frame(width: 80, alignment: .leading)
+                        Picker("Plays", selection: Binding(get: { recipe.scene }, set: { recipe.scene = $0; onRelease() })) {
+                            ForEach(EffectScene.allCases, id: \.self) { Text(Self.sceneName($0)).tag($0) }
+                        }
+                        .labelsHidden()
+                        .fixedSize()
+                    }
+                    Text("Draws the letters itself: letter effects and Glitch don\u{2019}t show with it.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+                slider("Speed", \.sceneSpeed, 25...200, step: 5, unit: "%")
+                if ![.swell, .vine, .leaves].contains(recipe.scene) {
+                    slider("Glow", \.sceneGlow, 0...200, step: 5, unit: "%")
+                }
+                slider(Self.sceneParticlesName(recipe.scene), \.sceneParticles, 0...200, step: 5, unit: "%", note: "0 = none")
+            }
             effect("Particles", on: \.particlesOn) {
                 HStack {
                     Text("Shapes").frame(width: 80, alignment: .leading)
@@ -197,6 +233,16 @@ struct PopInRecipeEditor: View {
                     Text("what the suggestion settles in with Color set to Follow effect")
                         .font(.caption).foregroundStyle(.secondary)
                 }
+                HStack {
+                    Toggle("Another on light", isOn: Binding(get: { recipe.finalColorLightOn },
+                                                             set: { recipe.finalColorLightOn = $0; onRelease() }))
+                    if recipe.finalColorLightOn {
+                        ColorPicker("Final color on light backgrounds", selection: colorBinding(\.finalColorLight),
+                                    supportsOpacity: false).labelsHidden()
+                    }
+                    Text("for light backgrounds, where a bright color is hard to read")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
             }
             if !buildYourOwn, recipe.isEmpty {
                 Text("Nothing to tune: the suggestion appears at once.").foregroundStyle(.secondary)
@@ -208,6 +254,33 @@ struct PopInRecipeEditor: View {
         }
         .padding(.leading, 12)
         .padding(.vertical, 4)
+    }
+
+    static func sceneParticlesName(_ scene: EffectScene) -> String {
+        switch scene {
+        case .rain: "Code"
+        case .neon, .burn: "Sparks"
+        case .comet: "Dust"
+        case .swell: "Bubbles"
+        case .vine: "Petals"
+        case .leaves: "Leaves"
+        case .snow: "Snow"
+        case .ghosts: "Ghosts"
+        }
+    }
+
+    static func sceneName(_ scene: EffectScene) -> String {
+        switch scene {
+        case .rain: "Code rain"
+        case .neon: "Neon sign"
+        case .comet: "Comet"
+        case .burn: "Burning edge"
+        case .swell: "Swell"
+        case .vine: "Vine"
+        case .leaves: "Leaves"
+        case .snow: "Snow"
+        case .ghosts: "Ghosts"
+        }
     }
 
     static func shapeName(_ shape: ParticleShape) -> String {
@@ -442,7 +515,20 @@ struct PopInRecipeEditor: View {
             if r.particleEmitMs > 0 { line += " at \(f(r.particleTrickle, "/s"))" }
             parts.append(line + ", room \(f(r.particleRoom, "pt"))")
         }
-        if r.finalColorOn { parts.append("final color \(hex(r.finalColor))") }
+        if r.glitchOn {
+            parts.append("glitch \(hex(r.glitchColor)) over \(f(r.glitchMs, "ms")), tear \(f(r.glitchTear, "pt")), "
+                         + "\(f(r.glitchSlices, "")) slices, glow \(f(r.glitchGlow, "pt")), edge \(f(r.glitchEdge, "pt")), "
+                         + (r.glitchLaterMs > 0 ? "later tear after \(f(r.glitchLaterMs, "ms")): \(f(r.glitchLaterTear, "pt")) "
+                            + "for \(f(r.glitchLaterLengthMs, "ms"))" : "no later tear"))
+        }
+        if r.sceneOn {
+            parts.append("scene \(r.scene.rawValue), speed \(f(r.sceneSpeed, "%")), glow \(f(r.sceneGlow, "%")), "
+                         + "particles \(f(r.sceneParticles, "%"))")
+        }
+        if r.finalColorOn {
+            parts.append("final color \(hex(r.finalColor))"
+                         + (r.finalColorLightOn ? " (\(hex(r.finalColorLight)) on light)" : ""))
+        }
         if r.typewriterOn { parts.append("typewriter \(f(r.typewriterMsPerCharacter, "ms"))/letter, at most \(f(r.typewriterMaxMs, "ms"))") }
         return parts.isEmpty ? "no effects" : parts.joined(separator: "; ")
     }

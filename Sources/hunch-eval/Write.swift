@@ -18,12 +18,17 @@ struct WriteCase: Decodable {
     var source: String
     var about: String?
     var screen: String?
+    /// The languages the "I write in:" line names, as the app sends them for the selected keyboard
+    /// (`InputLanguage.promptLanguages`); default ["en"], empty for no line.
+    var languages: [String]?
     /// The app's own notes (Settings → Apps), as the app sends them; "ai" means the AI category preset.
     var appNotes: String?
     /// The app the field is in, as "Where I am typing" names it.
     var app: String?
     var mustInclude: [String]
     var mustExclude: [String]
+    /// Like `mustExclude`, as whole words ("um" doesn't match "summary").
+    var mustExcludeWords: [String]?
     // Dictation cleanup cases.
     var preset: DictationPreset?
     var textBefore: String?
@@ -44,6 +49,28 @@ struct WriteCase: Decodable {
     var screenTokens: Int?
     /// Replies case: words no reply may start with (e.g. "Yes"/"No" when the message offers named choices).
     var bannedStarts: [String]?
+}
+
+/// Words of `text` inside runs of `run` or more words that stand in `screen` and not in `source`: copied, not
+/// asked for.
+func copiedWords(_ text: String, screen: String, source: String, run: Int = 5) -> Int {
+    let out = SpeechScore.words(text), from = SpeechScore.words(screen), said = SpeechScore.words(source)
+    guard out.count >= run, from.count >= run else { return 0 }
+    func grams(_ w: [String]) -> Set<[String]> { w.count < run ? [] : Set((0...(w.count - run)).map { Array(w[$0..<($0 + run)]) }) }
+    let copied = grams(from).subtracting(grams(said))
+    var mark = [Bool](repeating: false, count: out.count)
+    for i in 0...(out.count - run) where copied.contains(Array(out[i..<(i + run)])) { for k in i..<(i + run) { mark[k] = true } }
+    return mark.filter { $0 }.count
+}
+
+private struct WriteRow: Encodable {
+    var id: String
+    var ms: Int
+    var missing: [String]
+    var unwanted: [String]
+    var copied: Int
+    var words: Int
+    var text: String
 }
 
 /// Share of letters that are Han characters.
@@ -68,6 +95,9 @@ func runWriteCommand(_ args: [String]) async -> Int32 {
     var prefill = false
     // The writer's own cache slot without the prefill (the app's default), for a fair comparison.
     var writerSlot = false
+    // Only the screen's last N lines (0: all of it).
+    var screenLines = 0
+    var rows: [WriteRow] = []
     var i = 0
     func value() -> String? { i += 1; return i < args.count ? args[i] : nil }
     while i < args.count {
@@ -80,6 +110,7 @@ func runWriteCommand(_ args: [String]) async -> Int32 {
         case "--app-screen": appScreen = true
         case "--prefill": prefill = true
         case "--writer-slot": writerSlot = true
+        case "--screen-lines": screenLines = Int(value() ?? "") ?? 0
         default:
             printErr("unknown option \(args[i])")
             return ExitCode.usage
@@ -121,7 +152,7 @@ func runWriteCommand(_ args: [String]) async -> Int32 {
     options.contextTokens = contextTokens
     // Parked prompts (the writer's own slot) need more than one sequence.
     options.maxSequences = prefill || writerSlot ? 2 : 1
-    let host = LlamaModelHost(profileDetector: DefaultModelProfileDetector())
+    let host = LlamaModelHost(profileDetector: EvalProfileDetector())
     await host.load(entry, options: options)
     guard case .ready(_, let profile) = await host.state() else {
         printErr("load failed: \(await host.state())")
@@ -143,10 +174,14 @@ func runWriteCommand(_ args: [String]) async -> Int32 {
                              shape: c.shape)
         }
         var request = WriteRequest(id: counter.next(), mode: c.mode, source: c.source, shape: c.shape,
-                                   context: PromptInput(before: "", aboutWriter: c.about, preferredLanguages: ["en"],
+                                   context: PromptInput(before: "", aboutWriter: c.about, preferredLanguages: c.languages ?? ["en"],
                                                         screenContext: c.screen),
                                    dictation: dictation, instruction: c.instruction)
         request.context.appName = c.app
+        if screenLines > 0, let screen = c.screen {
+            request.context.screenContext = screen.split(separator: "\n").filter { $0.contains { !$0.isWhitespace } }
+                .suffix(screenLines).joined(separator: "\n")
+        }
         if let notes = c.appNotes {
             request.context.appInstructions = notes == "ai" ? CategoryPresets.table[CategoryNames.ai]?.customInstructions : notes
         }
@@ -169,7 +204,7 @@ func runWriteCommand(_ args: [String]) async -> Int32 {
             let reply = try await writer.write(request) { _ in }
             // As the app does: a chat message gets the casual style after the cleanup too.
             text = dictation != nil && c.shape == .message
-                ? DictationText.chatStyle(DictationText.stripWrappers(reply), transcript: c.source) : reply
+                ? DictationText.chatStyle(DictationText.stripWrappers(reply, transcript: c.source), transcript: c.source) : reply
         } catch {
             md += "| \(c.id) | \(c.mode.rawValue) | - | error | \(error) |\n"
             allPass = false
@@ -199,6 +234,10 @@ func runWriteCommand(_ args: [String]) async -> Int32 {
             }
         }
         let present = c.mustExclude.filter { text.localizedCaseInsensitiveContains($0) }
+            + (c.mustExcludeWords ?? []).filter {
+                text.range(of: "\\b\(NSRegularExpression.escapedPattern(for: $0))\\b",
+                           options: [.regularExpression, .caseInsensitive]) != nil
+            }
         let share = hanShare(text)
         if c.script == "han", share < 0.5 { missing.append("script han (\(Int(share * 100))%)") }
         if c.script == "latin", share > 0.1 { missing.append("script latin (\(Int(share * 100))% han)") }
@@ -206,6 +245,9 @@ func runWriteCommand(_ args: [String]) async -> Int32 {
             missing.append("length \(text.count)/\(c.source.count) > \(ratio)")
         }
         if !missing.isEmpty || !present.isEmpty { allPass = false }
+        rows.append(WriteRow(id: c.id, ms: ms, missing: missing, unwanted: present,
+                             copied: copiedWords(text, screen: c.screen ?? "", source: c.source),
+                             words: SpeechScore.words(text).count, text: text))
         md += "| \(c.id) | \(c.mode.rawValue) | \(ms) | \(missing.isEmpty ? "yes" : "missing " + missing.joined(separator: ", ")) "
             + "| \(present.isEmpty ? "yes" : "has " + present.joined(separator: ", ")) |\n"
         details += "\n## \(c.id)\(verdict)\n\nSource: \(c.source)\n\n"
@@ -224,6 +266,13 @@ func runWriteCommand(_ args: [String]) async -> Int32 {
     do {
         try FileManager.default.createDirectory(atPath: out, withIntermediateDirectories: true)
         try (md + details).write(toFile: path, atomically: true, encoding: .utf8)
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+        try rows.map { String(decoding: try encoder.encode($0), as: UTF8.self) }.joined(separator: "\n").appending("\n")
+            .write(toFile: (out as NSString).appendingPathComponent("write-results.jsonl"), atomically: true, encoding: .utf8)
+        printOut("\(rows.count) cases: facts missing in \(rows.filter { !$0.missing.isEmpty }.count), unwanted text in "
+            + "\(rows.filter { !$0.unwanted.isEmpty }.count), copied screen text in \(rows.filter { $0.copied > 0 }.count) "
+            + "(\(rows.reduce(0) { $0 + $1.copied }) words), mean \(rows.reduce(0) { $0 + $1.ms } / max(1, rows.count)) ms")
         printOut("wrote \(path)")
     } catch {
         printErr("couldn't write \(path): \(error.localizedDescription)")

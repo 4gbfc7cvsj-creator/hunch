@@ -262,7 +262,7 @@ final class ScreenContextController {
     /// the screen gates say). Senders of the messages read through Accessibility count with the excerpt.
     func screenWords(for field: FieldID, policy: AppPolicy, windowTitle: String? = nil) -> ScreenWords {
         guard let isMisspelled else { return .empty }
-        let title = windowTitle.map { ScreenWords(names: [$0], isMisspelled: isMisspelled) } ?? .empty
+        let title = windowTitle.map { ScreenWords(names: [$0], isTitle: true, isMisspelled: isMisspelled) } ?? .empty
         guard let excerpt = ScreenContextDecision.usableExcerpt(
                   cachedField: cache?.field, excerpt: cache?.excerpt, field: field,
                   globallyEnabled: globallyEnabled, policy: gated(policy))

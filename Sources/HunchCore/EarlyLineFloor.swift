@@ -10,20 +10,39 @@ import Foundation
 /// From the fourth word on, both are the ordinary ones. A half-typed word counts, so the first word's
 /// own completion is word 1.
 ///
+/// A new sentence further along the line starts over (`TypedWords.inNewSentence`): right after its start and
+/// for its first three words the word-start floor gets the same raises (word 1's before any word), and its
+/// first word the mid-word floor. Its second and third words keep the ordinary mid-word floor: by then the
+/// letters typed plus the text before them are enough. From the live log, 4,755 suggestions (2026-12-21,
+/// `docs/features/sentence-start-results-20261221.md`): right after a full stop 1.8 % were taken, against
+/// 11 % overall.
+///
 /// With "Suggestion confidence" off there is no word-start floor to raise; the mid-word floors still
 /// apply.
 public enum EarlyLineFloor {
+    /// The last word of a line, or of a new sentence, that counts as early.
+    static let lastEarlyWord = 3
+
+    /// Whether the caret is in the early words of its line, or of a new sentence on it.
+    public static func isEarly(_ before: String, surface: SurfaceKind) -> Bool {
+        TypedWords.onCurrentLine(before, surface: surface) <= lastEarlyWord
+            || (TypedWords.inNewSentence(before, surface: surface).map { $0 <= lastEarlyWord } ?? false)
+    }
+
     /// Applies Auto's early floors to `decode` for text `before` on `surface`. Leaves it alone past the
     /// early words; records the word count for diagnostics when it changed anything.
     public static func apply(before: String, surface: SurfaceKind, tuning: EarlyLineTuning = EarlyLineTuning(),
                              to decode: inout DecodeConfig) {
-        let words = TypedWords.onCurrentLine(before, surface: surface)
+        let onLine = TypedWords.onCurrentLine(before, surface: surface)
+        let inSentence = onLine > lastEarlyWord ? TypedWords.inNewSentence(before, surface: surface) : nil
+        // Before any word of a new sentence: word 1's raise.
+        let words = inSentence.map { max($0, 1) } ?? onLine
         var changed = false
         if let base = decode.wordStartMinFirstLogProb, let raise = tuning.raise(wordsOnLine: words), raise > 0 {
             decode.wordStartMinFirstLogProb = base + raise
             changed = true
         }
-        if let early = tuning.midWordFloor(wordsOnLine: words) {
+        if inSentence.map({ $0 <= 1 }) ?? true, let early = tuning.midWordFloor(wordsOnLine: words) {
             let current = decode.midWordMinMeanLogProb ?? decode.minMeanLogProb
             if early > current {
                 decode.midWordMinMeanLogProb = early

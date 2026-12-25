@@ -10,6 +10,9 @@ public enum DictationPreset: String, Codable, Sendable, CaseIterable {
     case light
     /// Light, plus grammar and run-on sentences.
     case standard
+    /// Standard's rules, with the full final pass kept when chunks settled (a late "scratch that" can
+    /// reach one chunk back); Light and Standard clean only the words after the last chunk at the stop.
+    case thorough
     /// Standard, plus clearer phrasing where it is awkward (same meaning, voice and facts).
     case polished
 }
@@ -20,9 +23,9 @@ public enum DictationPreset: String, Codable, Sendable, CaseIterable {
 public struct DictationContextToggles: Sendable, Equatable {
     /// Learned words (and words added by hand) as preferred spellings, for whisper and the cleanup.
     public var learnedWords: Bool
-    /// Names and terms taken from the window title (an email subject, a document name).
+    /// Names and terms taken from the window title (an email subject, a document name), for whisper and the cleanup.
     public var titleNames: Bool
-    /// Names and terms taken from the text on screen (needs screen awareness on).
+    /// Names and terms taken from the text on screen (needs screen awareness on), for whisper and the cleanup.
     public var screenNames: Bool
     /// The text right before the caret, so the cleanup fits where the words go.
     public var textBefore: Bool
@@ -134,10 +137,14 @@ public struct DictationContext: Sendable, Equatable {
     /// Write Chinese in Traditional characters.
     public var traditionalChinese: Bool
     public var aboutMe: String?
+    /// Chunked cleanup (`DictationChunks`): the end of this dictation's text already cleaned and
+    /// settled, right before the transcript. Read only: the model continues it and never changes it.
+    public var settledText: String?
 
     public init(spellings: [String] = [], titleNames: [String] = [], screenNames: [String] = [],
                 textBefore: String? = nil, surface: SurfaceKind? = nil, appName: String? = nil,
-                languages: [String] = [], traditionalChinese: Bool = false, aboutMe: String? = nil) {
+                languages: [String] = [], traditionalChinese: Bool = false, aboutMe: String? = nil,
+                settledText: String? = nil) {
         self.spellings = spellings
         self.titleNames = titleNames
         self.screenNames = screenNames
@@ -147,6 +154,7 @@ public struct DictationContext: Sendable, Equatable {
         self.languages = languages
         self.traditionalChinese = traditionalChinese
         self.aboutMe = aboutMe
+        self.settledText = settledText
     }
 }
 

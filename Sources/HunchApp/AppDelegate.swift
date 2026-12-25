@@ -82,7 +82,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private let gate = DefaultSecureGate()
     private let keyboard = KeyboardMonitor()
     private let presenter = GhostOverlayPresenter()
-    private let wordFlash = WordFlashPresenter()
     /// The suggestion style's name under the caret while one is on.
     private let styleTag = StyleTagPresenter()
     /// Faint lines under fixed words that can still be put back, and their Revert offer.
@@ -198,6 +197,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         resolver.setMidLineByDefault(settings.midLineByDefault)
         resolver.setAutocorrectByDefault(settings.autocorrectEnabled)
         resolver.setAutocorrectStrengthByDefault(settings.autocorrectStrength)
+        resolver.setAutocorrectActionByDefault(settings.autocorrectBaseAction)
         resolver.setEmojiByDefault(settings.emoji.enabled)
         arbiter = DefaultAcceptanceArbiter(bindings: settings.bindings)
 
@@ -276,6 +276,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
         }
         learningPane.readOnlyProvider = { await learning.isReadOnly }
+        learningPane.keyDamagedProvider = { await learning.isKeyDamaged }
         learningPane.listProvider = { await learning.entries() }
         learningPane.renameEntry = { id, text in try await learning.rename(id: id, to: text) }
         learningPane.deleteEntry = { id in try await learning.delete(id: id) }
@@ -304,6 +305,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             setEditableFocus: { [keyboard] on in keyboard.setEditableFocus(on) },
             screen: screen,
             requestFreshContext: { focus.noteTypingActivity() },
+            requestForcedContext: { focus.requestFreshRead() },
             learning: learning,
             clipboard: ClipboardContextController(settings: { store.current() }, policies: resolver),
             corrections: { [models] in
@@ -329,6 +331,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 .appendingPathComponent("Hunch/typed-anchors.json")),
             onBlocked: { [weak self] reason, _ in self?.noteBlocked(reason) },
             styleTag: { [styleTag] names, caret in styleTag.show(names, caret: caret) })
+        inserter.landingCheck = { [weak coordinator] text in coordinator?.pasteLanding(text) ?? { true } }
         coordinator.autocorrect = makeAutocorrectFollowUp(focus: focus, learning: learning)
         places.setAddsAutomatically(settings.addAppsAutomatically)
         coordinator.newAppChip.hooks = NewAppChipController.Hooks(
@@ -557,6 +560,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             replied = true
             sender.reply(toApplicationShouldTerminate: true)
         }
+        conversation?.appWillQuit()
         let learning = self.learning
         let host = models.host
         Task {
@@ -632,6 +636,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         resolver.setMidLineByDefault(next.midLineByDefault)
         resolver.setAutocorrectByDefault(next.autocorrectEnabled)
         resolver.setAutocorrectStrengthByDefault(next.autocorrectStrength)
+        resolver.setAutocorrectActionByDefault(next.autocorrectBaseAction)
         resolver.setEmojiByDefault(next.emoji.enabled)
         // Every category's source and endpoint (unchanged slots are left alone).
         router.apply(settings: next)
@@ -1201,6 +1206,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             Task { @MainActor [weak self] in for await command in commands { self?.handle(command) } },
         ]
         refreshMenu()
+        // Links that arrived before the permissions were ready.
+        runPendingURLs()
     }
 
     /// Called on every blocked focus (clicks on non-text elements too): refreshes the menu only
@@ -1216,7 +1223,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         secureInputBlocked = blocked
         secureInputOwnerPID = ownerPID
         refreshMenu()
-        runPendingURLs()
     }
 
     private func handle(_ command: InputCommand) {
@@ -1258,7 +1264,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
-    /// Autocorrect catch-up and "Apply Corrections Automatically", wired to the focus tracker (checked selections
+    /// Autocorrect catch-up, automatic fixes and underlined words, wired to the focus tracker (checked selections
     /// and reads), the keyboard monitor (holding keys, the shortcut, Backspace undo) and the overlay.
     private func makeAutocorrectFollowUp(focus: AXFocusTracker, learning: LearningController) -> AutocorrectFollowUp {
         func step(_ failure: CaretSelection.Failure) -> AutocorrectFollowUp.AXStepFailure {
@@ -1268,7 +1274,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             default: .refused
             }
         }
-        let keyboard = self.keyboard, inserter = self.inserter, wordFlash = self.wordFlash, store = self.store
+        let keyboard = self.keyboard, inserter = self.inserter, store = self.store
         var hooks = AutocorrectFollowUp.Hooks()
         hooks.setCatchUpWaiting = { keyboard.setCatchUpWaiting($0) }
         hooks.armBackspaceUndo = { keyboard.armBackspaceUndo($0, doubleTapMilliseconds: $1, followUps: $2) }
@@ -1298,25 +1304,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
             return ok
         }
-        hooks.flash = { wordFlash.flash($0) }
         let fixMarks = self.fixMarks
+        hooks.pulse = { fixMarks.pulse($0, tone: $1) }
         hooks.setRevertWaiting = { keyboard.setRevertWaiting($0) }
         hooks.showFixMarks = { fixMarks.show($0) }
-        // Keys typed into the menu itself are seen by the monitor too: they don't close it.
-        hooks.dismissFixOffer = { if fixMarks.isOffering, !fixMarks.isEditing { fixMarks.dismissOffer() } }
-        hooks.ensureFrontmost = { app in
-            func front() -> pid_t? { NSWorkspace.shared.frontmostApplication?.processIdentifier }
-            if front() == app.pid { return true }
-            SuggestionCoordinator.perf("autocorrect revert: frontmost is "
-                + "\(NSWorkspace.shared.frontmostApplication?.bundleIdentifier ?? "none"), activating \(app.bundleID)")
-            NSRunningApplication(processIdentifier: app.pid)?.activate()
-            let deadline = ContinuousClock.now + .milliseconds(800)
-            while ContinuousClock.now < deadline {
-                try? await Task.sleep(for: .milliseconds(40))
-                if front() == app.pid { return true }
-            }
-            return false
-        }
+        hooks.dismissFixOffer = { if fixMarks.isOffering { fixMarks.dismissOffer() } }
+        hooks.isOfferingFix = { fixMarks.isOffering }
+        hooks.visibleArea = { await focus.visibleArea(field: $0) }
         hooks.wordBounds = { field, textToCaret, word in
             await focus.wordBoundsBehindCaret(field: field, textToCaret: textToCaret, word: word)
         }
@@ -1326,21 +1320,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
             return false
         }
-        var menuHadKeyboard = false
         fixMarks.choicesFor = { [weak self] id in self?.coordinator.fixChoices(id: id) }
-        fixMarks.onMenuKeyboard = { focus.setLendingFocus($0) }
-        fixMarks.onMenuClosed = {
-            // The menu took the keyboard without activating Hunch: hand it back to the host.
-            menuHadKeyboard = true
-            if let front = NSWorkspace.shared.frontmostApplication,
-               front.processIdentifier != ProcessInfo.processInfo.processIdentifier {
-                front.activate()
-            }
-        }
-        fixMarks.onChoose = { [weak self] id, word in
-            self?.coordinator.changeMarkedFix(id: id, to: word, settle: menuHadKeyboard)
-            menuHadKeyboard = false
-        }
+        fixMarks.onOpened = { [weak self] in self?.coordinator.fixBubbleOpened() }
+        fixMarks.isTracked = { [weak self] id in self?.coordinator.autocorrect?.isTracked(id: id) ?? false }
+        fixMarks.onScrolled = { [weak self] in self?.coordinator.fixMarksScrolled() }
+        fixMarks.onChoose = { [weak self] id, word in self?.coordinator.changeMarkedFix(id: id, to: word) }
         return AutocorrectFollowUp(hooks: hooks, inserter: inserter, learning: learning, settings: { store.current() })
     }
 

@@ -46,9 +46,6 @@ public final class AXFocusTracker: FocusTracking, @unchecked Sendable {
     // Guarded by `lock`.
     private let lock = NSLock()
     private var pauseReasons: Set<PauseReason> = []
-    /// A small panel of this app has the keyboard for a moment (the menu under a fixed word): its
-    /// own text field being focused is not "focus left the field".
-    private var lendingFocus = false
     /// A Write for me or direct prompt panel is open: its own text boxes are read like any field.
     private var ownInputsOpen = false
     private var lastActivity: ContinuousClock.Instant = .now
@@ -155,6 +152,13 @@ public final class AXFocusTracker: FocusTracking, @unchecked Sendable {
         }
     }
 
+    /// A read of the focused field right away, delivered even when the field is unchanged since the
+    /// last event (a plain `noteTypingActivity` read of an unchanged field is deduplicated away).
+    public func requestFreshRead() {
+        _ = noteActivity()
+        performOnEngine { $0.forceFreshRead() }
+    }
+
     /// Re-runs the system stage and the element stage (metadata only, never text) for the element
     /// that is focused RIGHT NOW, on the AX thread. Returns a fresh pass only if focus is still on
     /// `field` and both stages allow; nil if tracking is stopped or paused, focus moved, a gate
@@ -257,6 +261,12 @@ public final class AXFocusTracker: FocusTracking, @unchecked Sendable {
         } ?? .failure(.focusMoved)
     }
 
+    /// The part of `field` that shows on screen (AppKit coordinates): its frame inside the scroll areas
+    /// around it. Nil when the host gives no frame.
+    public func visibleArea(field: FieldID, timeout: Duration = .milliseconds(200)) async -> CGRect? {
+        await onAXThread(timeout: timeout, fallback: nil) { engine in engine.visibleArea(field: field) } ?? nil
+    }
+
     /// Runs `body` on the AX thread; `fallback` after `timeout`, nil when tracking is stopped or paused.
     private func onAXThread<Value: Sendable>(timeout: Duration, fallback: Value,
                                              _ body: @escaping @Sendable (FocusEngine) -> Value) async -> Value? {
@@ -285,7 +295,6 @@ public final class AXFocusTracker: FocusTracking, @unchecked Sendable {
     }
 
     var isPaused: Bool { lock.withLock { !pauseReasons.isEmpty } }
-    var isLendingFocus: Bool { lock.withLock { lendingFocus } }
     var isOwnInputsOpen: Bool { lock.withLock { ownInputsOpen } }
 
     /// On while a Write for me or direct prompt panel is open: a focused element of this app whose
@@ -297,14 +306,6 @@ public final class AXFocusTracker: FocusTracking, @unchecked Sendable {
         performOnEngine { $0.frontmostChanged() }
     }
 
-    /// On while one of this app's panels holds the keyboard without activating it (the host stays
-    /// frontmost): reads that find this app's own element focused are skipped instead of reporting
-    /// the field as left, so the field and its fixes are still there when the panel closes and the
-    /// host gets the keyboard back. Nothing is read or changed meanwhile.
-    public func setLendingFocus(_ on: Bool) {
-        lock.withLock { lendingFocus = on }
-        if !on { _ = noteActivity() }
-    }
     var timeSinceActivity: Duration { lock.withLock { ContinuousClock.now - lastActivity } }
     var currentFrontmost: AppIdentity? { lock.withLock { frontmost } }
 

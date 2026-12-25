@@ -56,6 +56,14 @@ import Testing
 
     // MARK: After the wait timed out
 
+    @Test func aTextStillChangingIsNotPutBack() {
+        var settling = TailReplaceRecovery.Settling()
+        let reads = [("see you ", 0), ("see you ", 0.3), ("see you tom", 0.45), ("see you tom", 0.8), ("see you tom", 0.9)]
+        let settled = reads.map { settling.isSettled($0.0, at: $0.1) }
+        // The host was still typing at 0.45: the wait starts over.
+        #expect(settled == [false, false, false, false, true])
+    }
+
     @Test func timeoutLandedLate() {
         #expect(TailReplaceRecovery.afterTimeout(original: original, deleted: "tommorow", typed: "tomorrow",
                                                  expected: "see you tomorrow", now: "see you tomorrow") == .landed)

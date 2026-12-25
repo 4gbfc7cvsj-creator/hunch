@@ -285,6 +285,14 @@ private func tempURL() -> URL {
     #expect(JSONSettingsStore.decodeTolerant(Data(old.utf8))?.autocorrectCapitalization == true)
 }
 
+@Test func olderFileKeepsItsAutocorrectChoice() {
+    func action(_ json: String) -> AutocorrectAction? { JSONSettingsStore.decodeTolerant(Data(json.utf8))?.autocorrectAction }
+    #expect(action(#"{"autocorrectFixAutomatically":true}"#) == .fix)
+    #expect(action(#"{"autocorrectFixAutomatically":false}"#) == .show)
+    #expect(action(#"{"autocorrectFixAutomatically":true,"autocorrectAction":"underline"}"#) == .underline)
+    #expect(action("{}") == .show)
+}
+
 @Test func olderFileLeavesChatShorthandOn() {
     let old = #"{"enabled":true,"autocorrectFixAutomatically":true}"#
     #expect(JSONSettingsStore.decodeTolerant(Data(old.utf8))?.autocorrectLeaveChatShorthand == true)

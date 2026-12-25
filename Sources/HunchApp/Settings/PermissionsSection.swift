@@ -128,7 +128,7 @@ extension PermissionsModel {
                     + "the cursor is read on this Mac and the image is thrown away at once; a short passage is kept in "
                     + "memory for the current field. A small strip of your typed text is also measured to match the "
                     + "suggestion\u{2019}s size."
-                : "Allowed, but Screen Awareness is off: only a small strip of your typed text is measured to match "
+                : "Allowed, but Screen awareness is off: only a small strip of your typed text is measured to match "
                     + "the suggestion\u{2019}s size, then thrown away."
         } else {
             screen = "Not allowed: Hunch doesn\u{2019}t capture the screen, and sizes suggestions from what the app reports."

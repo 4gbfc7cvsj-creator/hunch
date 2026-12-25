@@ -151,6 +151,10 @@ public struct DecodeConfig: Codable, Sendable, Equatable {
     /// Split floor: mid-word (the caret ends a partial word), this replaces `minMeanLogProb`, only
     /// as a safety net against garbage. Not for suggestions with CJK text. nil = `minMeanLogProb`.
     public var midWordMinMeanLogProb: Float?
+    /// Stop writing as soon as the first token fails `wordStartMinFirstLogProb`: the finished suggestion
+    /// would be hidden anyway, so the rest is wasted work. Set per request by the engine (off for Chinese,
+    /// Japanese and Korean text, which that floor doesn't apply to); never saved.
+    public var stopsAtUnsureStart = false
     public var stopAtSentenceEnd: Bool
     public var stopAtComma: Bool
     public var allowNewline: Bool

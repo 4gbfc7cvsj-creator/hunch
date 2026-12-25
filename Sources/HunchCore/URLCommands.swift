@@ -112,7 +112,7 @@ public enum HunchURLCommand {
     public enum OverrideField: String, Sendable, CaseIterable {
         case enabled, secureExcluded, insertion, tabAcceptEnabled, midLineEnabled, overlay, engineOverride
         case wakeChromiumAX, omitSurfaceContext, screenContextAllowed, learningAllowed, personalInfoAllowed
-        case autocorrectEnabled, autocorrectStrength, fixAutomaticallyAllowed, autoCapitalizationAllowed
+        case autocorrectEnabled, autocorrectStrength, autocorrectAction, fixAutomaticallyAllowed, autoCapitalizationAllowed
         case fixesPunctuation, fixConfusedWordsAllowed, fixesQuotes, leavesChatShorthand, appliesTextReplacements
         case emoticonEmojiEnabled, emojiSearchEnabled, macrosEnabled, smartQuotesEnabled, excludeSearchFields, suggestedRepliesAllowed
         case nonBreakingSpaces, spaceAsKeyEvent, backspaceAfterPaste, greySuggestionColorEnabled
@@ -125,6 +125,7 @@ public enum HunchURLCommand {
         case overlay(OverlayPreference)
         case engine(EngineKind)
         case strength(AutocorrectStrength)
+        case action(AutocorrectAction)
         case length(LengthPreset)
         case shellMode(ShellCommandMode)
         case writeShape(WriteShape)
@@ -140,6 +141,7 @@ public enum HunchURLCommand {
             case .overlay(let o): o.rawValue
             case .engine(let e): e.rawValue
             case .strength(let s): s.rawValue
+            case .action(let a): a.rawValue
             case .length(let l): l.rawValue
             case .shellMode(let m): m.rawValue
             case .writeShape(let w): w.rawValue
@@ -180,7 +182,8 @@ public enum HunchURLCommand {
             case (.personalInfoAllowed, .bool(let b)): patch.personalInfoAllowed = b
             case (.autocorrectEnabled, .bool(let b)): patch.autocorrectEnabled = b
             case (.autocorrectStrength, .strength(let s)): patch.autocorrectStrength = s
-            case (.fixAutomaticallyAllowed, .bool(let b)): patch.fixAutomaticallyAllowed = b
+            case (.autocorrectAction, .action(let a)): patch.autocorrectAction = a; patch.fixAutomaticallyAllowed = nil
+            case (.fixAutomaticallyAllowed, .bool(let b)): patch.fixAutomaticallyAllowed = b; patch.autocorrectAction = nil
             case (.autoCapitalizationAllowed, .bool(let b)): patch.autoCapitalizationAllowed = b
             case (.fixesPunctuation, .bool(let b)): patch.fixesPunctuation = b
             case (.fixConfusedWordsAllowed, .bool(let b)): patch.fixConfusedWordsAllowed = b
@@ -224,6 +227,7 @@ public enum HunchURLCommand {
             case .personalInfoAllowed: patch.personalInfoAllowed = nil
             case .autocorrectEnabled: patch.autocorrectEnabled = nil
             case .autocorrectStrength: patch.autocorrectStrength = nil
+            case .autocorrectAction: patch.autocorrectAction = nil; patch.fixAutomaticallyAllowed = nil
             case .fixAutomaticallyAllowed: patch.fixAutomaticallyAllowed = nil
             case .autoCapitalizationAllowed: patch.autoCapitalizationAllowed = nil
             case .fixesPunctuation: patch.fixesPunctuation = nil
@@ -495,6 +499,7 @@ public enum HunchURLCommand {
         let value: OverrideValue
         switch field {
         case .autocorrectStrength: value = .strength(try choice(AutocorrectStrength.self))
+        case .autocorrectAction: value = .action(try choice(AutocorrectAction.self))
         case .length: value = .length(try choice(LengthPreset.self))
         case .shellCommandMode: value = .shellMode(try choice(ShellCommandMode.self))
         // `paragraph` is no longer offered and reads as Default.

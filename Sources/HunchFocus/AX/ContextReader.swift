@@ -100,6 +100,8 @@ public final class ContextReader: ContextReading {
     private var lastProbe: ProbeCache?
     private var lastRead: ReadSnapshot?
     private var hostCache: (field: FieldID, host: String?)?
+    /// Walks to the web area cut short by a timeout, for the current field.
+    private var hostTimeouts = 0
     /// Window title per field, re-read every few seconds (switching chats can keep the same field).
     private var titleCache: (field: FieldID, title: String?, at: ContinuousClock.Instant)?
     /// Terminal title kind per field for Automatic mode, re-read every second (starting `claude`
@@ -676,7 +678,9 @@ public final class ContextReader: ContextReading {
     // MARK: Helpers used by the tracker
 
     /// Host of the enclosing web area's `AXURL`, cached per field. URL metadata, not field text;
-    /// the tracker uses it to resolve domain policy before the element gate.
+    /// the tracker uses it to resolve domain policy before the element gate. A walk cut short by a
+    /// timeout (`client.sawTimeout`) says nothing about the site: it is not remembered, and the caller
+    /// must not read the field on it, or a site that is off would count as on.
     func webHost(for element: AXUIElement, field: FieldID) -> String? {
         if let cached = hostCache, cached.field == field { return cached.host }
         var host: String?
@@ -700,7 +704,12 @@ public final class ContextReader: ContextReading {
             current = client.element(node, AXName.parent)
             depth += 1
         }
-        hostCache = (field, host)
+        if WebHostMemory.remembers(host: host, timedOut: client.sawTimeout, earlierTimeouts: hostTimeouts,
+                                   isBrowser: Seeds.browsers.contains(appIdentity(for: field.pid).bundleID)) {
+            hostCache = (field, host)
+        } else {
+            hostTimeouts += 1
+        }
         return host
     }
 
@@ -741,6 +750,7 @@ public final class ContextReader: ContextReading {
         lastProbe = nil
         lastRead = nil
         hostCache = nil
+        hostTimeouts = 0
         titleCache = nil
         terminalKindCache = nil
         fontCache = nil

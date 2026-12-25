@@ -738,7 +738,7 @@ private func detectWithRates(_ before: String, allowed: Bool? = true, rates: Cur
     }
 
     @Test func rejectsWhatIsntOne() {
-        #expect(MacroCurrency.parse("usd to twd") == nil)
+        #expect(MacroCurrency.parse("lak to twd") == nil)   // no amount: only for well-known currencies
         #expect(MacroCurrency.parse("100 usd to usd") == nil)
         #expect(MacroCurrency.parse("100 btc to usd") == nil)   // no crypto
         #expect(MacroCurrency.parse("100 xyz to usd") == nil)

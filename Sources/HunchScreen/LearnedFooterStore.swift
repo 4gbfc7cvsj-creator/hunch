@@ -32,9 +32,8 @@ public final class LearnedFooterStore {
            let decoded = try? JSONDecoder().decode([String: [String: [UInt64]]].self, from: data) {
             savedCounts = decoded
         }
-        guard let fileURL, let data = try? Data(contentsOf: fileURL),
-              let decoded = try? JSONDecoder().decode([String: [Entry]].self, from: data) else { return }
-        saved = decoded
+        guard let fileURL else { return }
+        saved = SafeLoad.json(LenientDictionary<LenientArray<Entry>>.self, at: fileURL)?.values.mapValues(\.values) ?? [:]
     }
 
     public func units(app: String) -> [LearnedFooters.Unit] { (saved[app] ?? []).map(\.unit) }
@@ -81,6 +80,7 @@ public final class LearnedFooterStore {
             savedCounts = [:]
             writeCounts()
         }
+        if let fileURL { try? SafeLoad.removeCopies(of: fileURL) }
         guard !saved.isEmpty else { return }
         saved = [:]
         write()

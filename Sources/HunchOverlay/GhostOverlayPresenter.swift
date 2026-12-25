@@ -49,6 +49,32 @@ private final class GhostView: NSView {
     var pawSize: CGFloat = 7
     /// Imprint: how far the pressed-in highlight sits below a letter (points).
     var insetOffset: CGFloat = 0.8
+    /// Glitch: the frame showing (nil = the text stands still), and its look.
+    var glitch: GlitchFrame?
+    var glitchLook: GlitchLook?
+    /// Letters at the front that had settled before more words streamed in: left out of the glitch.
+    var glitchFrom = 0
+    /// Scene: what's playing, and how far it is; it draws the text instead of all of the above.
+    var scene: Scene?
+
+    struct Scene {
+        var timeline: SceneTimeline
+        var recipe: PopInRecipe
+        var elapsed: TimeInterval
+        var look: SceneRenderer.Look
+    }
+
+    struct GlitchLook {
+        /// The text's color while it glitches; it turns into `color` as it settles.
+        var text: NSColor
+        var glitch: NSColor
+        var hot: NSColor
+        /// The lasting edge's offset (points; 0 = none).
+        var edge: CGFloat
+        var unit: CGFloat
+        /// Room around the view that torn slices and the halo may use.
+        var margin: CGFloat
+    }
 
     override var isFlipped: Bool { false }
     override var isOpaque: Bool { false }
@@ -91,6 +117,149 @@ private final class GhostView: NSView {
             NSAttributedString(string: text, attributes: [.font: font, .kern: kern, .foregroundColor: color]))
         context.textMatrix = .identity
         let origin = CGPoint(x: inset + nudge.x, y: Self.padding - font.descender + nudge.y)
+        if let scene {
+            SceneRenderer.draw(scene.timeline, recipe: scene.recipe, elapsed: scene.elapsed, look: scene.look,
+                               font: font, kern: kern, origin: origin, in: context)
+        } else if let glitch, let look = glitchLook {
+            drawGlitch(glitch, look: look, line: line, origin: origin, in: context)
+        } else {
+            drawSettled(line, origin: origin, in: context)
+        }
+    }
+
+    /// The text standing still (or in its per-letter effects), over Glitch's lasting edge.
+    private func drawSettled(_ line: CTLine, origin: CGPoint, in context: CGContext) {
+        guard let look = glitchLook, look.edge > 0 else {
+            drawText(line, origin: origin, in: context)
+            return
+        }
+        // The edge shows only beside the letters: what the see-through text would cover is cut out.
+        let ink = color, kept = scrambleColor
+        context.beginTransparencyLayer(auxiliaryInfo: nil)
+        color = look.glitch.withAlphaComponent(ink.alphaComponent * 0.8)
+        scrambleColor = nil
+        drawText(plainLine(color), origin: CGPoint(x: origin.x + look.edge, y: origin.y - look.edge), in: context)
+        context.setBlendMode(.destinationOut)
+        color = .black
+        drawText(plainLine(color), origin: origin, in: context)
+        context.setBlendMode(.normal)
+        color = ink
+        scrambleColor = kept
+        drawText(line, origin: origin, in: context)
+        context.endTransparencyLayer()
+    }
+
+    private func plainLine(_ color: NSColor) -> CTLine {
+        CTLineCreateWithAttributedString(
+            NSAttributedString(string: text, attributes: [.font: font, .kern: kern, .foregroundColor: color]))
+    }
+
+    /// One frame of Glitch: each layer is the whole line in one color, drawn once and then placed slice
+    /// by slice.
+    private func drawGlitch(_ frame: GlitchFrame, look: GlitchLook, line: CTLine, origin: CGPoint, in context: CGContext) {
+        let area = bounds.insetBy(dx: -look.margin, dy: -look.margin)
+        let end = origin.x + CGFloat(CTLineGetTypographicBounds(line, nil, nil, nil))
+        let utf16 = String(text.prefix(glitchFrom)).utf16.count
+        let start = glitchFrom > 0 ? origin.x + CTLineGetOffsetForStringIndex(line, utf16, nil) : origin.x
+        if glitchFrom > 0 {
+            context.saveGState()
+            context.clip(to: CGRect(x: area.minX, y: area.minY, width: start - area.minX, height: area.height))
+            drawSettled(line, origin: origin, in: context)
+            context.restoreGState()
+        }
+        let scale = max(1, abs(context.convertToDeviceSpace(CGSize(width: 1, height: 1)).width))
+        let top = origin.y + font.pointSize * GlitchFrame.boxTop, height = font.pointSize * GlitchFrame.boxHeight
+        let strength = color.alphaComponent
+        func ink(_ i: GlitchFrame.Ink) -> NSColor {
+            switch i {
+            case .text:
+                (look.text.blended(withFraction: 1 - frame.vivid, of: color.withAlphaComponent(1)) ?? look.text)
+                    .withAlphaComponent(strength + (max(0.85, strength) - strength) * frame.vivid)
+            case .glitch: look.glitch.withAlphaComponent(max(0.85, strength))
+            case .hot: look.hot
+            }
+        }
+        context.saveGState()
+        if glitchFrom > 0 {
+            context.clip(to: CGRect(x: start, y: area.minY, width: area.maxX - start, height: area.height))
+        }
+        // Together, so see-through text can cut out what's under it: yellow over cyan would turn green.
+        context.beginTransparencyLayer(auxiliaryInfo: nil)
+        for layer in frame.layers {
+            guard let (letters, image) = glitchImages(ink(layer.ink), glow: CGFloat(layer.glow) * look.unit,
+                                          halo: ink(layer.halo), origin: origin, area: area, scale: scale) else { continue }
+            for s in layer.slices {
+                context.saveGState()
+                // The outer slices reach the edge of the area, so the halo isn't cut off there.
+                // Cut on whole pixels, or neighbors show a seam.
+                func cut(_ at: Double) -> CGFloat { ((top - height * CGFloat(at)) * scale).rounded() / scale }
+                let hi = s.from <= 0 ? area.maxY : cut(s.from)
+                let lo = s.to >= 1 ? area.minY : cut(s.to)
+                context.clip(to: CGRect(x: area.minX, y: lo, width: area.width, height: hi - lo))
+                let place = CGRect(x: area.minX + CGFloat(s.dx) * look.unit, y: area.minY,
+                                   width: CGFloat(image.width) / scale, height: CGFloat(image.height) / scale)
+                if layer.ink == .text {
+                    context.setBlendMode(.destinationOut)
+                    context.draw(letters, in: place)
+                    context.setBlendMode(.normal)
+                }
+                context.setAlpha(CGFloat(layer.alpha))
+                context.draw(image, in: place)
+                context.restoreGState()
+            }
+        }
+        context.endTransparencyLayer()
+        for s in frame.streaks {
+            context.setFillColor(ink(s.ink).withAlphaComponent(s.alpha).cgColor)
+            context.fill(CGRect(x: start + (end - start) * CGFloat(s.x), y: top - height * CGFloat(s.y),
+                                width: CGFloat(s.length) * look.unit, height: max(1, 0.7 * look.unit)))
+        }
+        context.restoreGState()
+    }
+
+    /// The line (with whatever per-letter effects are on) in one color: opaque, and at `ink`'s own
+    /// strength with its halo around it.
+    private func glitchImages(_ ink: NSColor, glow: CGFloat, halo: NSColor, origin: CGPoint,
+                             area: CGRect, scale: CGFloat) -> (letters: CGImage, lit: CGImage)? {
+        func bitmap() -> CGContext? {
+            let c = CGContext(data: nil, width: Int((area.width * scale).rounded(.up)),
+                              height: Int((area.height * scale).rounded(.up)), bitsPerComponent: 8, bytesPerRow: 0,
+                              space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                              bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+            c?.scaleBy(x: scale, y: scale)
+            c?.translateBy(x: -area.minX, y: -area.minY)
+            return c
+        }
+        guard let letters = bitmap(), let out = bitmap() else { return nil }
+        let kept = (color, scrambleColor)
+        color = .black
+        scrambleColor = nil
+        drawText(plainLine(.black), origin: origin, in: letters)
+        (color, scrambleColor) = kept
+        letters.setBlendMode(.sourceAtop)
+        letters.setFillColor(ink.withAlphaComponent(1).cgColor)
+        letters.fill(area)
+        guard let image = letters.makeImage() else { return nil }
+        // The bitmap is a whole number of pixels, a hair larger than `area`: draw it back at that size.
+        let full = CGRect(x: area.minX, y: area.minY, width: CGFloat(image.width) / scale, height: CGFloat(image.height) / scale)
+        if glow > 0.2 {
+            out.saveGState()
+            // A bitmap's shadows are measured in pixels.
+            out.setShadow(offset: .zero, blur: glow * scale, color: halo.withAlphaComponent(1).cgColor)
+            out.draw(image, in: full)
+            out.restoreGState()
+            // The halo goes around the letters, not under them.
+            out.setBlendMode(.destinationOut)
+            out.draw(image, in: full)
+            out.setBlendMode(.normal)
+        }
+        out.setAlpha(ink.alphaComponent)
+        out.draw(image, in: full)
+        return out.makeImage().map { (image, $0) }
+    }
+
+    /// The text itself: plain, or letter by letter while a per-letter effect runs.
+    private func drawText(_ line: CTLine, origin: CGPoint, in context: CGContext) {
         guard let decode, decode.count == text.count else {
             context.textPosition = origin
             CTLineDraw(line, context)
@@ -536,6 +705,9 @@ public final class GhostOverlayPresenter: GhostPresenting {
         view.color = presentation.blurred ? heldBackColor(textColor: hint?.textColor, tweaks: tweaks)
             : colorOverride ?? ghostColor(textColor: hint?.textColor, tweaks: tweaks)
         view.text = shown
+        glitchField = hint?.textColor ?? colorOverride?.usingColorSpace(.sRGB).map {
+            RGBAColor(red: $0.redComponent, green: $0.greenComponent, blue: $0.blueComponent)
+        }
         var frame = CGRect(x: x, y: y, width: GhostView.width(shown, font, kern: kern), height: lineHeight)
         // Room for the placeholder's blur on every side, so it fades out instead of being cut off.
         frame = frame.insetBy(dx: -blurMargin, dy: -blurMargin)
@@ -569,7 +741,7 @@ public final class GhostOverlayPresenter: GhostPresenting {
         frame.origin = snapped
         frame.size.width += 1
         frame.size.height += 1
-        let recipe = PopIn.effective((tweaks.appearance ?? appearance).currentRecipe,
+        let recipe = PopIn.effective(tweaks.look(main: appearance).currentRecipe,
                                      reduceMotion: NSWorkspace.shared.accessibilityDisplayShouldReduceMotion)
         // Movement scales with the text so it reads the same at 11 and 24 pt.
         let unit = Double(max(0.8, min(2, font.pointSize / 13)))
@@ -658,6 +830,8 @@ public final class GhostOverlayPresenter: GhostPresenting {
                 runDecodeTimer()
                 decodeTick()
             }
+            continueGlitch(shift: shift, resumeFrom: resumeFrom)
+            continueScene(shift: shift)
             if var plan = particlePlan {
                 if let shift {
                     plan.shift += shift
@@ -686,6 +860,8 @@ public final class GhostOverlayPresenter: GhostPresenting {
         // Nothing to animate while hidden; a quick redraw carries on from the clock, not the timer.
         decodeTimer?.invalidate()
         decodeTimer = nil
+        stopGlitchTimer()
+        stopSceneTimer()
         particles.pauseTrickle()
         if isShown {
             isShown = false
@@ -773,7 +949,7 @@ public final class GhostOverlayPresenter: GhostPresenting {
     /// The effect's own color at the suggestion's opacity, else the ordinary suggestion color.
     private func heldBackColor(textColor: RGBAColor?, tweaks: GhostTweaks) -> NSColor {
         let plain = ghostColor(textColor: textColor, tweaks: tweaks)
-        guard let c = (tweaks.appearance ?? appearance).signatureColor else { return plain }
+        guard let c = tweaks.look(main: appearance).signatureColor(onLight: Self.onLight(textColor)) else { return plain }
         return NSColor(srgbRed: c.red, green: c.green, blue: c.blue, alpha: max(0.6, plain.alphaComponent))
     }
 
@@ -795,6 +971,8 @@ public final class GhostOverlayPresenter: GhostPresenting {
         view.poses = []
         view.paws = []
         view.scrambleColor = nil
+        endGlitch()
+        endScene()
         let begin = CACurrentMediaTime() + look.delayMs / 1000
         if look.widestBlur > 0, let blur = CIFilter(name: "CIGaussianBlur") {
             blur.name = "blur"
@@ -830,15 +1008,22 @@ public final class GhostOverlayPresenter: GhostPresenting {
 
     /// The ghost color from the app's own look, else Settings → Appearance (mirror mode uses it too).
     func ghostColor(textColor: RGBAColor?, tweaks: GhostTweaks) -> NSColor {
-        let appearance = tweaks.appearance ?? self.appearance
+        let appearance = tweaks.look(main: self.appearance)
         let greyForced = tweaks.greyForced
         let accent = NSColor.controlAccentColor.usingColorSpace(.sRGB)
         let c = PopIn.color(choice: appearance.color, opacity: appearance.clampedOpacity, textColor: textColor,
                             greyForced: greyForced,
                             accent: RGBAColor(red: accent?.redComponent ?? 0, green: accent?.greenComponent ?? 0.48,
                                               blue: accent?.blueComponent ?? 1),
-                            custom: appearance.customColor.rgba, effect: appearance.effectColor?.rgba)
+                            custom: appearance.customColor.rgba, effect: appearance.effectColor(onLight: Self.onLight(textColor))?.rgba,
+                            effectOpacity: appearance.effectOpacity)
         return NSColor(srgbRed: c.red, green: c.green, blue: c.blue, alpha: c.alpha)
+    }
+
+    /// Whether the field is light: its text is dark. Without a text color, the system's appearance says.
+    static func onLight(_ textColor: RGBAColor?) -> Bool {
+        if let c = textColor { return 0.2126 * c.red + 0.7152 * c.green + 0.0722 * c.blue < 0.5 }
+        return NSApp?.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) != .darkAqua
     }
 
     // MARK: Pop-in
@@ -855,6 +1040,8 @@ public final class GhostOverlayPresenter: GhostPresenting {
         lastDecoding = nil
         pawWalk = nil
         view.paws = []
+        endGlitch()
+        endScene()
         particlePlan = nil
         particles.stopTrickle()
         blurToken = nil
@@ -918,6 +1105,7 @@ public final class GhostOverlayPresenter: GhostPresenting {
             }
         }
         if PopIn.isPerLetter(r) { startDecode(r, unit: unit) }
+        if r.sceneOn { startScene(r, unit: unit) } else if r.glitchOn { startGlitch(r, unit: unit) }
         if r.particlesOn { startParticles(r, unit: unit) }
         if r.typewriterOn {
             startTypewriter(on: layer, textStart: textStart,
@@ -1140,6 +1328,156 @@ public final class GhostOverlayPresenter: GhostPresenting {
         view.needsDisplay = true
     }
 
+    // MARK: Glitch
+
+    /// Glitch's clock for the current suggestion, kept after the text settles for the later tear.
+    private struct Glitching {
+        var start: Date
+        var recipe: PopInRecipe
+        /// Letters at the front that had settled before more words streamed in.
+        var from = 0
+    }
+
+    private var glitching: Glitching?
+    /// Redraws while something moves; between that and the later tear, a single wake-up.
+    private var glitchTimer: Timer?
+    private var glitchField: RGBAColor?
+
+    /// For tests: whether the line is torn right now, and from which letter.
+    var glitchShowing: Int? { view.glitch == nil ? nil : view.glitchFrom }
+
+    private func startGlitch(_ r: PopInRecipe, unit: Double) {
+        view.glitchLook = Self.glitchLook(r, unit: unit, onLight: Self.onLight(glitchField), color: view.color,
+                                          edge: colorOverride == nil,
+                                          margin: view.frame.minX)
+        glitching = Glitching(start: Date(), recipe: r)
+        glitchTick()
+    }
+
+    /// `edge`: off for dictated and drafted text, which ends as the app's own.
+    fileprivate static func glitchLook(_ r: PopInRecipe, unit: Double, onLight: Bool, color: NSColor, edge: Bool,
+                                       margin: CGFloat) -> GhostView.GlitchLook {
+        func ns(_ c: StoredColor) -> NSColor { NSColor(srgbRed: c.red, green: c.green, blue: c.blue, alpha: 1) }
+        let glitch = ns(GlitchFrame.readable(r.glitchColor, onLight: onLight))
+        return GhostView.GlitchLook(
+            text: r.finalColor(onLight: onLight).map(ns) ?? color.withAlphaComponent(1), glitch: glitch,
+            hot: glitch.blended(withFraction: onLight ? 0.2 : 0.85, of: .white) ?? glitch,
+            edge: edge ? CGFloat(max(0, r.glitchEdge) * unit) : 0, unit: CGFloat(unit), margin: margin)
+    }
+
+    /// A redraw: typing through keeps the clock, words streamed in after the text settled get a glitch
+    /// of their own, and other text ends it.
+    private func continueGlitch(shift: Int?, resumeFrom: Int?) {
+        guard var g = glitching else { return }
+        guard let shift else { endGlitch(); return }
+        g.from = max(0, g.from - shift)
+        if let resumeFrom, Date().timeIntervalSince(g.start) * 1000 >= g.recipe.glitchMs {
+            g.start = Date()
+            g.from = resumeFrom
+        }
+        glitching = g
+        glitchTick()
+    }
+
+    private func glitchTick() {
+        guard let g = glitching else { return stopGlitchTimer() }
+        let elapsed = Date().timeIntervalSince(g.start)
+        view.glitch = GlitchFrame.at(elapsed, g.recipe)
+        // The later tear runs through the whole line.
+        view.glitchFrom = elapsed * 1000 < g.recipe.glitchMs ? g.from : 0
+        view.needsDisplay = true
+        stopGlitchTimer()
+        guard let wait = GlitchFrame.nextDraw(after: elapsed, g.recipe) else { return }
+        let timer = Timer(timeInterval: wait, repeats: false) { [weak self] _ in
+            MainActor.assumeIsolated { self?.glitchTick() }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        glitchTimer = timer
+    }
+
+    private func stopGlitchTimer() {
+        glitchTimer?.invalidate()
+        glitchTimer = nil
+    }
+
+    private func endGlitch() {
+        stopGlitchTimer()
+        glitching = nil
+        view.glitch = nil
+        view.glitchLook = nil
+        view.glitchFrom = 0
+    }
+
+    // MARK: Scene
+
+    /// The scene's clock for the current suggestion, kept after it ends for words that stream in later.
+    private struct Playing {
+        var start: Date
+        var recipe: PopInRecipe
+        var timeline: SceneTimeline
+        var unit: Double
+    }
+
+    private var playing: Playing?
+    private var sceneTimer: Timer?
+
+    /// For tests: the scene being drawn now, nil when the text stands plain.
+    var sceneShowing: SceneTimeline? { view.scene?.timeline }
+
+    private func startScene(_ r: PopInRecipe, unit: Double) {
+        playing = Playing(start: Date(), recipe: r, timeline: SceneTimeline(view.text, recipe: r), unit: unit)
+        sceneTick()
+    }
+
+    /// `lasting`: off for dictated and drafted text, which ends as the app's own.
+    fileprivate static func sceneLook(_ r: PopInRecipe, unit: Double, onLight: Bool, color: NSColor,
+                                      lasting: Bool) -> SceneRenderer.Look {
+        let c = color.usingColorSpace(.sRGB) ?? color
+        let rest = RGBAColor(red: c.redComponent, green: c.greenComponent, blue: c.blueComponent, alpha: c.alphaComponent)
+        var effect = r.finalColor(onLight: onLight)?.rgba ?? rest
+        effect.alpha = 1
+        return SceneRenderer.Look(effect: effect, rest: rest, onLight: onLight, keepsHalo: lasting, unit: unit)
+    }
+
+    /// A redraw: typing through keeps the clock, words streamed in play the scene on their own, and
+    /// other text ends it.
+    private func continueScene(shift: Int?) {
+        guard var p = playing else { return }
+        guard let shift else { endScene(); return }
+        p.timeline.update(view.text, shift: shift, now: Date().timeIntervalSince(p.start))
+        playing = p
+        sceneTick()
+    }
+
+    private func sceneTick() {
+        stopSceneTimer()
+        guard let p = playing else { return }
+        let elapsed = Date().timeIntervalSince(p.start)
+        let look = Self.sceneLook(p.recipe, unit: p.unit, onLight: Self.onLight(glitchField), color: view.color,
+                                  lasting: colorOverride == nil)
+        let moving = elapsed < p.timeline.end
+        view.scene = moving || SceneRenderer.staysLit(p.recipe, look)
+            ? GhostView.Scene(timeline: p.timeline, recipe: p.recipe, elapsed: elapsed, look: look) : nil
+        view.needsDisplay = true
+        guard moving else { return }
+        let timer = Timer(timeInterval: 1.0 / 60, repeats: false) { [weak self] _ in
+            MainActor.assumeIsolated { self?.sceneTick() }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        sceneTimer = timer
+    }
+
+    private func stopSceneTimer() {
+        sceneTimer?.invalidate()
+        sceneTimer = nil
+    }
+
+    private func endScene() {
+        stopSceneTimer()
+        playing = nil
+        view.scene = nil
+    }
+
     // MARK: Particles
 
     private let particles = ParticleEmitter()
@@ -1346,6 +1684,18 @@ public extension GhostOverlayPresenter {
         container.wantsLayer = true
         container.layer?.backgroundColor = background.cgColor
         view.frame = CGRect(x: pad, y: pad, width: width, height: height)
+        let b = background.usingColorSpace(.sRGB) ?? .white
+        let light = 0.2126 * b.redComponent + 0.7152 * b.greenComponent + 0.0722 * b.blueComponent > 0.5
+        if r.sceneOn {
+            let look = sceneLook(r, unit: unit, onLight: light, color: color, lasting: true)
+            let timeline = SceneTimeline(text, recipe: r)
+            if elapsed < timeline.end || SceneRenderer.staysLit(r, look) {
+                view.scene = .init(timeline: timeline, recipe: r, elapsed: elapsed, look: look)
+            }
+        } else if r.glitchOn {
+            view.glitchLook = glitchLook(r, unit: unit, onLight: light, color: color, edge: true, margin: pad)
+            view.glitch = GlitchFrame.at(elapsed, r)
+        }
         container.addSubview(view)
         // A set `scale` gives the same pixels on any display (the intro video's frames); nil follows
         // the screen.

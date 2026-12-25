@@ -99,7 +99,7 @@ public final class TypedTextLocator: Sendable {
         let primaryHeight = CGDisplayBounds(CGMainDisplayID()).height
         let stripCG = CGRect(x: strip.minX, y: primaryHeight - strip.maxY, width: strip.width, height: strip.height)
         let anchorCG = CGPoint(x: anchor.x, y: primaryHeight - anchor.y)
-        guard let content = try? await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: true)
+        guard let content = await ScreenCapture.content()
         else { DrawDebugLog.note("locate skipped: no shareable content"); return nil }
         // The window on top at the field must be the host's (or ours): anything else covers the field.
         let infos = content.windows.map {
@@ -129,7 +129,7 @@ public final class TypedTextLocator: Sendable {
         config.showsCursor = false
         config.capturesAudio = false
         guard !IsSecureEventInputEnabled(),
-              let image = try? await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config),
+              let image = await ScreenCapture.image(filter, config),
               let gray = TextCalibrationProbe.grayscale(image)
         else { DrawDebugLog.note("locate skipped: capture failed"); return nil }
         return TextCalibrationProbe.CapturedStrip(image: image, gray: gray, inside: inside,

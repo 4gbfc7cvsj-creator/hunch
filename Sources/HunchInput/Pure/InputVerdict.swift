@@ -66,8 +66,10 @@ public enum ArbiterRules {
                               now: UInt64, maxAgeTicks: UInt64) -> InputVerdict {
         let ghostLive: Bool = {
             guard let snapshot, snapshot.hasGhost else { return false }
-            // A hold (no visible ghost, next suggestion pending) is owned for two thirds of the window.
-            let maxAge = snapshot.holdOnly ? maxAgeTicks / 3 * 2 : maxAgeTicks
+            // A hold (no visible ghost, next suggestion pending) is owned for two thirds of the window (1 s),
+            // or after the last word for 0.4 s: a Tab-Tab burst goes on, a separate Tab is the app's.
+            let maxAge = !snapshot.holdOnly ? maxAgeTicks
+                : snapshot.burstOnly ? maxAgeTicks / 15 * 4 : maxAgeTicks / 3 * 2
             return Freshness.isFresh(publishedAt: snapshot.publishedAt, now: now, maxAgeTicks: maxAge)
         }()
 

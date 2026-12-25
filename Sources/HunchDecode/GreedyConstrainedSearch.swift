@@ -189,6 +189,7 @@ final class SearchRun {
         var branches = try RootPlanner(run: self).roots(rootLogProbs: root)
         root = []
         if let first = branches.first, !first.text.isEmpty { onPartial(first.candidate(stop: .inProgress)) }
+        if startIsUnsure(branches) { return try finish(branches) }
 
         var buffer: [Float] = []
         while true {
@@ -204,6 +205,7 @@ final class SearchRun {
                 branches[index].pending = advance(&branches[index], logProbs: buffer)
                 if index == 0, branches[index].text != before {
                     onPartial(branches[index].candidate(stop: .inProgress))
+                    if before.isEmpty, startIsUnsure(branches) { return try finish(branches) }
                 }
             }
             let appends: [(SeqID, TokenID)] = branches.compactMap { branch in
@@ -216,6 +218,15 @@ final class SearchRun {
             for index in branches.indices { branches[index].pending = nil }
         }
         return try finish(branches)
+    }
+
+    /// `DecodeConfig.stopsAtUnsureStart`: the only branch's first token already fails the word-start floor.
+    private func startIsUnsure(_ branches: [Branch]) -> Bool {
+        guard config.stopsAtUnsureStart, branches.count == 1, let only = branches.first,
+              only.text.contains(where: { !$0.isWhitespace }) else { return false }
+        return ConfidenceFloor.firstTokenFailure(text: only.text, firstLogProb: only.spans.first?.logProb,
+                                                 midWord: ConfidenceFloor.isMidWord(requiredPrefix: required),
+                                                 config: config) != nil
     }
 
     private func finish(_ branches: [Branch]) throws -> [ScoredCandidate] {

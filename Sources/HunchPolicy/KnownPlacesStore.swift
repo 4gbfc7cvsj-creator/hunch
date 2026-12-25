@@ -44,13 +44,21 @@ public final class KnownPlacesStore: Sendable {
         /// tools see the start-off rule.
         var addsAutomatically = false
     }
-    private struct FileFormat: Codable {
+    private struct FileFormat: Encodable {
         var schemaVersion: Int
         var places: [KnownPlace]
         var removed: [PolicyKey]
         /// Removed before apps Hunch adds started off (older builds drop the field).
         var legacyRemoved: [PolicyKey]?
         /// One-time updates already run on this file (older builds drop the field).
+        var migrations: [String]?
+    }
+    /// The same file read one place at a time.
+    private struct LenientFile: Decodable {
+        var schemaVersion: Int
+        var places: LenientArray<KnownPlace>
+        var removed: LenientArray<PolicyKey>
+        var legacyRemoved: LenientArray<PolicyKey>?
         var migrations: [String]?
     }
     /// Places listed automatically before apps Hunch adds started off are marked `legacy` once.
@@ -66,19 +74,21 @@ public final class KnownPlacesStore: Sendable {
     private let state: Mutex<State>
     private let now: @Sendable () -> Date
 
-    /// `fileURL` nil keeps the list in memory (tests). Missing, unreadable, or newer-schema
-    /// files load as empty.
+    /// `fileURL` nil keeps the list in memory (tests). A missing, unreadable, or
+    /// newer-schema file loads as empty, without any place that can't be read; a copy is kept (`SafeLoad`).
     public init(fileURL: URL?, now: @escaping @Sendable () -> Date = { Date() }) {
         self.url = fileURL
         self.now = now
         var s = State()
-        if let fileURL, let data = try? Data(contentsOf: fileURL),
-           let file = try? Self.decoder.decode(FileFormat.self, from: data),
-           file.schemaVersion <= Self.schemaVersion {
-            for p in file.places { s.places[p.key] = p }
-            s.removed = Set(file.removed)
-            s.legacyRemoved = Set(file.legacyRemoved ?? []).intersection(s.removed)
-            s.migrations = Set(file.migrations ?? [])
+        if let fileURL, let file = SafeLoad.json(LenientFile.self, at: fileURL, decoder: Self.decoder) {
+            if file.schemaVersion <= Self.schemaVersion {
+                for p in file.places.values { s.places[p.key] = p }
+                s.removed = Set(file.removed.values)
+                s.legacyRemoved = Set(file.legacyRemoved?.values ?? []).intersection(s.removed)
+                s.migrations = Set(file.migrations ?? [])
+            } else if let data = try? Data(contentsOf: fileURL) {
+                SafeLoad.keepCopy(of: data, from: fileURL)
+            }
         }
         // Existing users: what was listed automatically keeps the general settings, so no app goes dark
         // on update. A new or empty list has nothing to mark.

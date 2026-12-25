@@ -1,4 +1,5 @@
 import HunchCore
+import HunchOverlay
 import Observation
 import SwiftUI
 
@@ -18,12 +19,7 @@ struct AutocorrectDemoView: View {
         Group {
             if reduceMotion, frozen == nil { staticBody } else { animatedBody }
         }
-        .frame(height: 84)
-        .frame(maxWidth: .infinity)
-        .background(RoundedRectangle(cornerRadius: 10).fill(Color(nsColor: .textBackgroundColor)))
-        .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Color.primary.opacity(0.2)))
-        .shadow(color: .black.opacity(0.06), radius: 3, y: 1)
-        .allowsHitTesting(false)
+        .demoBox(height: 84)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(accessibilityText)
     }
@@ -31,7 +27,9 @@ struct AutocorrectDemoView: View {
     private var accessibilityText: String {
         let text = AutocorrectDemo.text(AutocorrectDemo.script[1], switches)
         return switches.suggestCorrections
-            ? "Autocorrect demo: \u{201C}\(text.before)\u{201D} becomes \u{201C}\(text.after)\u{201D}."
+            ? switches.action == .underline
+                ? "Autocorrect demo: words that look wrong in \u{201C}\(text.before)\u{201D} get a dotted line; clicking one offers the fix."
+                : "Autocorrect demo: \u{201C}\(text.before)\u{201D} becomes \u{201C}\(text.after)\u{201D}."
             : "Autocorrect is off, so \u{201C}\(text.before)\u{201D} stays as typed."
     }
 
@@ -61,6 +59,8 @@ struct AutocorrectDemoView: View {
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 12)
+        // Room for the bubble above the words.
+        .padding(.top, switches.suggestCorrections && switches.action == .underline ? 26 : 0)
         .frame(maxWidth: .infinity, alignment: .topLeading)
         .task(id: switches) {
             if let frozen {
@@ -99,8 +99,10 @@ struct DemoWord: Identifiable, Equatable {
         case plain
         /// Suggest mode: the typed word struck through, the fix after it, a Tab key cap below.
         case suggesting
-        /// The fix is in. `underline`: the faint line that stays for a moment.
-        case fixed(underline: Bool)
+        /// Underline mode: a dotted line; `open`: its bubble with the fix is up.
+        case underlined(open: Bool)
+        /// The fix is in, underlined like the app does it. `pulse`: it went in just now.
+        case fixed(pulse: Bool)
     }
 
     let id: Int
@@ -124,19 +126,21 @@ private struct DemoWordView: View {
                 case .suggesting:
                     HStack(spacing: 5) {
                         Text(word.typed).strikethrough().foregroundStyle(.secondary).fixedSize()
-                        Text(word.fix).foregroundStyle(Color.accentColor).fixedSize()
+                        Text(word.fix).foregroundStyle(.secondary).fixedSize()
                     }
                     .transition(.opacity)
                     .overlay(alignment: .bottomLeading) {
                         DemoKeyCap(pressed: keyCapPressed).offset(y: 30).fixedSize()
                     }
-                case .fixed(let underline):
-                    Text(word.fix).fixedSize()
-                        .overlay(alignment: .bottom) {
-                            Rectangle().fill(Color.accentColor.opacity(0.45)).frame(height: 1.5)
-                                .offset(y: 2).opacity(underline ? 1 : 0)
+                case .underlined(let open):
+                    Text(word.typed).fixedSize()
+                        .overlay(alignment: .bottom) { DottedLine().offset(y: 2) }
+                        .overlay(alignment: .top) {
+                            if open { DemoFixBubble(text: word.fix, pressed: keyCapPressed).offset(y: -27).fixedSize() }
                         }
-                        .transition(.opacity)
+                case .fixed(let pulse):
+                    Text(word.fix).fixedSize()
+                        .overlay(alignment: .bottom) { FixMark(pulse: pulse).offset(y: 2) }
                 }
             }
             if word.spaced { Text(" ").fixedSize() }
@@ -144,8 +148,75 @@ private struct DemoWordView: View {
     }
 }
 
+/// The app's dotted line under a word it hasn't fixed.
+private struct DottedLine: View {
+    var body: some View {
+        Line().stroke(Color.accentColor.opacity(FixPulse.openStrength(increaseContrast: false)),
+                      style: StrokeStyle(lineWidth: 1.5, lineCap: .round, dash: [0.01, 3.5]))
+            .frame(height: 1.5)
+    }
+
+    private struct Line: Shape {
+        func path(in r: CGRect) -> Path {
+            Path { p in
+                p.move(to: CGPoint(x: r.minX + 1, y: r.midY))
+                p.addLine(to: CGPoint(x: r.maxX, y: r.midY))
+            }
+        }
+    }
+}
+
+/// The bubble over an underlined word, with its one guess and the button that leaves the word alone.
+private struct DemoFixBubble: View {
+    let text: String
+    let pressed: Bool
+
+    var body: some View {
+        HStack(spacing: 5) {
+            Text(text).padding(.horizontal, 6).padding(.vertical, 1)
+                .background(Capsule().fill(Color.accentColor.opacity(pressed ? 0.35 : 0)))
+            Rectangle().fill(.quaternary).frame(width: 1, height: 13)
+            Image(systemName: "xmark").font(.system(size: 9, weight: .semibold)).foregroundStyle(.secondary)
+                .padding(.trailing, 5)
+        }
+        .font(.system(size: 13))
+        .padding(.horizontal, 3)
+        .padding(.vertical, 2)
+        .background(Capsule().fill(Color(nsColor: .windowBackgroundColor)))
+        .overlay(Capsule().strokeBorder(.quaternary))
+        .compositingGroup()
+        .shadow(color: .black.opacity(0.15), radius: 3, y: 1)
+    }
+}
+
+/// The app's mark under a fixed word (`FixPulse`): the line flashes thicker and stronger, then settles
+/// into the faint underline that stays.
+private struct FixMark: View {
+    let pulse: Bool
+    /// 1 once the pulse is over.
+    @State private var progress = 0.0
+
+    private static let restHeight: CGFloat = 1.5
+
+    var body: some View {
+        ZStack {
+            Rectangle().fill(Color.accentColor.opacity(FixPulse.restStrength(increaseContrast: false)))
+                .frame(height: Self.restHeight)
+            if pulse {
+                Rectangle().fill(Color.accentColor.opacity(FixPulse.startStrength * (1 - progress)))
+                    .frame(height: Self.restHeight + FixPulse.startExtra * (1 - progress))
+            }
+        }
+        .frame(height: Self.restHeight + FixPulse.startExtra)
+        .onAppear {
+            // Ease-out cubic, as in `FixPulse.progress`.
+            withAnimation(.timingCurve(0.33, 1, 0.68, 1, duration: FixPulse.duration)) { progress = 1 }
+        }
+    }
+}
+
 /// The Tab key cap, same look as the practice box's.
-private struct DemoKeyCap: View {
+struct DemoKeyCap: View {
     let pressed: Bool
 
     var body: some View {
@@ -168,14 +239,11 @@ final class AutocorrectDemoRunner {
     private(set) var keyPressed = false
     @ObservationIgnored private var sentence = 0
     @ObservationIgnored private var nextID = 0
-    @ObservationIgnored private var fades: [Task<Void, Never>] = []
 
     /// The demo has to look like fast typing: 45 to 80 ms a key, uneven but the same on every loop.
     private static func keyDelay(_ i: Int) -> Duration { .milliseconds(45 + (i * 37) % 36) }
 
     func run(_ s: AutocorrectDemo.Switches) async {
-        fades.forEach { $0.cancel() }
-        fades = []
         words = []
         keyPressed = false
         do {
@@ -188,9 +256,7 @@ final class AutocorrectDemoRunner {
                 try await Task.sleep(for: .milliseconds(400))
                 sentence = (sentence + 1) % AutocorrectDemo.script.count
             }
-        } catch {
-            fades.forEach { $0.cancel() }
-        }
+        } catch {}
     }
 
     private func type(_ word: AutocorrectDemo.Word, id: Int, last: Bool, _ s: AutocorrectDemo.Switches) async throws {
@@ -213,27 +279,33 @@ final class AutocorrectDemoRunner {
     }
 
     private func land(slot: Int, _ s: AutocorrectDemo.Switches) async throws {
-        if s.applyAutomatically {
+        switch s.action {
+        case .underline:
             try await Task.sleep(for: .milliseconds(120))
-            withAnimation(.easeInOut(duration: 0.25)) { words[slot].state = .fixed(underline: true) }
-            let wordID = words[slot].id
-            fades.append(Task { [weak self] in
-                try? await Task.sleep(for: .seconds(1.8))
-                guard !Task.isCancelled, let self,
-                      let at = self.words.firstIndex(where: { $0.id == wordID }) else { return }
-                withAnimation(.easeOut(duration: 0.6)) { self.words[at].state = .fixed(underline: false) }
-            })
+            words[slot].state = .underlined(open: false)
+            // The first words of a sentence keep their line; a later one is picked.
+            guard words.count > 3 else { return }
+            try await Task.sleep(for: .milliseconds(500))
+            withAnimation(.easeOut(duration: 0.12)) { words[slot].state = .underlined(open: true) }
+            try await Task.sleep(for: .milliseconds(1100))
+            withAnimation(.easeOut(duration: 0.1)) { keyPressed = true }
+            try await Task.sleep(for: .milliseconds(180))
+            words[slot].state = .fixed(pulse: true)
+            keyPressed = false
+            try await Task.sleep(for: .milliseconds(250))
+        case .fix:
+            try await Task.sleep(for: .milliseconds(120))
+            // At once, as in the app: only the mark under the word moves.
+            words[slot].state = .fixed(pulse: true)
             try await Task.sleep(for: .milliseconds(200))
-        } else {
+        case .show:
             try await Task.sleep(for: .milliseconds(90))
             withAnimation(.easeInOut(duration: 0.25)) { words[slot].state = .suggesting }
             try await Task.sleep(for: .milliseconds(1100))
             withAnimation(.easeOut(duration: 0.1)) { keyPressed = true }
             try await Task.sleep(for: .milliseconds(180))
-            withAnimation(.easeInOut(duration: 0.25)) {
-                words[slot].state = .fixed(underline: false)
-                keyPressed = false
-            }
+            words[slot].state = .fixed(pulse: true)
+            keyPressed = false
             try await Task.sleep(for: .milliseconds(250))
         }
     }
@@ -248,7 +320,11 @@ final class AutocorrectDemoRunner {
             // A fix lands once its landing word is finished; before that the word is still as typed.
             let landing = AutocorrectDemo.landingIndex(of: i, in: script)
             if r.changed, landing < count {
-                shown.state = landing == count - 1 && !s.applyAutomatically ? .suggesting : .fixed(underline: landing >= count - 2)
+                shown.state = switch s.action {
+                case .underline: .underlined(open: landing == count - 1)
+                case .show where landing == count - 1: .suggesting
+                case .show, .fix: .fixed(pulse: false)
+                }
             }
             return shown
         }

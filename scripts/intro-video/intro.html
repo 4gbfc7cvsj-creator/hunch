@@ -3,6 +3,9 @@
   Hunch intro video: every frame is a pure function of time. `render(t)` draws second `t`;
   `scripts/intro-video/render.mjs` steps it frame by frame in headless Chrome and encodes the mp4.
   Open with ?theme=dark|light&frames=<folder of effect frames>; add &play=1 to watch it live.
+
+  One story, planning a Lisbon trip with a friend, told close to the text: a caret, the chat around it,
+  a trip plan, an email to the hotel, the chat again, then the caret alone, where the loop starts over.
 -->
 <html lang="en">
 <head>
@@ -12,19 +15,19 @@
   :root {
     /* The app icon's palette: its sage (#abb79f) tile, the white cat, a little of its blue eyes. */
     --bg: #10130e; --glow-a: rgba(171, 183, 159, 0.30); --glow-b: rgba(120, 178, 214, 0.15);
-    --win: #1d1d23; --bar: #2a2a32; --line: rgba(255, 255, 255, 0.09); --text: #ececf1;
+    --win: #1d1d23; --line: rgba(255, 255, 255, 0.10); --text: #ececf1;
     --dim: rgba(236, 236, 241, 0.55); --ghost: rgba(236, 236, 241, 0.5); --caption: #ffffff;
-    --field: #26262d; --bubble: #33333c; --key: #2e2e37; --key-edge: rgba(255, 255, 255, 0.16);
-    --panel: #2b2b33; --shadow: rgba(0, 0, 0, 0.55); --accent: #3d8bff; --mark: rgba(255, 214, 10, 0.32);
-    --select: rgba(61, 139, 255, 0.42); --pill: rgba(18, 18, 22, 0.92); --pill-text: #f2f2f6;
+    --field: #22232a; --bubble: #33353c; --key: #2e2e37; --key-edge: rgba(255, 255, 255, 0.18);
+    --panel: #2b2b33; --shadow: rgba(0, 0, 0, 0.55); --accent: #3d8bff; --mark: rgba(255, 214, 10, 0.3);
+    --select: rgba(61, 139, 255, 0.42); --mood: 0.2;
   }
   :root[data-theme="light"] {
     --bg: #eef0e7; --glow-a: rgba(171, 183, 159, 0.42); --glow-b: rgba(140, 192, 226, 0.22);
-    --win: #ffffff; --bar: #f0eff4; --line: rgba(0, 0, 0, 0.09); --text: #1c1c21;
-    --dim: rgba(28, 28, 33, 0.55); --ghost: rgba(28, 28, 33, 0.5); --caption: #171a14;
-    --field: #f4f3f7; --bubble: #e9e8ee; --key: #ffffff; --key-edge: rgba(0, 0, 0, 0.16);
-    --panel: #fbfbf8; --shadow: rgba(52, 64, 44, 0.28); --accent: #1672f3; --mark: rgba(255, 204, 0, 0.42);
-    --select: rgba(22, 114, 243, 0.28); --pill: rgba(28, 28, 32, 0.92); --pill-text: #f2f2f6;
+    --win: #ffffff; --line: rgba(0, 0, 0, 0.10); --text: #1c1c21;
+    --dim: rgba(28, 28, 33, 0.58); --ghost: rgba(28, 28, 33, 0.5); --caption: #171a14;
+    --field: #ffffff; --bubble: #d5d8ce; --key: #ffffff; --key-edge: rgba(0, 0, 0, 0.18);
+    --panel: #f6f6f3; --shadow: rgba(52, 64, 44, 0.28); --accent: #1672f3; --mark: rgba(255, 204, 0, 0.3);
+    --select: rgba(22, 114, 243, 0.26); --mood: 0.16;
   }
   * { box-sizing: border-box; margin: 0; padding: 0; }
   html, body { width: 640px; height: 400px; overflow: hidden; background: var(--bg); }
@@ -39,253 +42,186 @@
       radial-gradient(460px 300px at var(--bx, 86%) var(--by, 96%), var(--glow-b), transparent 70%),
       var(--bg);
   }
-  .scene { position: absolute; inset: 0; opacity: 0; }
-  .window {
-    position: absolute; left: 70px; top: 22px; width: 500px; height: 254px; border-radius: 12px;
-    background: var(--win); box-shadow: 0 18px 44px var(--shadow), 0 0 0 0.5px var(--line);
-    overflow: hidden;
-  }
-  .bar {
-    height: 30px; background: var(--bar); border-bottom: 0.5px solid var(--line);
-    display: flex; align-items: center; justify-content: center; position: relative;
-    font-size: 12.5px; font-weight: 600; color: var(--dim);
-  }
-  .lights { position: absolute; left: 12px; top: 9.5px; display: flex; gap: 7px; }
-  .lights i { width: 11px; height: 11px; border-radius: 50%; background: #ff5f57; display: block; }
-  .lights i:nth-child(2) { background: #febc2e; }
-  .lights i:nth-child(3) { background: #28c840; }
-  /* The genie: the window redrawn as thin strips, each squeezed toward the Dock. */
-  .warp { position: absolute; inset: 0; pointer-events: none; filter: drop-shadow(0 12px 20px var(--shadow)); }
-  .warp > div { position: absolute; inset: 0; }
-  .strip { position: absolute; left: 0; width: 500px; overflow: hidden; transform-origin: 0 0; }
+  .layer { position: absolute; inset: 0; opacity: 0; }
   .caret { display: inline-block; width: 0; position: relative; }
   .caret i {
-    position: absolute; left: -0.75px; bottom: -0.16em; width: 1.5px; height: 1.12em; border-radius: 1px;
+    position: absolute; left: -0.05em; bottom: -0.17em; width: 0.09em; height: 1.14em; border-radius: 1px;
     background: var(--accent);
-  }
-  .ghosted { color: var(--ghost); position: relative; }
-
-  /* Mail: the message being answered, then the reply */
-  .msg { display: flex; gap: 9px; padding: 7px 18px; border-bottom: 0.5px solid var(--line); }
-  .avatar {
-    width: 24px; height: 24px; margin-top: 6px; border-radius: 50%; flex: none; display: flex; align-items: center;
-    justify-content: center; font-size: 11.5px; font-weight: 600; color: #fff;
-    background: linear-gradient(160deg, #ff9f6b, #ff5e7e);
-  }
-  .who { font-size: 12.5px; line-height: 18px; font-weight: 600; display: flex; gap: 7px; }
-  .who span { font-weight: 400; color: var(--dim); }
-  .said { font-size: 13px; line-height: 19px; }
-  .reply { padding: 8px 18px; font-size: 13.5px; line-height: 20px; white-space: pre-wrap; }
-  .reply .para + .para { margin-top: 7px; }
-
-  /* Effects close-up */
-  .big-line {
-    position: absolute; left: 36px; top: 104px; font-size: 32.5px; line-height: 42px; white-space: pre;
-    font-weight: 400;
   }
   .anchor { display: inline-block; width: 0; height: 0; vertical-align: baseline; }
 
-  /* Chat */
-  .chat { position: absolute; inset: 30px 0 0 0; }
+  /* The chat: bubbles and the box they're answered from, straight on the stage. The camera moves this layer. */
+  #chat { transform-origin: 0 0; }
+  #thread {
+    position: absolute; left: 0; right: 0; top: 0; height: 234px; overflow: hidden;
+    -webkit-mask-image: linear-gradient(transparent 34px, #000 62px); mask-image: linear-gradient(transparent 34px, #000 62px);
+  }
+  #contact {
+    position: absolute; left: 0; right: 0; top: 13px; display: flex; justify-content: center; align-items: center;
+    gap: 8px; font-size: 14px; line-height: 22px; font-weight: 600; color: var(--dim);
+  }
+  #contact i {
+    width: 22px; height: 22px; border-radius: 50%; color: #fff; font: 600 11.5px/22px -apple-system, sans-serif;
+    text-align: center; background: linear-gradient(160deg, #ff9f6b, #ff5e7e);
+  }
   .bubble {
-    position: absolute; max-width: 300px; padding: 7px 12px; border-radius: 16px; font-size: 13.5px;
-    line-height: 19px; background: var(--bubble);
+    position: absolute; left: 36px; max-width: 480px; padding: 8px 16px; border-radius: 21px; font-size: 19px;
+    line-height: 26px; background: var(--bubble); transform-origin: 0 100%;
   }
-  .bubble.mine { background: var(--accent); color: #fff; right: 16px; transform-origin: 100% 100%; }
-  .compose {
-    position: absolute; left: 16px; right: 16px; bottom: 30px; min-height: 34px; padding: 7px 13px;
-    border-radius: 17px; background: var(--field); box-shadow: inset 0 0 0 0.5px var(--key-edge);
-    font-size: 13.5px; line-height: 20px; white-space: pre-wrap;
+  .bubble.mine { left: auto; right: 36px; background: var(--accent); color: #fff; transform-origin: 100% 100%; }
+  #box {
+    position: absolute; left: 36px; top: 234px; width: 568px; height: 50px; border-radius: 25px; background: var(--field);
+    box-shadow: 0 6px 22px color-mix(in srgb, var(--shadow) 45%, transparent), inset 0 0 0 1px var(--key-edge);
   }
-  .sel { background: var(--select); border-radius: 2px; }
-  /* The accept shortcut under the next word, as in the welcome tour's practice box. */
+  #typing {
+    position: absolute; left: 56px; top: 234px; font-size: 20px; line-height: 50px; white-space: pre;
+  }
+  #live { position: absolute; left: 0; top: 0; color: var(--ghost); }
+  #ridge { position: absolute; left: 36px; top: 234px; width: 568px; height: 50px; }
   .keycap {
-    position: absolute; padding: 1px 6px; border-radius: 5px; font-size: 11px; line-height: 15px; font-weight: 600;
-    white-space: nowrap; color: var(--accent); background: color-mix(in srgb, var(--accent) 12%, var(--win));
+    position: absolute; top: 292px; padding: 2px 9px; border-radius: 7px; font-size: 14px; line-height: 20px;
+    font-weight: 600; white-space: nowrap; color: var(--accent);
+    background: color-mix(in srgb, var(--accent) 13%, var(--win));
     box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 50%, transparent);
   }
-  /* The Write for me panel floats under the selection, over the window's lower edge. */
-  .panel {
-    position: absolute; left: 90px; top: 135px; width: 460px; border-radius: 11px; background: var(--panel);
-    box-shadow: 0 14px 34px var(--shadow), 0 0 0 0.5px var(--key-edge); padding: 8px 10px;
-    transform-origin: 50% 0;
+  /* Quick replies at the caret: one-line chips in ghost grey, the picked one in the accent color. */
+  #chips { position: absolute; left: 53px; top: 244px; display: flex; gap: 8px; }
+  .chip {
+    position: relative; height: 30px; padding: 0 13px; border-radius: 15px; font-size: 17px; line-height: 29px;
+    white-space: nowrap; color: var(--ghost); background: color-mix(in srgb, var(--text) 5%, var(--field));
+    box-shadow: inset 0 0 0 1.25px color-mix(in srgb, var(--text) 38%, transparent);
   }
-  .panel-top { display: flex; align-items: center; gap: 10px; margin-bottom: 7px; font-size: 11px; color: var(--dim); }
+  .chip.on { color: #fff; background: var(--accent); box-shadow: none; }
+
+  /* The trip plan: a page seen from close by, running off the top */
+  #page {
+    position: absolute; background: var(--win); overflow: hidden;
+    box-shadow: 0 16px 44px var(--shadow), 0 0 0 0.5px var(--line);
+  }
+  #page .in { position: absolute; left: 0; bottom: 0; width: 568px; height: 340px; padding: 58px 40px 0; font-family: ui-serif, "New York", Georgia, serif; }
+  #page h1 { font-size: 33px; line-height: 42px; font-weight: 700; margin-bottom: 12px; }
+  #page p { font-size: 25px; line-height: 42px; white-space: pre-wrap; }
+  /* A word just fixed: the line under it lands thick and thins to the resting underline. */
+  .fixed { display: inline-block; position: relative; }
+  .fixed i { position: absolute; left: 0; right: 0; bottom: 3px; border-radius: 1px; background: var(--accent); }
+
+  /* The email */
+  #sheet {
+    position: absolute; left: 36px; top: -20px; width: 568px; height: 338px; border-radius: 12px; background: var(--win);
+    box-shadow: 0 16px 44px var(--shadow), 0 0 0 0.5px var(--line); padding: 32px 28px 0;
+  }
+  #sheet .row { font-size: 16px; line-height: 34px; border-bottom: 0.5px solid var(--line); white-space: pre; }
+  #sheet .row span { color: var(--dim); }
+  #compose { padding-top: 13px; font-size: 19.5px; line-height: 28px; white-space: pre-wrap; }
+  #compose .para + .para { margin-top: 9px; }
+  .sel { background: var(--select); border-radius: 2px; }
+  #keys { position: absolute; display: flex; gap: 6px; }
+  #keys span {
+    padding: 3px 11px; border-radius: 7px; font-size: 16px; line-height: 23px; font-weight: 600; color: var(--accent);
+    background: color-mix(in srgb, var(--accent) 13%, var(--win));
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 50%, transparent);
+  }
+  /* The Write for me panel, as WriteForMePanel lays it out, larger */
+  #panel {
+    position: absolute; left: 58px; top: 44px; width: 524px; border-radius: 14px; background: var(--panel);
+    box-shadow: 0 20px 50px var(--shadow), 0 0 0 0.75px var(--key-edge); padding: 14px 16px; transform-origin: 50% 20%;
+  }
+  .top { display: flex; align-items: center; gap: 11px; margin-bottom: 10px; font-size: 13.5px; color: var(--dim); }
   .seg {
-    display: flex; width: 150px; padding: 2px; border-radius: 7px;
-    background: var(--field); box-shadow: inset 0 0 0 0.5px var(--line); font-size: 11.5px; font-weight: 500;
+    display: flex; width: 168px; padding: 2px; border-radius: 8px; font-size: 14px; font-weight: 500;
+    background: color-mix(in srgb, var(--text) 9%, transparent);
   }
-  .seg span { flex: 1; text-align: center; padding: 2.5px 0; border-radius: 5px; color: var(--dim); }
-  .seg span.on { background: var(--key); color: var(--text); box-shadow: 0 0.5px 2px rgba(0, 0, 0, 0.25); }
-  .draft {
-    min-height: 74px; padding: 5px 9px; border-radius: 6px; background: var(--win);
-    box-shadow: inset 0 0 0 0.5px var(--key-edge); font-size: 12.5px; line-height: 16px; white-space: pre-wrap;
+  .seg span { flex: 1; text-align: center; line-height: 23px; border-radius: 6px; color: var(--text); }
+  .seg span.on { background: var(--accent); color: #fff; }
+  #spin { width: 15px; height: 15px; }
+  #spin b {
+    position: absolute; width: 1.8px; height: 4.6px; border-radius: 1px; background: var(--text); margin: 0 0 0 6.6px;
+    transform-origin: 0.9px 7.5px;
   }
-  .panel-foot { display: flex; align-items: center; margin-top: 7px; font-size: 11px; color: var(--dim); }
-  .panel-foot .grow { flex: 1; }
+  #draft {
+    height: 146px; padding: 8px 12px; border-radius: 8px; background: color-mix(in srgb, var(--win) 70%, var(--panel));
+    box-shadow: inset 0 0 0 0.75px var(--key-edge); font-size: 17px; line-height: 23.5px; white-space: pre-wrap;
+  }
+  #draft .para + .para { margin-top: 5px; }
+  .hl { background: var(--mark); }
+  #refine {
+    margin-top: 10px; padding: 0 10px; border-radius: 6px; font-size: 14px; line-height: 27px; color: var(--dim);
+    background: color-mix(in srgb, var(--win) 70%, var(--panel)); box-shadow: inset 0 0 0 0.75px var(--key-edge);
+  }
+  .foot { display: flex; align-items: center; margin-top: 10px; font-size: 12px; color: var(--dim); white-space: pre; }
+  .foot .grow { flex: 1; }
   .btn {
-    font-size: 12px; font-weight: 500; padding: 3px 11px; border-radius: 6px; margin-left: 7px;
-    background: var(--key); color: var(--text); box-shadow: 0 0 0 0.5px var(--key-edge);
+    font-size: 14px; line-height: 20px; font-weight: 500; padding: 3px 14px; border-radius: 7px; margin-left: 8px;
+    background: var(--key); color: var(--text); box-shadow: 0 0 0 0.75px var(--key-edge);
   }
   .btn.primary { background: var(--accent); color: #fff; box-shadow: none; }
 
-  /* Document: a page on a desk, set in a serif */
-  .doc { position: absolute; inset: 30px 0 0 0; background: var(--field); }
-  .tools {
-    height: 24px; padding: 0 14px; display: flex; align-items: center; gap: 11px; background: var(--bar);
-    border-bottom: 0.5px solid var(--line); font-size: 11.5px; color: var(--dim);
-  }
-  .tools .chip { padding: 1.5px 8px; border-radius: 5px; background: var(--key); box-shadow: 0 0 0 0.5px var(--key-edge); font-size: 10.5px; }
-  .tools .rule { width: 0.5px; height: 12px; background: var(--key-edge); }
-  .page {
-    position: absolute; left: 34px; right: 34px; top: 36px; bottom: -12px; padding: 18px 24px; background: var(--win);
-    box-shadow: 0 1px 7px color-mix(in srgb, var(--shadow) 45%, transparent), 0 0 0 0.5px var(--line);
-    font-family: ui-serif, "New York", Georgia, serif;
-  }
-  .page h1 { font-size: 19px; line-height: 26px; font-weight: 700; margin-bottom: 6px; }
-  .page p { font-size: 14px; line-height: 23px; white-space: pre-wrap; }
-  .page p + p { margin-top: 5px; }
-  .fixed { display: inline-block; border-radius: 3px; }
+  /* Effects: the caret's line fills the frame, in the color of each effect */
+  #mood { background: radial-gradient(420px 240px at 50% 47%, var(--mood-color, transparent), transparent 100%); }
+  #fx { position: absolute; left: 0; top: 0; width: 640px; height: 400px; }
 
-  /* Notes */
-  .note { padding: 16px 22px; }
-  .note h1 { font-size: 21px; line-height: 28px; font-weight: 600; margin-bottom: 8px; }
-  .note p { font-size: 15.5px; line-height: 28px; display: flex; gap: 9px; white-space: pre; }
-  .note p::before { content: ""; width: 5px; height: 5px; border-radius: 50%; background: var(--dim); margin-top: 11.5px; flex: none; }
-  .pill {
-    position: absolute; height: 28px; min-width: 28px; border-radius: 14px; background: var(--pill);
-    box-shadow: 0 6px 16px rgba(0, 0, 0, 0.35), 0 0 0 0.5px rgba(255, 255, 255, 0.14);
-    display: flex; align-items: center; color: var(--pill-text); font-size: 12px; font-weight: 500;
-    overflow: hidden; white-space: nowrap;
-  }
-  .pill .glyph { width: 16px; height: 16px; margin: 0 6px; }
-
-  /* Caption, the smaller line some scenes put above it, and the row under it */
   #kicker {
-    position: absolute; left: 0; right: 0; top: 286px; height: 18px; text-align: center;
-    font-size: 13px; line-height: 18px; font-weight: 500; color: var(--dim);
+    position: absolute; left: 0; right: 0; top: 323px; text-align: center; font-size: 15px; line-height: 20px;
+    font-weight: 500; color: var(--dim);
   }
   #caption {
-    position: absolute; left: 0; right: 0; top: 291px; height: 30px; text-align: center;
-    font-size: 23px; line-height: 30px; font-weight: 650; letter-spacing: -0.012em; color: var(--caption);
+    position: absolute; left: 0; right: 0; top: 337px; text-align: center; font-size: 26px; line-height: 34px;
+    font-weight: 650; letter-spacing: -0.014em; color: var(--caption);
   }
-  #sub {
-    position: absolute; left: 0; right: 0; top: 333px; height: 26px; display: flex; align-items: center;
-    justify-content: center; gap: 6px; font-size: 12.5px; color: var(--dim);
-  }
-  .key {
-    min-width: 25px; height: 24px; padding: 0 7px; border-radius: 6px; background: var(--key);
-    box-shadow: 0 0 0 0.5px var(--key-edge), 0 1.5px 0 var(--key-edge); display: inline-flex;
-    align-items: center; justify-content: center; font-size: 12px; font-weight: 500; color: var(--text);
-  }
-  .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--key-edge); margin: 0 3px; }
-  /* What's being said, as it's said: hesitations faint, then struck out with the retracted word. */
-  .spoken { font-size: 13.5px; color: var(--text); white-space: pre; display: flex; align-items: center; gap: 8px; }
-  .spoken .rec { width: 7px; height: 7px; border-radius: 50%; background: #ff453a; flex: none; }
-  .spoken s { text-decoration-thickness: 1.5px; }
+  #dots { position: absolute; left: 0; right: 0; top: 380px; display: flex; justify-content: center; gap: 13px; }
+  #dots i { width: 7px; height: 7px; border-radius: 50%; background: var(--key-edge); }
 
   /* Closing card */
   #end { text-align: center; }
-  #end img { position: absolute; left: 252px; top: 62px; width: 136px; height: 136px; }
+  #end img { position: absolute; left: 248px; top: 48px; width: 144px; height: 144px; }
   #end h2 {
-    position: absolute; left: 0; right: 0; top: 212px; font-size: 30px; line-height: 38px; font-weight: 700;
-    letter-spacing: -0.02em; color: var(--caption);
+    position: absolute; left: 0; right: 0; top: 210px; font-size: 35px; line-height: 44px; font-weight: 700;
+    letter-spacing: -0.022em; color: var(--caption);
   }
-  #end p { position: absolute; left: 0; right: 0; top: 256px; font-size: 15px; line-height: 22px; color: var(--dim); }
+  #end p { position: absolute; left: 0; right: 0; top: 260px; font-size: 19px; line-height: 26px; color: var(--dim); }
   #end .name {
-    position: absolute; left: 0; right: 0; top: 318px; font-size: 12.5px; font-weight: 600; letter-spacing: 0.08em;
+    position: absolute; left: 0; right: 0; top: 334px; font-size: 14px; font-weight: 600; letter-spacing: 0.08em;
     text-transform: uppercase; color: var(--dim);
   }
-  #fx { position: absolute; left: 0; top: 0; width: 500px; height: 254px; pointer-events: none; }
   #halo {
-    position: absolute; left: 150px; top: -40px; width: 340px; height: 340px; border-radius: 50%;
+    position: absolute; left: 150px; top: -50px; width: 340px; height: 340px; border-radius: 50%;
     background: radial-gradient(closest-side, var(--glow-a), transparent);
   }
-  .glyph { display: block; flex: none; -webkit-mask-size: 100% 100%; mask-size: 100% 100%; }
 </style>
 </head>
 <body>
 <div id="stage">
-  <!-- 1: suggestions, in a chat: the reply follows from what the friend just asked -->
-  <div class="scene" id="s1">
-    <div class="window">
-      <div class="bar"><div class="lights"><i></i><i></i><i></i></div>Jamie</div>
-      <div class="chat">
-        <div class="bubble" style="left:16px; top:8px">booked us a table for 7</div>
-        <div class="bubble mine" style="top:45px">perfect, see you there</div>
-        <div class="bubble" id="asks" style="left:16px; top:82px; max-width:350px; transform-origin:0 100%">i might be late, you’re gonna be there on time?</div>
-        <div class="bubble mine" id="replied" style="top:119px"></div>
-        <div class="compose" id="typing"></div>
-        <div class="keycap" id="keycap">tab ⇥</div>
-      </div>
+  <div class="layer" id="mood"></div>
+  <div class="layer" id="chat">
+    <div id="thread"></div>
+    <div id="contact"><i>J</i>Jamie</div>
+    <div id="box"></div>
+    <canvas id="ridge" width="2272" height="200"></canvas>
+    <div id="typing"></div>
+    <div id="chips"></div>
+    <div class="keycap" id="tab">tab ⇥</div>
+    <div class="keycap" id="return">return ↩</div>
+  </div>
+  <canvas id="fx" width="1280" height="800"></canvas>
+
+  <div class="layer" id="plan"><div id="page"><div class="in"><h1>Day two</h1><p>We walk up to the castle before lunch.</p><p id="line"></p></div></div></div>
+
+  <div class="layer" id="mail">
+    <div id="sheet">
+      <div class="row"><span>To:</span>  Hotel reception</div>
+      <div class="row"><span>Subject:</span>  Our stay in Lisbon</div>
+      <div id="compose"></div>
+    </div>
+    <div id="keys"><span>⇧ shift</span><span>tab ⇥</span></div>
+    <div id="panel">
+      <div class="top"><div class="seg"><span>Write</span><span class="on">Polish</span></div><div id="spin"></div><span id="status"></span></div>
+      <div id="draft"></div>
+      <div id="refine">Refine: shorter, more formal, mention the deadline… (Return)</div>
+      <div class="foot">⌘↩ Insert   Esc Cancel   ⌘1 Write   ⌘2 Polish<span class="grow"></span><span class="btn">Cancel</span><span class="btn primary" id="insert">Insert</span></div>
     </div>
   </div>
 
-  <!-- 2: effects, close up -->
-  <div class="scene" id="s2">
-    <div class="window">
-      <div class="bar"><div class="lights"><i></i><i></i><i></i></div>Journal</div>
-      <div class="big-line" id="big"></div>
-      <canvas id="fx" width="1000" height="508"></canvas>
-    </div>
-  </div>
-
-  <!-- 3: autocorrect, in a document: a typo, then two words only the sentence can settle -->
-  <div class="scene" id="s3">
-    <div class="window">
-      <div class="bar"><div class="lights"><i></i><i></i><i></i></div>Lisbon trip</div>
-      <div class="doc">
-        <div class="tools">
-          <span class="chip">Body</span><span class="chip">14</span><span class="rule"></span>
-          <b>B</b><em>I</em><u>U</u>
-        </div>
-        <div class="page">
-          <h1>Day two</h1>
-          <p>We walked up to the castle before lunch.</p>
-          <p id="doc-line"></p>
-        </div>
-      </div>
-    </div>
-  </div>
-
-  <!-- 4: Write for me, polishing a rough reply to an email -->
-  <div class="scene" id="s4">
-    <div class="window">
-      <div class="bar"><div class="lights"><i></i><i></i><i></i></div>Re: Launch review</div>
-      <div class="msg" id="prev">
-        <div class="avatar">D</div>
-        <div>
-          <div class="who">Dana Park<span>to me</span></div>
-          <div class="said">Hi Alex, does Tuesday at 2 PM work for the launch review?</div>
-        </div>
-      </div>
-      <div class="reply" id="compose"></div>
-    </div>
-    <div class="panel" id="panel">
-      <div class="panel-top"><div class="seg"><span>Write</span><span class="on">Polish</span></div><span id="status"></span></div>
-      <div class="draft" id="draft"></div>
-      <div class="panel-foot">
-        <span class="grow"></span><span class="btn">Cancel</span><span class="btn primary" id="insert">Insert</span>
-      </div>
-    </div>
-  </div>
-
-  <!-- 5: dictation, in a note -->
-  <div class="scene" id="s5">
-    <div class="window">
-      <div class="bar"><div class="lights"><i></i><i></i><i></i></div>Notes</div>
-      <div class="note">
-        <h1>To do</h1>
-        <p>Book flights for Lisbon</p>
-        <p>Reply to the landlord</p>
-        <p><span id="said"></span></p>
-      </div>
-      <div class="pill" id="pill"></div>
-    </div>
-  </div>
-
-  <!-- 6: privacy -->
-  <div class="scene" id="end">
+  <div class="layer" id="end">
     <div id="halo"></div>
     <img id="icon" alt="">
     <h2 id="end-title">Writes with you, in every app.</h2>
@@ -295,26 +231,15 @@
 
   <div id="kicker"></div>
   <div id="caption"></div>
-  <div id="sub"></div>
+  <div id="dots"></div>
 </div>
 
 <script>
 const params = new URLSearchParams(location.search);
-document.documentElement.dataset.theme = params.get("theme") === "light" ? "light" : "dark";
+const theme = params.get("theme") === "light" ? "light" : "dark";
+document.documentElement.dataset.theme = theme;
 const framesBase = params.get("frames") || "frames";
 const $ = (id) => document.getElementById(id);
-
-// ---- Timeline (seconds) ----
-const SCENES = [
-  { id: "s1", start: 0.0, end: 6.0, caption: "Has a hunch about what you’ll say next." },
-  { id: "s2", start: 6.0, end: 13.3, caption: "Choose your mood." },
-  { id: "s3", start: 13.3, end: 20.3, caption: "Autocorrect that reads the room." },
-  { id: "s4", start: 20.3, end: 26.7, caption: "Rough in. Polished out." },
-  { id: "s5", start: 26.7, end: 33.9, caption: "Hunch types what you meant.", kicker: "Stumble, pause, change your mind." },
-  { id: "end", start: 33.9, end: 37.1, caption: null },
-];
-const DURATION = 37.1;
-window.DURATION = DURATION;
 
 // ---- Small helpers ----
 const clamp = (x, a = 0, b = 1) => Math.min(b, Math.max(a, x));
@@ -325,6 +250,11 @@ const easeInOut = (u) => (u < 0.5 ? 4 * u * u * u : 1 - Math.pow(-2 * u + 2, 3) 
 /// Arrives a touch past its mark and settles back: for things that pop in.
 const spring = (u) => 1 + 2.3 * Math.pow(u - 1, 3) + 1.3 * Math.pow(u - 1, 2);
 const esc = (s) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;");
+const mix = (a, b, u) => `color-mix(in srgb, ${b} ${Math.round(u * 100)}%, ${a})`;
+/// A key going down at `at` and up again.
+const pressed = (t, at) => seg(t, at - 0.07, at) * (1 - seg(t, at + 0.05, at + 0.15));
+/// Rises quickly at `from`, holds, and fades: marks what a suggestion drew on.
+const noticed = (t, from) => seg(t, from, from + 0.2) * (1 - seg(t, from + 0.75, from + 1.25));
 function rng(seed) {
   let s = seed >>> 0;
   return () => {
@@ -344,7 +274,7 @@ function typing(text, start, perChar, seed) {
     times.push(t);
     t += perChar * (0.6 + 0.8 * r()) * (ch === " " ? 1.25 : 1) * (ch === "," || ch === "." ? 1.7 : 1);
   }
-  return { text, times, end: t, count: (now) => times.filter((x) => x <= now).length };
+  return { text, times, end: t, shown: (now) => text.slice(0, times.filter((x) => x <= now).length) };
 }
 /// The caret: solid while typing, blinking when idle since `idleFrom`.
 function caret(t, idleFrom) {
@@ -352,203 +282,400 @@ function caret(t, idleFrom) {
   const on = idle < 0.45 || Math.floor((idle - 0.45) / 0.53) % 2 === 1;
   return `<span class="caret"><i style="opacity:${on ? 1 : 0}"></i></span>`;
 }
-// ---- How the windows come and go: the ways apps change places on a Mac ----
-/// Each window's arrival (seconds from its scene's start) and departure (seconds from its scene's end).
-const MOVES = {
-  s1: { enter: ["launch", 0, 0.55], exit: ["swipeOut", -0.3, 0.35] },      // opens from the Dock; swipes to the next Space
-  s2: { enter: ["swipeIn", -0.3, 0.35], exit: ["stageOut", -0.42, 0.13] }, // set aside, as Stage Manager does
-  s3: { enter: ["stageIn", -0.12, 0.48], exit: ["stageOut", -0.42, 0.13] }, // comes forward, and is set aside in turn
-  s4: { enter: ["stageIn", -0.12, 0.48], exit: ["genieOut", -0.6, 0] },    // minimized into the Dock
-  s5: { enter: ["open", 0.2, 0.58], exit: ["toIcon", -0.32, 0.12] },       // a new window, a breath later; folds into the app icon
-};
-/// The window's frame on the stage, and where the Dock would be: off the bottom edge, to the right.
-const WIN = { left: 70, top: 22, width: 500, height: 254 };
-const DOCK = { x: 586, y: 412, width: 22 };
-/// Puts a scene's window where its move has it at `u` (0...1; an exit ends gone). `kind` null: at rest.
-function place(scene, kind, u) {
-  const win = scene.querySelector(".window");
-  let transform = "none", opacity = 1, origin = "50% 50%", minimized = null;
-  switch (kind) {
-    case "launch":   // grows up out of the Dock
-      transform = `translateY(${lerp(64, 0, easeOut(u))}px) scale(${lerp(0.5, 1, spring(u))})`;
-      opacity = seg(u, 0, 0.35); origin = "50% 100%";
-      break;
-    case "swipeOut": transform = `translateX(${-640 * easeInOut(u)}px)`; break;
-    case "swipeIn": transform = `translateX(${640 * (1 - easeInOut(u))}px)`; break;
-    case "stageOut": {   // shrinks to the left edge, turned toward the middle
-      const e = easeInOut(u);
-      transform = `perspective(1100px) translate3d(${-226 * e}px, ${58 * e}px, 0) rotateY(${-38 * e}deg) scale(${lerp(1, 0.34, e)})`;
-      opacity = 1 - seg(u, 0.62, 1);
-      break;
-    }
-    case "stageIn": {    // and the next one comes from there
-      const e = 1 - easeInOut(u);
-      transform = `perspective(1100px) translate3d(${-226 * e}px, ${-62 * e}px, 0) rotateY(${-38 * e}deg) scale(${lerp(1, 0.34, e)})`;
-      opacity = seg(u, 0, 0.3);
-      break;
-    }
-    case "genieOut": minimized = u; break;
-    case "open":         // a new window opening where it stands
-      transform = `scale(${lerp(0.86, 1, spring(u))})`;
-      opacity = seg(u, 0, 0.45);
-      break;
-    case "toIcon":       // folds into the app icon of the closing card
-      transform = `translateY(${-19 * easeInOut(u)}px) scale(${lerp(1, 0.2, easeInOut(u))})`;
-      opacity = 1 - seg(u, 0.4, 1);
-      break;
-  }
-  win.style.transform = transform;
-  win.style.transformOrigin = origin;
-  win.style.opacity = opacity;
-  genie(scene, win, minimized);
-}
-/// The Dock's genie, `p` of the way in (null: not minimizing). The window is redrawn as thin strips;
-/// its sides bend into a funnel that ends at the Dock, then the window slides down through it.
-function genie(scene, win, p) {
-  let warp = scene.querySelector(".warp");
-  if (p === null || p <= 0) {
-    win.style.visibility = "visible";
-    if (warp && warp.firstChild.firstChild) warp.firstChild.textContent = "";
-    return;
-  }
-  if (!warp) {
-    warp = document.createElement("div");
-    warp.className = "warp";
-    warp.appendChild(document.createElement("div"));
-    scene.appendChild(warp);
-  }
-  const clip = warp.firstChild;
-  clip.textContent = "";
-  const copy = win.cloneNode(true);
-  copy.querySelectorAll("[id]").forEach((e) => e.removeAttribute("id"));
-  copy.style.cssText = "left:0; transform:none; opacity:1; visibility:visible; box-shadow:none";
-  win.style.visibility = "hidden";
 
-  const span = DOCK.y - WIN.top;
-  const bend = easeInOut(seg(p, 0, 0.5)), drop = Math.pow(seg(p, 0.16, 1), 1.75) * span;
-  const curve = (y) => (bend * (1 - Math.cos(Math.PI * clamp((y - WIN.top) / span)))) / 2;
-  const leftAt = (y) => lerp(WIN.left, DOCK.x - DOCK.width / 2, curve(y));
-  const rightAt = (y) => lerp(WIN.left + WIN.width, DOCK.x + DOCK.width / 2, curve(y));
-  // Strips are drawn a little wide and cut to the funnel's exact outline, so its edges stay smooth.
-  const H = 3, over = 2, down = [], up = [];
-  let y = WIN.top + drop;
-  for (let row = 0; row < WIN.height && y < DOCK.y; row += H, y += H) {
-    const l0 = leftAt(y), r0 = rightAt(y), l1 = leftAt(y + H), r1 = rightAt(y + H);
-    const strip = document.createElement("div"), part = copy.cloneNode(true);
-    strip.className = "strip";
-    // The strip's rectangle onto the funnel's trapezoid here, exactly (a projective map), so that
-    // neighbouring strips meet along their whole shared edge and text stays in one piece.
-    const w0 = r0 - l0 + 2 * over, w1 = r1 - l1 + 2 * over, d = w0 / w1;
-    strip.style.cssText = `top:${y}px; height:${H + 0.6}px; transform:matrix3d(${w0 / WIN.width},0,0,0, ${((l1 - over) * d - (l0 - over)) / H},${d},0,${(d - 1) / H}, 0,0,1,0, ${l0 - over},0,0,1)`;
-    part.style.top = `${-row}px`;
-    strip.appendChild(part);
-    clip.appendChild(strip);
-    down.push(`${l0}px ${y}px`);
-    up.unshift(`${r0}px ${y}px`);
-  }
-  down.push(`${leftAt(y)}px ${y}px`);
-  up.unshift(`${rightAt(y)}px ${y}px`);
-  clip.style.clipPath = `polygon(${down.concat(up).join(",")})`;
-}
-/// One of the app's glyphs (written by IntroVideoFrames.swift), in `color`: "mic" is the dictation
-/// pill's cat face with its mic.
-const glyph = (name, color) => {
-  const url = `url(${framesBase}/glyph-${name}.png)`;
-  return `<i class="glyph" style="background:${color}; -webkit-mask-image:${url}; mask-image:${url}"></i>`;
-};
+// ---- Timeline (seconds) ----
+// Suggestions: a line starts from a bare caret, then the chat it belongs to comes into view.
+const A = { typed: typing("We should ", 0.98, 0.07, 11), ghost: ["book", " them", " tonight."], show: 2.0,
+            back: [2.75, 3.7], ring: 3.75, tabs: [4.3, 4.55, 4.8], send: 5.45 };
+// Quick replies.
+const B = { chips: 7.15, replies: ["On it tonight!", "Near the river?", "What’s our budget?"], tabs: [7.95, 8.4],
+            pick: 9.05, send: 9.65 };
+// Autocorrect. Typed fast and sloppy, the way real typing samples come in: garbled words fixed as you go
+// (once the next word starts), then two only the sentence can settle ("coats" is a real word, and
+// "wether" could be whether or weather), fixed together when the full stop lands.
+const C = { grow: [10.2, 10.9], typed: typing("Tomorow we take teh trian to the coats, and if teh wether holds we cna stay for susnet", 11.1, 0.036, 51) };
+C.stop = C.typed.end + 0.4;   // the line sits a beat as typed before the full stop
+C.leave = [C.stop + 1.4, C.stop + 2.1];
+// Write for me.
+const D0 = C.leave[0];
+const D = { typed: typing("arriving late thursday around 11, is that ok? also a quiet room if possible", D0 + 0.75, 0.025, 31) };
+Object.assign(D, { select: [D.typed.end + 0.2, D.typed.end + 0.5], keys: D.typed.end + 0.75 });
+Object.assign(D, { panel: D.keys + 0.2, draft: [D.keys + 0.65, D.keys + 1.95], insert: D.keys + 2.9 });
+Object.assign(D, { land: D.insert + 0.15, fly: [D.insert + 1.35, D.insert + 2.05] });
+// Dictation: the words show a phrase at a time, at each pause, as they do in the app.
+const E0 = D.fly[0] + 0.15;
+const E = { enter: [E0, E0 + 0.75], start: E0 + 1.35, lag: 0.25,
+            phrases: ["um, can you bring the camera,", " no wait,", " the charger?"], clean: "Can you bring the charger?" };
+E.spoken = [[0.2, 1.45], [1.75, 2.15], [2.4, 3.05]].map((p) => p.map((x) => x + E.start));
+Object.assign(E, { stop: E.start + 3.35, land: E.start + 4.6, send: E.start + 5.45 });
+// Macros. The results are what MacroDetector gives for these (the date on a day in mid-May).
+const F0 = E.send + 0.75;
+const F = { one: typing("/186/3", F0 + 1.05, 0.09, 6), oneIs: "62" };
+F.oneShow = F.one.end + 0.12; F.oneTab = F.oneShow + 0.65;
+F.next = typing(" each, anytime before ", F.oneTab + 0.3, 0.045, 7);
+F.two = typing("/next fri mmmd", F.next.end + 0.05, 0.06, 8); F.twoIs = "May 21";
+F.twoShow = F.two.end + 0.12; F.twoTab = F.twoShow + 0.7; F.send = F.twoTab + 0.7;
+// Effects: back to the bare caret. (The frames are the app's own, see IntroVideoFrames.swift.)
+const G0 = F.send + 0.75;
+const G = { push: [G0, G0 + 0.8], typed: typing("Lisbon feels ", G0 + 0.8, 0.045, 21) };
+G.slots = [["paws", 1.65], ["cyberpunk", 1.4], ["matrix", 1.55], ["neon", 1.9]].reduce((list, [name, length]) => {
+  const start = list.length ? list[list.length - 1].end : G.typed.end + 0.15;
+  list.push({ name, start, end: start + length });
+  return list;
+}, []);
+G.end = G.slots[3].end;
+// Closing card, then the caret the loop starts with.
+const H0 = G.end;
+const H = { icon: H0 + 0.35, out: H0 + 3.45 };
+const DURATION = Math.round((H.out + 0.75) * 60) / 60;
+window.DURATION = DURATION;
 
-// ---- Scene 1: suggestions (a reply that follows from the friend's question, taken a word at a time) ----
-const reply = typing("no wor", 1.5, 0.085, 11);
-const GHOST = ["ries,", " i’ll", " wait", " for", " you."];
-const T1 = { asks: 0.55, show: 2.3, tabs: [3.15, 3.37, 3.59, 3.81, 4.03], send: 4.7 };
-/// Rises quickly at `from`, holds, and fades: marks what a suggestion or a draft drew on.
-const noticed = (t, from) => seg(t, from, from + 0.2) * (1 - seg(t, from + 0.65, from + 1.15));
-function scene1(t) {
-  // The friend's question arrives; it lights up for a moment when the suggestion answers it.
-  const asks = $("asks"), a = easeOut(seg(t, T1.asks, T1.asks + 0.28)), ring = noticed(t, T1.show);
-  asks.style.opacity = a;
-  asks.style.transform = `translateY(${lerp(14, 0, a)}px) scale(${lerp(0.9, 1, spring(seg(t, T1.asks, T1.asks + 0.34)))})`;
-  asks.style.boxShadow = ring <= 0 ? "none" :
-    `0 0 0 1.5px color-mix(in srgb, var(--accent) ${Math.round(ring * 100)}%, transparent), 0 0 14px color-mix(in srgb, var(--accent) ${Math.round(ring * 45)}%, transparent)`;
-
-  const typed = reply.text.slice(0, reply.count(t)), taken = T1.tabs.filter((x) => x <= t).length;
-  let html = "";
-  if (t < T1.send) {
-    html = esc(typed);
-    if (!taken) html += `<span class="anchor" id="cap-from"></span>`;
-    // Each Tab takes the next word: it settles into the text color and the caret moves past it.
-    GHOST.slice(0, taken).forEach((w, i) => {
-      if (i === taken - 1) html += `<span class="anchor" id="cap-from"></span>`;
-      const u = seg(t, T1.tabs[i], T1.tabs[i] + 0.12), glint = Math.round(24 * (1 - seg(t, T1.tabs[i], T1.tabs[i] + 0.3)));
-      html += `<span style="color:color-mix(in srgb, var(--text) ${Math.round(u * 100)}%, var(--ghost)); background:color-mix(in srgb, var(--accent) ${glint}%, transparent); border-radius:3px">${esc(w)}</span>`;
-    });
-    html += caret(t, !typed ? 0 : typed.length < reply.text.length ? t : taken ? T1.tabs[taken - 1] : reply.end);
-    html += `<span class="anchor" id="cap-to"></span>`;
-    if (t >= T1.show && taken < GHOST.length) {
-      const u = easeOut(seg(t, T1.show, T1.show + 0.18));
-      html += `<span class="ghosted" style="opacity:${u}; left:${lerp(-6, 0, u)}px">${esc(GHOST.slice(taken).join(""))}</span>`;
-    }
-  } else {
-    html = caret(t, T1.send);
-  }
-  $("typing").innerHTML = html;
-  // Sent: the bubble pops in above the field.
-  const sent = $("replied"), s = easeOut(seg(t, T1.send, T1.send + 0.28));
-  sent.textContent = reply.text + GHOST.join("");
-  sent.style.opacity = s;
-  sent.style.transform = `translateY(${lerp(34, 0, s)}px) scale(${lerp(0.9, 1, spring(seg(t, T1.send, T1.send + 0.34)))})`;
-
-  // The accept shortcut sits under the caret, glides after each word taken, and goes with the last.
-  const cap = $("keycap"), chat = cap.parentElement.getBoundingClientRect(), scale = chat.width / 500 || 1;
-  const last = taken ? T1.tabs[taken - 1] : T1.show;
-  const x0 = $("cap-to") ? $("cap-to").getBoundingClientRect().left : 0;
-  const xFrom = $("cap-from") ? $("cap-from").getBoundingClientRect().left : x0;
-  const x = lerp(xFrom, x0, easeOut(seg(t, last, last + 0.2)));
-  const press = Math.max(...T1.tabs.map((x) => seg(t, x - 0.07, x) * (1 - seg(t, x + 0.05, x + 0.14))));
-  const done = T1.tabs[T1.tabs.length - 1];
-  cap.style.opacity = $("cap-to") ? easeOut(seg(t, T1.show + 0.1, T1.show + 0.3)) * (1 - seg(t, done + 0.15, done + 0.35)) : 0;
-  cap.style.left = `${(x - chat.left) / scale - 6}px`;
-  cap.style.top = `${$("typing").offsetTop + $("typing").offsetHeight + 5}px`;
-  cap.style.transform = `translateY(${1.5 * press}px) scale(${1 - 0.06 * press})`;
-  cap.style.filter = press > 0 ? `brightness(${1 + 0.3 * press})` : "none";
-  return "";
-}
-
-// ---- Scene 2: effects (the app's own frames, see IntroVideoFrames.swift) ----
-const big = typing("Today feels ", 0.3, 0.04, 21);
-const SLOTS = [
-  { name: "paws", start: 0.95, end: 2.35 },
-  { name: "decode", start: 2.45, end: 3.5 },
-  { name: "neon", start: 3.6, end: 5.1 },
-  // The last one stays until the scene has left (its window is still on stage a moment after the scene ends).
-  { name: "wisteria", start: 5.2, end: 7.5, stays: true },
+const CAPTIONS = [
+  { from: 3.0, to: 6.1, text: "Has a hunch about what you’ll say next." },
+  { from: 6.4, to: C.grow[0] + 0.05, text: "Replies, ready to pick." },
+  { from: C.grow[1] - 0.15, to: C.leave[0] + 0.05, text: "Autocorrect that reads the room." },
+  { from: C.leave[1] - 0.15, to: D.fly[0] + 0.05, text: "Rough in. Polished out." },
+  { from: E.enter[1] - 0.15, to: E.send + 0.35, text: "Hunch types what you meant.", kicker: "Stumble, pause, change your mind." },
+  { from: F0 + 0.1, to: G.push[0], text: "Math and dates, mid-sentence." },
+  { from: G.push[1] - 0.1, to: G.end - 0.1, text: "Choose your mood." },
 ];
+/// Moments worth a still, for `render.mjs --stills`: a name and a time.
+window.STILLS = {
+  "01-opening": 2.6, "02-suggestions": 4.4, "03-quick-replies": 8.8, "04-autocorrect": C.stop + 0.14, "05-write-for-me": D.draft[1] + 0.6,
+  "06-email": D.land + 1.0, "07-dictation": E.spoken[2][1] + 0.27, "08-cleanup": E.stop + 0.6, "09-macros": F.twoShow + 0.5,
+  "10-paws": G.slots[0].start + 0.62, "11-cyberpunk": G.slots[1].start + 0.22, "12-matrix": G.slots[2].start + 0.42,
+  "13-neon": G.slots[3].start + 1.3, "14-closing": H.icon + 2.0,
+};
+
+// ---- The chat ----
+const MESSAGES = [
+  { text: "where should we go this spring?", at: -9 },
+  { text: "Somewhere warm, by the sea.", at: -9, mine: true },
+  { text: "found cheap flights to lisbon in may!", at: -9, source: true },
+  { text: "We should book them tonight.", at: A.send, mine: true },
+  { text: "done! can you find us a hotel?", at: 6.35 },
+  { text: B.replies[1], at: B.send, mine: true, id: "grows" },
+  // The chat again, days later.
+  { text: "two more days!!", at: E0 - 1, part: 2 },
+  { text: "Meet you at the airport.", at: E0 - 1, mine: true, part: 2 },
+  { text: "packing now, need anything?", at: E0 - 1, part: 2 },
+  { text: E.clean, at: E.send, mine: true, part: 2 },
+  { text: "hotel was $186 for 3 of us, what’s my share?", at: F0, part: 2 },
+  { text: "62 each, anytime before May 21", at: F.send, mine: true, part: 2 },
+];
+const bubbles = MESSAGES.map((m) => {
+  const b = document.createElement("div");
+  b.className = m.mine ? "bubble mine" : "bubble";
+  b.textContent = m.text;
+  if (m.id) b.id = m.id;
+  $("thread").appendChild(b);
+  return b;
+});
+function thread(t, part) {
+  let bottom = 212;
+  for (let i = MESSAGES.length - 1; i >= 0; i--) {
+    const m = MESSAGES[i], b = bubbles[i];
+    const here = (m.part || 1) === part && t >= m.at;
+    b.style.display = here ? "block" : "none";
+    if (!here) continue;
+    const u = easeOut(seg(t, m.at, m.at + 0.3)), h = b.offsetHeight;
+    b.style.top = `${bottom - h}px`;
+    b.style.opacity = u;
+    b.style.transform = `translateY(${lerp(m.mine ? 44 : 16, 0, u)}px) scale(${lerp(0.88, 1, spring(seg(t, m.at, m.at + 0.36)))})`;
+    // Later messages push the earlier ones up as they arrive.
+    bottom -= (h + 9) * u;
+  }
+  // What the first suggestion drew on lights up as it comes into view.
+  const ring = noticed(t, A.ring);
+  bubbles[MESSAGES.findIndex((m) => m.source)].style.boxShadow = ring <= 0 ? "none" :
+    `inset 0 0 0 2px ${mix("transparent", "var(--accent)", ring)}, 0 0 18px ${mix("transparent", "var(--accent)", ring * 0.4)}`;
+}
+/// Text taken with Tab: it settles into the text color with a glint that fades.
+function taken(text, t, at) {
+  const glint = 0.26 * (1 - seg(t, at, at + 0.35));
+  return `<span style="color:${mix("var(--ghost)", "var(--text)", seg(t, at, at + 0.12))}; background:${mix("transparent", "var(--accent)", glint)}; border-radius:4px">${esc(text)}</span>`;
+}
+function ghost(text, t, at) {
+  const u = easeOut(seg(t, at, at + 0.2));
+  return `<span style="color:var(--ghost); position:relative; opacity:${u}; left:${lerp(-6, 0, u)}px">${esc(text)}</span>`;
+}
+const HERE = `<span class="anchor" id="here"></span>`;
+/// What the box holds at `t`, with its caret.
+function boxText(t) {
+  if (t < A.send) {
+    const typed = A.typed.shown(t), n = A.tabs.filter((x) => x <= t).length;
+    let html = esc(typed) + A.ghost.slice(0, n).map((w, i) => taken(w, t, A.tabs[i])).join("") + HERE;
+    html += caret(t, !typed ? 0 : t < A.typed.end ? t : n ? A.tabs[n - 1] : A.typed.end);
+    if (t >= A.show && n < A.ghost.length) html += ghost(A.ghost.slice(n).join(""), t, n ? 0 : A.show);
+    return html;
+  }
+  if (t < E.start - 2) {
+    if (t >= B.pick && t < B.send) return taken(B.replies[1], t, B.pick) + caret(t, B.pick);
+    // The chips cover the caret's place.
+    return t >= B.chips && t < B.pick ? "" : caret(t, t >= B.send ? B.send : A.send);
+  }
+  if (t < E.send) return (t >= E.land ? esc(E.clean) : "") + caret(t, t >= E.land ? E.land : E.start - 0.6);
+  if (t < F.send) {
+    let html = esc(t < F.oneTab ? F.one.shown(t) : ""), idle = t < F.oneTab && !html ? E.send : t;
+    if (t >= F.oneTab) html += taken(F.oneIs, t, F.oneTab);
+    if (t >= F.oneTab) html += esc(F.next.shown(t));
+    if (t < F.twoTab) html += esc(F.two.shown(t)); else html += taken(F.twoIs, t, F.twoTab);
+    if (t >= F.oneShow && t < F.oneTab) idle = F.one.end;
+    if (t >= F.twoShow) idle = t < F.twoTab ? F.two.end : F.twoTab;
+    html += HERE + caret(t, idle);
+    if (t >= F.oneShow && t < F.oneTab) html += ghost("  = " + F.oneIs, t, F.oneShow);
+    if (t >= F.twoShow && t < F.twoTab) html += ghost("  → " + F.twoIs, t, F.twoShow);
+    return html;
+  }
+  const typed = G.typed.shown(t);
+  return esc(typed) + HERE + caret(t, !typed ? F.send : t < G.typed.end ? t : G.typed.end);
+}
+/// Dictation's words so far, drawn after the caret like a suggestion; swept while they're cleaned up.
+function liveWords(t) {
+  if (t < E.start || t > E.land + 0.18) return "";
+  const text = E.phrases.filter((_, i) => t >= E.spoken[i][1] + E.lag).join("");
+  if (!text) return "";
+  let style = `opacity:${1 - seg(t, E.land, E.land + 0.18)}`;
+  if (t >= E.stop) {
+    // ProcessingSweep: dimmed to 0.4, a band of full brightness moving through, at this size.
+    const edge = 105, w = liveWidth(text), at = ((t - E.stop) * 480) % (w + 2 * edge + 168) - edge;
+    const stops = Array.from({ length: 13 }, (_, i) => {
+      const x = (i - 6) / 6;
+      return `rgba(0,0,0,${0.4 + 0.6 * (0.5 + 0.5 * Math.cos(Math.PI * x))}) ${at + x * edge}px`;
+    }).join(",");
+    style += `; -webkit-mask-image:linear-gradient(90deg, ${stops}); mask-image:linear-gradient(90deg, ${stops})`;
+  }
+  return `<span id="live" style="${style}">${esc(text)}</span>`;
+}
+const measure = document.createElement("canvas").getContext("2d");
+function liveWidth(text) {
+  measure.font = `20px -apple-system, BlinkMacSystemFont, sans-serif`;
+  return measure.measureText(text).width;
+}
+/// The dictation glow (ConversationGlow): its outline, height and brightness, half as large again.
+const bell = (t, c, w) => Math.exp(-Math.pow((t - c) / w, 2));
+function profile(x, time, wave) {
+  let shape;
+  if (wave) {
+    let lobes = 0;
+    for (const [period, swing, swell, phase, width] of [[2.9, 0.16, 0.83, 0, 0.065], [3.7, 0.2, 1.13, 2.1, 0.055], [2.3, 0.13, 0.67, 4.2, 0.06]]) {
+      const center = 0.5 + swing * Math.sin((2 * Math.PI * time) / period + phase);
+      lobes += (0.35 + 0.65 * (0.5 + 0.5 * Math.sin((2 * Math.PI * time) / swell + phase * 1.7))) * bell(x, center, width);
+    }
+    shape = 0.3 * bell(x, 0.5, 0.3) + 0.62 * lobes;
+  } else {
+    const c = 0.5 + 0.09 * Math.sin((2 * Math.PI * time) / 7) + 0.04 * Math.sin((2 * Math.PI * time) / 3.3);
+    shape = 0.45 * bell(x, 0.5 + (c - 0.5) * 0.5, 0.3) + 0.55 * bell(x, c, 0.14);
+  }
+  const soft = shape < 0.8 ? shape : 0.8 + 0.2 * Math.tanh((shape - 0.8) / 0.2);
+  return soft * Math.pow(Math.max(0, Math.sin(Math.PI * x)), 0.6);
+}
+function voice(t) {
+  const p = E.spoken.find(([a, b]) => t >= a && t <= b);
+  return p ? Math.min(1, Math.min(t - p[0], p[1] - t) / 0.2) * (0.65 + 0.22 * Math.sin(t * 13) + 0.13 * Math.sin(t * 7.3 + 1)) : 0;
+}
+const ridge = $("ridge").getContext("2d");
+function glow(t) {
+  ridge.clearRect(0, 0, 2272, 200);
+  if (t < E.start || t >= E.land) return;
+  const listening = t < E.stop, level = listening ? voice(t) : 0, S = 1.6;
+  const height = (listening ? 4 + 7 * level : 5) * S, left = 24, width = 568 - 48, base = 50 - 7;
+  const color = listening ? (theme === "light" ? "#ff3b30" : "#ff453a") : "#ffb31a";
+  ridge.save();
+  ridge.scale(4, 4);
+  ridge.globalAlpha = seg(t, E.start, E.start + 0.15) * (listening ? 0.55 + 0.45 * level : 0.725 + 0.275 * Math.cos((2 * Math.PI * (t - E.stop)) / 0.6));
+  ridge.beginPath();
+  ridge.moveTo(left, base);
+  for (let i = 0; i <= 160; i++) ridge.lineTo(left + (width * i) / 160, base - height * profile(i / 160, t - E.start, listening));
+  for (let i = 160; i >= 0; i--) ridge.lineTo(left + (width * i) / 160, base + S * 0.6 * Math.pow(Math.max(0, Math.sin((Math.PI * i) / 160)), 0.6));
+  ridge.closePath();
+  ridge.fillStyle = ridge.shadowColor = color;
+  ridge.shadowBlur = (listening ? 3 + 4 * level : 3.5) * S * 2 * 4;
+  ridge.fill();
+  ridge.fill();
+  ridge.restore();
+}
+/// The camera: close on the caret (`CLOSE` times), or back far enough to see the whole chat.
+const CLOSE = 1.8, SPOT = { x: 62, y: 184 }, CARET = { x: 56, y: 259 };
+function chat(t) {
+  const late = t >= E0 - 1, el = $("chat");
+  const live = t < C.grow[1] || (t >= E.enter[0] && t < H.icon) || t >= H.out;
+  el.style.opacity = live ? 1 : 0;
+  if (!live) return;
+  // 1: bare caret. The first and last moments of the loop, and the effects, are played there.
+  const near = late ? (t >= H.out ? 1 : easeInOut(seg(t, ...G.push))) : 1 - easeInOut(seg(t, ...A.back));
+  const enter = late ? 1 - easeOut(seg(t, ...E.enter)) : 0;
+  const s = lerp(1, CLOSE, near);
+  el.style.transform = `translate(${lerp(0, SPOT.x - CARET.x * CLOSE, near)}px, ${lerp(0, SPOT.y - CARET.y * CLOSE, near) + 330 * enter}px) scale(${s})`;
+  const around = Math.pow(1 - near, 1.6);
+  for (const id of ["thread", "contact", "box"]) $(id).style.opacity = around;
+  thread(t, late ? 2 : 1);
+  if (t >= C.grow[0] && t < E0 - 1) {   // the last bubble has become the page; the rest makes way
+    $("grows").style.opacity = 0;
+    el.style.opacity = 1 - seg(t, C.grow[0], C.grow[0] + 0.35);
+  }
+
+  const looped = t >= H.out;
+  $("typing").innerHTML = looped ? caret(0, 0) : boxText(t) + liveWords(t);
+  $("typing").style.opacity = looped ? seg(t, H.out + 0.35, DURATION - 0.05) : 1 - seg(t, G.end - 0.05, H.icon - 0.05);
+  glow(t);
+
+  // Quick replies: Tab moves the highlight, Return puts the picked one in the box.
+  const chipsOn = t >= B.chips && t < B.pick, at = B.tabs.filter((x) => x <= t).length - 1;
+  $("chips").innerHTML = !chipsOn ? "" : B.replies.map((r, i) => {
+    const u = easeOut(seg(t, B.chips + 0.05 * i, B.chips + 0.05 * i + 0.22));
+    return `<span class="chip${i === at ? " on" : ""}" style="opacity:${u}; transform:translateX(${lerp(-8, 0, u)}px)">${esc(r)}</span>`;
+  }).join("");
+
+  // The keys, under the box: Tab beneath the caret while it takes text, both side by side for replies.
+  const tab = $("tab"), ret = $("return");
+  const chipsUp = seg(t, B.chips + 0.15, B.chips + 0.35) * (1 - seg(t, B.pick + 0.2, B.pick + 0.4));
+  let show = 0, x = 53;
+  const under = $("here") ? $("here").offsetLeft + 56 - 8 : 53;
+  if (chipsUp > 0) show = chipsUp;
+  for (const [from, last] of [[A.show + 1.6, A.tabs[2]], [F.oneShow, F.oneTab], [F.twoShow, F.twoTab]]) {
+    const on = easeOut(seg(t, from + 0.05, from + 0.25)) * (1 - seg(t, last + 0.12, last + 0.3));
+    if (on > 0) { show = on; x = under; }
+  }
+  // It glides from word to word.
+  if (t >= A.tabs[0] && t < A.send) {
+    const n = A.tabs.filter((v) => v <= t).length, w = liveWidth(A.ghost[n - 1]);
+    x -= w * (1 - easeOut(seg(t, A.tabs[n - 1], A.tabs[n - 1] + 0.18)));
+  }
+  const press = Math.max(...[...A.tabs, ...B.tabs, F.oneTab, F.twoTab].map((v) => pressed(t, v)));
+  const key = (el, on, left, p) => {
+    el.style.opacity = on;
+    el.style.left = `${left}px`;
+    el.style.transform = `translateY(${2 * p}px) scale(${1 - 0.07 * p})`;
+    el.style.background = p > 0 ? mix(`color-mix(in srgb, var(--accent) 13%, var(--win))`, "var(--accent)", p) : "";
+    el.style.color = p > 0.35 ? "#fff" : "";
+  };
+  key(tab, show, x, press);
+  key(ret, chipsUp, 53 + tab.offsetWidth + 8, pressed(t, B.pick));
+}
+
+// ---- The trip plan ----
+const FIXES = [
+  ["Tomorow", "Tomorrow"], ["teh", "the"], ["trian", "train"], ["coats", "coast", "read"], ["teh", "the"],
+  ["wether", "weather", "read"], ["cna", "can"], ["susnet", "sunset", "end"],
+].reduce((list, [wrong, word, kind]) => {
+  const from = C.typed.text.indexOf(wrong, list.length ? list[list.length - 1].from + 1 : 0);
+  const next = from + wrong.length + 1;   // the next word's first letter
+  const at = kind === "read" ? C.stop + 0.1 * list.filter((f) => f.read).length : kind === "end" ? C.stop : C.typed.times[next] + 0.05;
+  list.push({ from, word, wrong, at, read: kind === "read" });
+  return list;
+}, []);
+/// A word autocorrect has just put right (FixPulse): 0.3 s from thick and strong to the resting line.
+function fixedWord(word, since) {
+  const p = easeOut(seg(since, 0, 0.3)), rest = 2.4, extra = 1.7 * (1 - p);
+  const strength = 1 - (1 - 0.45) * (1 - 0.85 * (1 - p));
+  return `<span class="fixed">${esc(word)}<i style="height:${rest + extra}px; margin-bottom:${-extra / 2}px; opacity:${strength}"></i></span>`;
+}
+function plan(t) {
+  const el = $("plan"), live = t >= C.grow[0] && t < C.leave[1];
+  el.style.opacity = live ? 1 : 0;
+  if (!live) return;
+  // The bubble just sent opens into the page it leads to.
+  const b = $("grows"), page = $("page").style, u = easeInOut(seg(t, ...C.grow));
+  const from = { x: b.offsetLeft, y: b.offsetTop, w: b.offsetWidth, h: b.offsetHeight }, to = { x: 36, y: -22, w: 568, h: 340 };
+  if (!from.w) Object.assign(from, { x: 440, y: 170, w: 164, h: 42 });
+  page.left = `${lerp(from.x, to.x, u)}px`;
+  page.top = `${lerp(from.y, to.y, u)}px`;
+  page.width = `${lerp(from.w, to.w, u)}px`;
+  page.height = `${lerp(from.h, to.h, u)}px`;
+  page.borderRadius = `${lerp(21, 12, u)}px`;
+  page.background = mix("var(--accent)", "var(--win)", seg(u, 0.05, 0.6));
+  $("page").firstElementChild.style.opacity = seg(u, 0.75, 1);
+  el.style.transform = `translateX(${-680 * easeInOut(seg(t, ...C.leave))}px)`;
+
+  const typed = C.typed.shown(t);
+  let html = "", at = 0;
+  for (const f of FIXES) {
+    if (t < f.at) continue;
+    html += esc(C.typed.text.slice(at, f.from)) + fixedWord(f.word, t - f.at);
+    at = f.from + f.wrong.length;
+  }
+  html += esc(C.typed.text.slice(at, Math.max(at, typed.length))) + (t >= C.stop ? "." : "");
+  $("line").innerHTML = html + caret(t, !typed ? C.grow[1] : t >= C.stop ? C.stop : Math.min(t, C.typed.end));
+}
+
+// ---- The email ----
+const POLISHED = ["Hello,", "We’ll be arriving late on Thursday, around 11 PM. Is that okay? We’d also love a quiet room, if possible.", "Thank you,\nAlex"];
+/// Polish marks the words it changed: here, the ones the rough note doesn't have.
+const rough = new Set(D.typed.text.toLowerCase().match(/[a-z0-9]+/g));
+const pieces = POLISHED.map((p) => p.match(/\S+\s*/g).map((w) => ({ w, changed: !rough.has(w.trim().toLowerCase().replace(/[^a-z0-9’]/g, "")) })));
+const count = pieces.flat().length;
+$("spin").innerHTML = Array.from({ length: 8 }, (_, i) => `<b style="transform:rotate(${i * 45}deg)"></b>`).join("");
+function mail(t) {
+  const el = $("mail"), live = t >= C.leave[0] && t < D.fly[1];
+  el.style.opacity = live ? 1 : 0;
+  if (!live) return;
+  // It slides in beside the plan, and leaves upward: sent.
+  const fly = Math.pow(seg(t, ...D.fly), 2.2);
+  el.style.transform = `translate(${680 * (1 - easeInOut(seg(t, ...C.leave)))}px, ${-400 * fly}px) scale(${1 - 0.12 * fly})`;
+
+  const typed = D.typed.shown(t), compose = $("compose");
+  if (t < D.land) {
+    const cut = Math.round(D.typed.text.length * easeInOut(seg(t, ...D.select)));
+    compose.innerHTML = cut > 0 ? `<span class="sel">${esc(typed.slice(0, cut))}</span>${esc(typed.slice(cut))}`
+      : esc(typed) + caret(t, !typed ? C.leave[1] : Math.min(t, D.typed.end));
+  } else {
+    // The polished text lands with a flash that fades.
+    const flash = `background:${mix("transparent", "var(--mark)", 1 - seg(t, D.land, D.land + 0.55))}; border-radius:3px`;
+    compose.innerHTML = POLISHED.map((p, i) =>
+      `<div class="para"><span style="${flash}">${esc(p)}</span>${i === POLISHED.length - 1 ? caret(t, D.land) : ""}</div>`).join("");
+  }
+
+  const keys = $("keys"), on = seg(t, D.keys - 0.3, D.keys - 0.12) * (1 - seg(t, D.panel + 0.05, D.panel + 0.2)), p = pressed(t, D.keys);
+  keys.style.opacity = on;
+  keys.style.left = "64px";
+  keys.style.top = "164px";
+  keys.style.transform = `translateY(${2 * p}px) scale(${1 - 0.05 * p})`;
+
+  const panel = $("panel"), inU = easeOut(seg(t, D.panel, D.panel + 0.25)), outU = easeInOut(seg(t, D.land - 0.02, D.land + 0.2));
+  panel.style.opacity = inU * (1 - outU);
+  panel.style.transform = `translateY(${lerp(-10, 0, inU) - 6 * outU}px) scale(${lerp(0.94, 1, spring(seg(t, D.panel, D.panel + 0.34))) - 0.03 * outU})`;
+  const shown = Math.floor(count * seg(t, ...D.draft) + 0.0001), done = t >= D.draft[1] + 0.05;
+  let i = 0;
+  $("draft").innerHTML = pieces.map((words) => `<div class="para">${words.map(({ w, changed }) => {
+    const seen = i++ < shown, body = w.trimEnd();
+    return `<span style="opacity:${seen ? 1 : 0}"><span class="${done && changed ? "hl" : ""}">${esc(body)}</span>${w.slice(body.length)}</span>`;
+  }).join("")}</div>`).join("");
+  $("spin").style.display = done ? "none" : "block";
+  [...$("spin").children].forEach((b, k) => { b.style.opacity = 0.2 + 0.7 * (((k - Math.floor(t * 10)) % 8 + 8) % 8) / 7; });
+  $("status").textContent = done ? "Changed words are highlighted." : "Polishing…";
+  const press = pressed(t, D.insert);
+  $("insert").style.opacity = done ? 1 : 0.45;   // off until the draft is finished
+  $("insert").style.transform = `scale(${1 - 0.08 * press})`;
+  $("insert").style.filter = `brightness(${1 + 0.35 * press})`;
+}
+
+// ---- Effects ----
 let manifest = null;
 const shots = {};
-const shotFor = (name) => shots[`${name}-${document.documentElement.dataset.theme}`] || shots[name];
-function scene2(t) {
-  const n = big.count(t);
-  $("big").innerHTML = esc(big.text.slice(0, n)) + caret(t, n < big.text.length ? t : big.end) + `<span class="anchor" id="anchor"></span>`;
-  const slot = SLOTS.find((s) => t >= s.start && t < s.end);
-  fx.clearRect(0, 0, 1000, 508);
-  if (slot && manifest) drawShot(shotFor(slot.name), t - slot.start, slot.stays ? 1 : 1 - seg(t, slot.end - 0.12, slot.end));
-  return SLOTS.map((s) => {
-    const on = t >= s.start && t < s.end;
-    const c = manifest ? shotFor(s.name).color : [1, 1, 1];
-    const rgb = `rgb(${c.slice(0, 3).map((v) => Math.round(v * 255)).join(",")})`;
-    return `<span class="dot" style="${on ? `background:${rgb}; box-shadow:0 0 8px ${rgb}; transform:scale(1.25)` : ""}"></span>`;
-  }).join("");
-}
 const fx = $("fx").getContext("2d");
-/// The close-up: the app draws its effects at 26 pt (its largest scale), shown here this much bigger.
-const ZOOM = 1.25;
+const slotAt = (t) => G.slots.find((s) => t >= s.start && t < s.end);
+const rgb = (c) => c.slice(0, 3).map((v) => Math.round(v * 255)).join(",");
+/// The app draws its effects at 26 pt (its largest scale), shown here as large as the line they finish.
+const ZOOM = (20 * CLOSE) / 26;
+function effects(t) {
+  fx.clearRect(0, 0, 1280, 800);
+  // The last one stays while the line leaves.
+  const last = G.slots[3], slot = slotAt(t) || (t >= last.end && t < H.icon ? last : null);
+  const mood = $("mood");
+  mood.style.opacity = 0;
+  if (!slot || !manifest) return;
+  const shot = shots[slot.name], leave = slot === last ? 1 - seg(t, G.end - 0.05, H.icon - 0.05) : 1 - seg(t, slot.end - 0.12, slot.end);
+  drawShot(shot, t - slot.start, leave);
+  mood.style.setProperty("--mood-color", `rgb(${rgb(shot.color)})`);
+  mood.style.opacity = `calc(var(--mood) * ${easeOut(seg(t, slot.start, slot.start + 0.5)) * leave})`;
+}
 function drawShot(shot, elapsed, alpha) {
-  // The canvas is part of the window (so it moves with it); the window is at rest while this is measured.
-  const a = $("anchor").getBoundingClientRect(), w = $("fx").getBoundingClientRect();
+  const a = $("here").getBoundingClientRect();
   fx.save();
   fx.scale(2, 2);
   // From here on: the suggestion's left edge on its baseline is the origin, in the app's points.
-  fx.translate(a.left - w.left, a.bottom - w.top);
+  fx.translate(a.left, a.bottom);
   fx.scale(ZOOM, ZOOM);
   // Particles sit behind the text, inside a box that fades out toward its edges.
   for (const p of shot.particles) drawParticle(shot, p, elapsed, alpha);
@@ -632,156 +759,51 @@ function drawParticle(shot, p, elapsed, alpha) {
   fx.restore();
 }
 
-// ---- Scene 3: autocorrect (fixes land by themselves, timed as the app times them) ----
-// Typed fast and sloppy, the way real typing samples come in: garbled words fixed as you go (once the
-// next word starts), then two only the sentence can settle ("coats" is a real word, and "wether" could
-// be whether or weather), fixed together when the full stop lands.
-const doc = typing("Tomorow we take teh trian to the coats, and if teh wether holds we cna stay for susnet", 0.6, 0.036, 51);
-const docEnd = doc.end + 0.4;   // the line sits a beat as typed before the full stop
-const FIXES = [
-  ["Tomorow", "Tomorrow"], ["teh", "the"], ["trian", "train"], ["coats", "coast", true], ["teh", "the"],
-  ["wether", "weather", true], ["cna", "can"], ["susnet", "sunset", "end"],
-].reduce((list, [wrong, word, kind]) => {
-  const from = doc.text.indexOf(wrong, list.length ? list[list.length - 1].from + 1 : 0);
-  const next = from + wrong.length + 1;   // the next word's first letter
-  const at = kind === true ? docEnd + 0.1 * list.filter((f) => f.smart).length : kind === "end" ? docEnd : doc.times[next] + 0.05;
-  list.push({ from, word, wrong, at, smart: kind === true });
-  return list;
-}, []);
-/// A word autocorrect has just put right: it lands with a tint that fades and keeps a faint underline a
-/// moment longer. The `smart` ones are held longer and lift a little, so they read.
-function fixedWord(word, since, smart) {
-  const hold = smart ? 1.0 : 0.25, keep = smart ? 2.0 : 1.2;
-  const tint = (smart ? 34 : 18) * seg(since, 0, 0.1) * (1 - seg(since, hold, hold + 0.5));
-  const line = 55 * seg(since, 0, 0.15) * (1 - seg(since, keep, keep + 0.5));
-  const lift = smart ? 1 + 0.09 * Math.sin(Math.PI * seg(since, 0, 0.32)) : 1;
-  return `<span class="fixed" style="transform:scale(${lift}); background:color-mix(in srgb, var(--accent) ${Math.round(tint)}%, transparent); box-shadow:0 1.5px 0 color-mix(in srgb, var(--accent) ${Math.round(line)}%, transparent)">${esc(word)}</span>`;
-}
-function scene3(t) {
-  const n = doc.count(t);
-  let html = "", at = 0;
-  for (const f of FIXES) {
-    if (t < f.at) continue;
-    html += esc(doc.text.slice(at, f.from)) + fixedWord(f.word, t - f.at, f.smart);
-    at = f.from + f.wrong.length;
-  }
-  html += esc(doc.text.slice(at, Math.max(at, n))) + (t >= docEnd ? "." : "");
-  const idle = !n ? 0 : t >= docEnd ? docEnd : n === doc.text.length ? doc.end : t;
-  $("doc-line").innerHTML = html + caret(t, idle);
-  return "";
-}
-
-// ---- Scene 4: Write for me (Polish), a rough reply to an email ----
-const rough = typing("confirm the meeting for tuesday 2pm", 0.5, 0.028, 31);
-// The polished reply, a paragraph each: the names come from the message it answers.
-const POLISHED = ["Hi Dana,", "Just confirming our meeting for Tuesday at 2 PM. Looking forward to it.", "Best,\nAlex"];
-const pieces = POLISHED.join("\n").match(/\S+\s*/g);
-const T4 = { select: [1.8, 2.1], keys: 2.2, panel: 2.35, draft: [2.65, 3.85], insert: 4.45, close: 4.6 };
-function scene4(t) {
-  const compose = $("compose"), panel = $("panel");
-  const typed = rough.text.slice(0, rough.count(t));
-  if (t < T4.close) {
-    const cut = Math.round(rough.text.length * easeInOut(seg(t, ...T4.select)));
-    compose.innerHTML = cut > 0
-      ? `<span class="sel">${esc(typed.slice(0, cut))}</span>${esc(typed.slice(cut))}`
-      : esc(typed) + caret(t, !typed ? 0 : typed.length < rough.text.length ? t : rough.end);
-  } else {
-    // The polished text lands with a flash that fades.
-    const u = seg(t, T4.close, T4.close + 0.5);
-    const flash = `background:color-mix(in srgb, var(--mark) ${Math.round(100 * (1 - u))}%, transparent); border-radius:3px`;
-    compose.innerHTML = POLISHED.map((p, i) =>
-      `<div class="para"><span style="${flash}">${esc(p)}</span>${i === POLISHED.length - 1 ? caret(t, T4.close) : ""}</div>`).join("");
-  }
-  // The message it answers lights up for a moment as the draft starts with its sender's name.
-  $("prev").style.background = `color-mix(in srgb, var(--accent) ${Math.round(16 * noticed(t, T4.draft[0]))}%, transparent)`;
-
-  const inU = easeOut(seg(t, T4.panel, T4.panel + 0.25)), outU = easeInOut(seg(t, T4.close - 0.02, T4.close + 0.18));
-  panel.style.opacity = inU * (1 - outU);
-  panel.style.transform = `translateY(${lerp(-8, 0, inU) - 5 * outU}px) scale(${lerp(0.94, 1, spring(seg(t, T4.panel, T4.panel + 0.32))) - 0.03 * outU})`;
-  const shown = Math.floor(pieces.length * seg(t, ...T4.draft) + 0.0001);
-  $("draft").innerHTML = pieces.map((w, i) => `<span style="opacity:${i < shown ? 1 : 0}">${esc(w)}</span>`).join("");
-  $("status").textContent = t < T4.draft[1] ? "Polishing…" : "";
-  const press = seg(t, T4.insert - 0.1, T4.insert) * (1 - seg(t, T4.insert + 0.08, T4.insert + 0.2));
-  $("insert").style.transform = `scale(${1 - 0.07 * press})`;
-  $("insert").style.filter = `brightness(${1 + 0.35 * press})`;
-
-  return "";
-}
-
-// ---- Scene 5: dictation (said with an um, an uh, a repeat and a change of mind; it lands cleaned up) ----
-// From the dictation eval's filler-and-correction case.
-const SAID = "Remind Alex to send the slides by Friday.";
-/// What's said, word by word: `drop` words are what cleanup leaves out (fillers, the repeat, the
-/// retracted day and the "no wait" that retracts it).
-const SPEECH = [
-  ["um", 1], ["remind"], ["alex"], ["to"], ["send"], ["the", 1], ["uh", 1], ["the"], ["slides"], ["by"],
-  ["thursday", 1], ["no", 1], ["wait", 1], ["friday"],
-];
-const T5 = { record: 0.75, speak: 1.0, stop: 4.85, land: 5.45, hide: 5.37, strike: 5.55 };
-/// When each word is said: an even pace, with pauses where someone hesitates.
-const spokenAt = (() => {
-  let t = T5.speak;
-  return SPEECH.map(([w]) => {
-    const at = t;
-    t += w === "um" || w === "uh" ? 0.42 : w === "thursday" ? 0.42 : w === "wait" ? 0.28 : 0.21;
-    return at;
-  });
-})();
-function scene5(t) {
-  const landed = easeOut(seg(t, T5.land, T5.land + 0.2));
-  $("said").innerHTML = (t >= T5.land ? `<span style="opacity:${landed}">${SAID}</span>` : "") + caret(t, t >= T5.land ? T5.land : 0) + `<span class="anchor" id="say-anchor"></span>`;
-  // The pill sits just under the caret.
-  const pill = $("pill"), win = pill.parentElement.getBoundingClientRect(), a = $("say-anchor").getBoundingClientRect();
-  const scale = win.width / 500 || 1;
-  const inU = easeOut(seg(t, T5.record, T5.record + 0.2)), outU = seg(t, T5.hide, T5.hide + 0.18);
-  pill.style.left = `${(a.left - win.left) / scale + 6}px`;
-  pill.style.top = `${(a.bottom - win.top) / scale + 9}px`;
-  pill.style.opacity = inU * (1 - outU);
-  pill.style.transform = `scale(${lerp(0.7, 1, spring(seg(t, T5.record, T5.record + 0.28)))})`;
-  const working = easeInOut(seg(t, T5.stop, T5.stop + 0.22));
-  const pulse = 0.5 + 0.5 * Math.sin((t - T5.record) * 2 * Math.PI / 1.0);
-  const color = working > 0.5 ? `rgba(242,242,246,${0.55 + 0.45 * pulse})` : `rgba(255,69,58,${0.5 + 0.5 * pulse})`;
-  pill.style.width = `${lerp(28, 116, working)}px`;
-  pill.innerHTML = glyph("mic", color) + `<span style="opacity:${working}">Transcribing…</span>`;
-
-  // The words as they're said (a red dot while listening). Once the note has the clean line, what
-  // cleanup left out fades and is struck through.
-  const struck = easeInOut(seg(t, T5.strike, T5.strike + 0.35));
-  const listening = seg(t, T5.speak - 0.2, T5.speak) * (1 - seg(t, T5.stop, T5.stop + 0.2));
-  const words = SPEECH.map(([w, drop], i) => {
-    const u = easeOut(seg(t, spokenAt[i], spokenAt[i] + 0.16));
-    if (u <= 0) return "";
-    const hesitation = w === "um" || w === "uh";
-    const o = u * (drop ? lerp(hesitation ? 0.55 : 1, 0.35, struck) : 1);
-    const word = drop && struck > 0 ? `<s style="text-decoration-color:color-mix(in srgb, #ff453a ${Math.round(struck * 100)}%, transparent)">${w}</s>` : w;
-    return `<span style="display:inline-block; opacity:${o}; transform:translateY(${lerp(5, 0, u)}px)${hesitation ? "; font-style:italic" : ""}">${word}</span>`;
-  }).join(" ");
-  return `<span class="spoken"><i class="rec" style="opacity:${listening * (0.5 + 0.5 * pulse)}"></i><span>${words}</span></span>`;
-}
-
-// ---- Scene 6: privacy ----
-function scene6(t, length) {
-  const out = 1 - easeInOut(seg(t, length - 0.5, length));
+// ---- Closing card ----
+function closing(t) {
+  const out = 1 - easeInOut(seg(t, H.out, H.out + 0.45));
+  $("end").style.opacity = t >= H0 ? 1 : 0;
+  if (t < H0) return;
   const rise = (el, from, dy) => {
-    const u = easeOut(seg(t, from, from + 0.5));
+    const u = easeOut(seg(t, H.icon + from, H.icon + from + 0.5));
     el.style.opacity = u * out;
     el.style.transform = `translateY(${lerp(dy, 0, u)}px)`;
   };
-  // The icon springs up where the last window folded away, with a soft glow opening behind it.
-  const u = easeOut(seg(t, 0, 0.4));
-  $("icon").style.opacity = u * out;
-  $("icon").style.transform = `scale(${lerp(0.55, 1, spring(seg(t, 0, 0.55))) * lerp(1, 0.94, 1 - out)})`;
-  const glow = easeOut(seg(t, 0.1, 1.1));
-  $("halo").style.opacity = glow * out * (0.8 + 0.2 * Math.sin((t - 1.1) * 1.6) * seg(t, 1.1, 1.6));
-  $("halo").style.transform = `scale(${lerp(0.5, 1, glow)})`;
-  rise($("end-title"), 0.3, 10);
-  rise($("end-sub"), 0.5, 10);
-  rise($("end-name"), 0.75, 6);
-  $("end").style.opacity = t < 0 || t > length ? 0 : 1;
+  const s = t - H.icon;
+  $("icon").style.opacity = easeOut(seg(s, 0, 0.35)) * out;
+  $("icon").style.transform = `scale(${lerp(0.5, 1, spring(seg(s, 0, 0.6))) * lerp(0.94, 1, out)})`;
+  const g = easeOut(seg(s, -0.1, 1.1));
+  $("halo").style.opacity = g * out * (0.8 + 0.2 * Math.sin((s - 1.1) * 1.6) * seg(s, 1.1, 1.6));
+  $("halo").style.transform = `scale(${lerp(0.5, 1, g)})`;
+  rise($("end-title"), 0.25, 12);
+  rise($("end-sub"), 0.5, 12);
+  rise($("end-name"), 0.8, 6);
+}
+
+// ---- Captions ----
+function captions(t) {
+  const c = CAPTIONS.find((x) => t >= x.from && t < x.to), cap = $("caption"), kick = $("kicker"), dots = $("dots");
+  const local = c ? t - c.from : 0, out = c ? easeInOut(seg(t, c.to - 0.28, c.to)) : 1;
+  // A caption arrives a word at a time and leaves as one.
+  cap.innerHTML = !c ? "" : c.text.split(" ").map((word, i) => {
+    const u = easeOut(seg(local, 0.07 * i, 0.38 + 0.07 * i));
+    return `<span style="display:inline-block; opacity:${u}; transform:translateY(${lerp(10, 0, u)}px); filter:blur(${lerp(3, 0, u)}px)">${esc(word)}</span>`;
+  }).join(" ");
+  cap.style.opacity = 1 - out;
+  cap.style.transform = `translateY(${(c && c.kicker ? 8 : 0) - 5 * out}px)`;
+  const k = easeOut(seg(local, 0, 0.35));
+  kick.textContent = (c && c.kicker) || "";
+  kick.style.opacity = k * (1 - out);
+  kick.style.transform = `translateY(${lerp(6, 0, k) - 5 * out}px)`;
+  const moods = c && c.text === "Choose your mood." && manifest, slot = slotAt(t);
+  dots.innerHTML = !moods ? "" : G.slots.map((s) => {
+    const color = `rgb(${rgb(shots[s.name].color)})`;
+    return `<i style="${s === slot ? `background:${color}; box-shadow:0 0 9px ${color}; transform:scale(1.3)` : ""}"></i>`;
+  }).join("");
+  dots.style.opacity = easeOut(seg(local, 0.3, 0.7)) * (1 - out);
 }
 
 // ---- One frame ----
-const SCENE = { s1: scene1, s2: scene2, s3: scene3, s4: scene4, s5: scene5 };
 function render(time) {
   const t = ((time % DURATION) + DURATION) % DURATION;
   // The background glows drift slowly, once around per loop.
@@ -790,57 +812,12 @@ function render(time) {
   stage.setProperty("--ay", `${8 + 5 * Math.cos(turn)}%`);
   stage.setProperty("--bx", `${86 - 8 * Math.sin(turn + 1)}%`);
   stage.setProperty("--by", `${96 - 6 * Math.cos(turn + 1)}%`);
-
-  let caption = null, kicker = null, sub = "", capLocal = 0, capOut = 0;
-  for (const sc of SCENES) {
-    const el = $(sc.id), local = t - sc.start, length = sc.end - sc.start;
-    const active = local >= 0 && local < length;
-    let row = "";
-    if (sc.id === "end") {
-      if (active) scene6(local, length); else el.style.opacity = 0;
-    } else {
-      // A window is on stage from the start of its arrival to the end of its departure.
-      const { enter, exit } = MOVES[sc.id], after = local - length;
-      const live = local >= enter[1] && after < exit[2];
-      el.style.opacity = live ? 1 : 0;
-      place(el, null, 0);   // at rest while the scene lays itself out and measures
-      if (!live) continue;
-      row = SCENE[sc.id](local);
-      if (exit[0] === "genieOut") {
-        // The yellow button dips just before the window minimizes.
-        const at = exit[1] - 0.14, dip = seg(after, at - 0.08, at) * (1 - seg(after, at + 0.1, at + 0.2));
-        el.querySelector(".lights i:nth-child(2)").style.filter = dip > 0 ? `brightness(${1 - 0.4 * dip})` : "none";
-      }
-      const outU = seg(after, exit[1], exit[2]), inU = seg(local, enter[1], enter[2]);
-      if (outU > 0) place(el, exit[0], outU); else if (inU < 1) place(el, enter[0], inU);
-    }
-    if (!active) continue;
-    caption = sc.caption;
-    kicker = sc.kicker || null;
-    sub = row;
-    // The genie sweeps through the caption's place: the words leave ahead of it.
-    const move = MOVES[sc.id] || {}, lead = move.exit && move.exit[0] === "genieOut" ? -move.exit[1] + 0.12 : 0.35;
-    capLocal = local;
-    capOut = easeInOut(seg(local, length - lead, length - lead + 0.3));
-  }
-  // The caption arrives a word at a time and leaves as one.
-  const cap = $("caption"), subEl = $("sub");
-  cap.innerHTML = !caption ? "" : caption.split(" ").map((word, i) => {
-    const u = easeOut(seg(capLocal, 0.12 + 0.07 * i, 0.5 + 0.07 * i));
-    return `<span style="display:inline-block; opacity:${u}; transform:translateY(${lerp(9, 0, u)}px); filter:blur(${lerp(3, 0, u)}px)">${esc(word)}</span>`;
-  }).join(" ");
-  cap.style.opacity = caption ? 1 - capOut : 0;
-  // A scene with a smaller line above its caption moves the caption and its row down to make room.
-  const down = kicker ? 16 : 0;
-  cap.style.transform = `translateY(${down - 5 * capOut}px)`;
-  const kick = $("kicker"), kickIn = easeOut(seg(capLocal, 0.05, 0.4));
-  kick.textContent = kicker || "";
-  kick.style.opacity = kicker ? kickIn * (1 - capOut) : 0;
-  kick.style.transform = `translateY(${lerp(6, 0, kickIn) - 5 * capOut}px)`;
-  const subIn = easeOut(seg(capLocal, 0.3, 0.75));
-  subEl.innerHTML = caption ? sub : "";
-  subEl.style.opacity = caption ? subIn * (1 - capOut) : 0;
-  subEl.style.transform = `translateY(${down + lerp(8, 0, subIn) - 7 * capOut}px)`;
+  chat(t);
+  plan(t);
+  mail(t);
+  effects(t);
+  closing(t);
+  captions(t);
 }
 window.render = render;
 
@@ -848,14 +825,10 @@ window.render = render;
 window.ready = (async () => {
   $("icon").src = params.get("icon") || "../../Resources/AppIcon-1024.png";
   const jobs = [$("icon").decode().catch(() => {})];
-  for (const name of ["mic"]) {
-    const img = new Image();
-    img.src = `${framesBase}/glyph-${name}.png`;
-    jobs.push(img.decode());
-  }
   manifest = await (await fetch(`${framesBase}/manifest.json`)).json();
   for (const shot of manifest.shots) {
-    shots[shot.name] = shot;
+    if (!shot.name.endsWith(`-${theme}`)) continue;
+    shots[shot.name.replace(/-(dark|light)$/, "")] = shot;
     shot.images = Array.from({ length: shot.frames }, (_, i) => {
       const img = new Image();
       img.src = `${framesBase}/${shot.name}/${String(i).padStart(4, "0")}.png`;

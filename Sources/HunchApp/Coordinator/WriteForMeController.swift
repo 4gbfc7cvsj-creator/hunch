@@ -200,7 +200,7 @@ final class WriteForMeController: WriteForMePanelDelegate {
         // The draft plays the suggestions' pop-in: this app's own look, else Appearance.
         let settings = models.settings
         panel.effectLook = settings.effectsForWriteForMe
-            ? GhostTweaks(target.policy).appearance ?? settings.appearance : nil
+            ? GhostTweaks(target.policy).look(main: settings.appearance) : nil
         panel.show(near: caret, mode: mode, original: target.range.source, spoken: spoken?.text)
         generate()
     }
@@ -682,17 +682,18 @@ final class WriteForMeController: WriteForMePanelDelegate {
                 unconfirmed = true
             }
         }
+        coordinator.keylessText.noteOwnInsert()
         let outcome = await inserter.insertHoldingClipboard(draft, into: fresh.app, mode: mode,
                                                             chunkSize: policy.injectionChunkSize ?? 16,
-                                                            workarounds: policy.insertionWorkarounds)
+                                                            workarounds: policy.insertionWorkarounds, holder: .writeForMe)
         if case .failed(let reason) = outcome {
             Self.log("insert failed: \(reason)")
-            inserter.releaseClipboard(restore: true)
+            inserter.releaseClipboard(restore: true, holder: .writeForMe)
             fallBackToClipboard(draft)
             return
         }
         if unconfirmed {
-            inserter.releaseClipboard(restore: false)
+            inserter.releaseClipboard(restore: false, holder: .writeForMe)
             // The alert takes focus: give the host time to get to the paste first.
             try? await Task.sleep(for: Self.refocusWait)
             fallBackToClipboard(draft, maybeInserted: true)
@@ -704,11 +705,11 @@ final class WriteForMeController: WriteForMePanelDelegate {
                               until: { WriteRange.showsDraft(draft, before: $0.before) }) != nil else {
             // Maybe it went in and the field reads differently: the draft stays on the clipboard.
             Self.log("draft not seen in the field: \(trace.line) draft=\(draft.count)")
-            inserter.releaseClipboard(restore: false)
+            inserter.releaseClipboard(restore: false, holder: .writeForMe)
             fallBackToClipboard(draft, maybeInserted: true)
             return
         }
-        inserter.releaseClipboard(restore: true)
+        inserter.releaseClipboard(restore: true, holder: .writeForMe)
         learning?.noteDraftInserted(field: fresh.field, draft: draft)
     }
 

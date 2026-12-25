@@ -326,7 +326,7 @@ final class ModelController {
         }
         if activeEntry?.id == entry.id, engine != nil,
            loadedOptions == Self.loadOptions(settings.runtime, trainedContext: summary.contextLength,
-                                             efficiency: inEfficiencyMode) { return }
+                                             efficiency: inEfficiencyMode, largeModelPrompt: Self.usesLargeModelPrompt(entry)) { return }
         let gentle = swapGently
         swapGently = false
         let token = loadState.beginLoad()
@@ -343,7 +343,7 @@ final class ModelController {
         }
 
         let options = Self.loadOptions(settings.runtime, trainedContext: summary.contextLength,
-                                       efficiency: inEfficiencyMode)
+                                       efficiency: inEfficiencyMode, largeModelPrompt: Self.usesLargeModelPrompt(entry))
         // Dynamic Power Mode on a released model: point the reload at the new pick and load nothing
         // (it loads with the next suggestion, like any idle reload).
         if gentle, case .idle = status, engine != nil,
@@ -391,9 +391,10 @@ final class ModelController {
     private func installEngine(options: RuntimeOptions) {
         // Typo check: hide suggestions after a misspelled word (English and other spaced scripts;
         // CJK is skipped); preface echoes of the framer's own header are suppressed.
-        let post = DefaultPostProcessor(spellChecker: spellChecker,
+        var post = DefaultPostProcessor(spellChecker: spellChecker,
                                         spellLanguages: SpellLanguages.current,
                                         prefaceTexts: DocumentFramer.prefacePhrases)
+        post.minCharacters = DefaultPostProcessor.appMinCharacters
         engine = LocalCompletionEngine(host: host, postProcessor: post,
                                        promptTokenBudget: Self.promptBudget(contextTokens: options.contextTokens),
                                        resultCacheCapacity: 32,
@@ -412,14 +413,20 @@ final class ModelController {
     /// Runtime options for a load: at least `RuntimeOptions.defaultContextTokens` of context (older
     /// settings files saved 2048), but never more than the model was trained on. Kept field prompts
     /// get the Mac's memory tier's budget; in Efficiency mode none: the small model there gains least
-    /// from them and the memory matters most.
+    /// from them and the memory matters most. Models with `LargeModelPrompt` get a larger context.
     static func loadOptions(_ saved: RuntimeOptions, trainedContext: Int?, efficiency: Bool = false,
-                            ramBytes: UInt64 = MachineFacts.physicalMemory) -> RuntimeOptions {
+                            largeModelPrompt: Bool = false, ramBytes: UInt64 = MachineFacts.physicalMemory) -> RuntimeOptions {
         var options = saved
         options.fieldPromptCacheBytes = fieldPromptCacheBytes(efficiency: efficiency, ramBytes: ramBytes)
-        let wanted = max(saved.contextTokens, RuntimeOptions.defaultContextTokens)
+        let wanted = max(saved.contextTokens, largeModelPrompt ? LargeModelPrompt.contextTokens : RuntimeOptions.defaultContextTokens)
         options.contextTokens = trainedContext.map { min(wanted, max($0, 512)) } ?? wanted
         return options
+    }
+
+    /// Whether this model gets the longer prompt for larger models, which needs a larger context.
+    static func usesLargeModelPrompt(_ entry: ModelEntry) -> Bool {
+        guard let summary = entry.summary else { return false }
+        return LargeModelPrompt.applies(to: DefaultModelProfileDetector().detect(summary, fileName: entry.id.relativePath))
     }
 
     /// The framer's token budget: the context minus room for the suggestion and its branches.

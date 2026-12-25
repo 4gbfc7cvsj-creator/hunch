@@ -18,6 +18,15 @@ struct SettingLabel: View {
     }
 }
 
+extension View {
+    /// A row that depends on the switch above it: indented under it, and off (dimmed) while `enabled` is false.
+    func dependentRow(enabled: Bool = true) -> some View {
+        padding(.leading, 16)
+            .disabled(!enabled)
+            .opacity(enabled ? 1 : 0.45)
+    }
+}
+
 /// An "i" that shows `text` (markdown links work, see `SettingsLinks`) in a popover on click (click again or click away to close) or while
 /// the pointer is on it. Inside a control's label, hover events don't always arrive, so the click
 /// is what makes it dependable. No system tooltip: it would show a second copy next to the popover.

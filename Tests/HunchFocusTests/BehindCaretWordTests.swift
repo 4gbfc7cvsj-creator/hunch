@@ -47,3 +47,21 @@ import Testing
     let window = String(text.suffix(BehindCaret.checkedTail)) + "ok"
     #expect(BehindCaret.typedSince(window: window, textToCaret: text) == 2)
 }
+
+// Chromium: the field gives no bounds by index, the static text pieces inside it do.
+
+@Test func aWordIsFoundInItsPiece() throws {
+    let text = "We beleive it.\n\nThe second\u{A0}part teh end"
+    let leaves = ["We ", "beleive", " it.", "The second part ", "teh end"]
+    let first = try #require(BehindCaret.leaf(leaves, in: text, holding: 3..<10))
+    #expect(first.index == 1 && first.location == 0)
+    let start = text.utf16.count - 7
+    let last = try #require(BehindCaret.leaf(leaves, in: text, holding: start..<(start + 3)))
+    #expect(last.index == 4 && last.location == 0)
+}
+
+@Test func noPieceWhenTheWordSpansTwoOrTheTextDiffers() {
+    #expect(BehindCaret.leaf(["We be", "leive"], in: "We beleive", holding: 3..<10) == nil)
+    #expect(BehindCaret.leaf(["Placeholder", "We beleive"], in: "We beleive", holding: 3..<10) == nil)
+    #expect(BehindCaret.leaf([], in: "We beleive", holding: 3..<10) == nil)
+}

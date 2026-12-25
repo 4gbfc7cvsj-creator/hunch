@@ -63,7 +63,7 @@ public final class JSONPolicyStore: AppPolicyStoring {
     /// A missing file loads as `freshPatches` (written out when there are any) with
     /// `freshMigrations` marked as run. Entries this build can't read are skipped; when anything in
     /// an existing file can't be read (an entry, the whole file, or a newer schema), the file is
-    /// first copied next to itself (`backupURL`) so the next write can't lose it for good.
+    /// first copied next to itself (`SafeLoad`) so the next write can't lose it for good.
     public init(fileURL: URL, freshPatches: [PolicyKey: AppPolicyPatch] = [:], freshMigrations: [String] = []) {
         self.url = fileURL
         var loaded = State()
@@ -80,25 +80,11 @@ public final class JSONPolicyStore: AppPolicyStoring {
                 loaded.migrations = Set(file.migrations)
             }
             if file == nil || file!.skipped > 0 || file!.schemaVersion > Self.schemaVersion {
-                Self.backUp(data, of: fileURL)
+                SafeLoad.keepCopy(of: data, from: fileURL)
             }
         }
         self.state = Mutex(loaded)
         if isNew, !freshPatches.isEmpty { try? write(loaded) }
-    }
-
-    /// Where a file that couldn't be fully read is kept: `<name>.unreadable-<date>.json`.
-    static func backupURL(for fileURL: URL, at date: Date = Date()) -> URL {
-        let stamp = ISO8601DateFormatter().string(from: date).replacingOccurrences(of: ":", with: "-")
-        let name = fileURL.deletingPathExtension().lastPathComponent + ".unreadable-\(stamp).json"
-        return fileURL.deletingLastPathComponent().appendingPathComponent(name)
-    }
-
-    private static func backUp(_ data: Data, of fileURL: URL) {
-        let backup = backupURL(for: fileURL)
-        guard !FileManager.default.fileExists(atPath: backup.path) else { return }
-        try? data.write(to: backup, options: .atomic)
-        try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: backup.path)
     }
 
     public var userPatches: [PolicyKey: AppPolicyPatch] { state.withLock { $0.patches } }

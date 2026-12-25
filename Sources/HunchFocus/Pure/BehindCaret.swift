@@ -60,6 +60,32 @@ public enum BehindCaret {
         checkedText(textToCaret).utf16.count + typedSlack
     }
 
+    /// Which of `leaves` (the texts of the pieces a host shows `text` in, in order) holds the whole
+    /// `range` (UTF-16) of `text`, and where in it. What `text` has between pieces (line breaks) is
+    /// skipped. Nil when the pieces don't add up to `text`, or the range spans two.
+    public static func leaf(_ leaves: [String], in text: String, holding range: Range<Int>) -> (index: Int, location: Int)? {
+        let units = Array(text.utf16)
+        func plain(_ u: UInt16) -> UInt16 { u == 0xA0 ? 0x20 : u }
+        guard range.lowerBound >= 0, range.upperBound <= units.count, !range.isEmpty else { return nil }
+        var at = 0
+        for (i, leaf) in leaves.enumerated() {
+            let piece = leaf.utf16.map(plain)
+            guard !piece.isEmpty else { continue }
+            func matches(_ start: Int) -> Bool {
+                start + piece.count <= units.count && piece.indices.allSatisfy { plain(units[start + $0]) == piece[$0] }
+            }
+            while !matches(at) {
+                // Only line breaks and what stands for an object may lie between two pieces.
+                guard at < units.count, [0x0A, 0x0D, 0x2028, 0x2029, 0xFFFC, 0x200B].contains(units[at]) else { return nil }
+                at += 1
+            }
+            if range.lowerBound < at { return nil }
+            if range.upperBound <= at + piece.count { return (i, range.lowerBound - at) }
+            at += piece.count
+        }
+        return nil
+    }
+
     public static func usableWordRect(_ rect: CGRect?, maxHeight: CGFloat = 120) -> CGRect? {
         guard let rect, rect.width > 0.5, rect.height > 2, rect.height <= maxHeight, rect.width <= 1200,
               rect.minX.isFinite, rect.minY.isFinite else { return nil }

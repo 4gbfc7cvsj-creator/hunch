@@ -1,13 +1,23 @@
 import Foundation
 
+/// Whether macros run in a place (typed or spoken, every kind). Never where Hunch is off for the app or
+/// site (its Suggestions switch, its category's, or a pause in the app), whatever its own Macros switch
+/// says (the user's rule, 2026-12-21). The general Suggestions switch doesn't stop them: they have
+/// their own in Settings → Macros.
+public enum MacroGate {
+    public static func allows(settings: HunchSettings, policy: AppPolicy) -> Bool {
+        settings.macros.enabled && policy.enabled && (policy.macrosEnabled ?? true)
+    }
+}
+
 /// Which reads of the focused field an insert may wait on: Write for me's accepted draft, an Ask a
-/// Model answer, a model command's result. Macros (Ask and model commands included) work with
-/// suggestions off, so their inserts must see the field there too; a field read only for
-/// autocorrect, with macros off as well, is nobody's insert material.
+/// Model answer, a model command's result. Macros (Ask and model commands included) work with the
+/// general Suggestions switch off, so their inserts must see the field there too; a field read only
+/// for autocorrect, with no macros there, is nobody's insert material.
 public enum InsertReadGate {
     public static func allows(settings: HunchSettings, policy: AppPolicy) -> Bool {
         if settings.enabled && policy.enabled { return true }
-        return settings.macros.enabled && (policy.macrosEnabled ?? true)
+        return MacroGate.allows(settings: settings, policy: policy)
     }
 }
 

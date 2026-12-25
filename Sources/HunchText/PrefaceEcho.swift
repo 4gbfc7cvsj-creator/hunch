@@ -10,6 +10,7 @@ enum PrefaceEcho {
     /// Header and label wording of the document framer (v1 and v2) at the time of writing.
     static let builtInPhrases: [String] = [
         "A personal piece of writing, reproduced exactly as its author typed it.",
+        "The author's piece, which follows on from the text above",
         "Written by one person in their own words, exactly as they typed it.",
         "Notes on the writer and their style",
         "The author's own notes on how they write, which this text follows",
@@ -75,7 +76,9 @@ enum PrefaceEcho {
     /// with "conversation is formal: write". Whole phrases, not 3-word runs: "the way I" or "in complete sentences"
     /// alone are ordinary writing.
     static let toneNotePhrases = ["conversation is casual", "conversation is formal", "write the way i write in it",
-                                  "lowercase and short replies", "proper capitals and punctuation"]
+                                  "lowercase and short replies", "proper capitals and punctuation",
+                                  // The note for an official form (`OfficialForm.instruction`).
+                                  "others will read it as a record", "plain complete and neutral"]
 
     /// The suggestion repeats a tone-note phrase that the typed text doesn't already hold.
     static func echoesToneNote(_ suggestion: String, before: String) -> Bool {

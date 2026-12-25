@@ -12,11 +12,17 @@ extension LocalCompletionEngine: ContinuationScoring {
         guard case .ready(let entry, let profile) = await host.state() else { return nil }
         remember(profile, for: entry)
         let framer = registry.framer(for: profile, override: framerOverride)
-        let input = request.input
+        let input: PromptInput = {
+            var i = request.input
+            if LargeModelPrompt.applies(to: profile) { LargeModelPrompt.apply(&i) }
+            return i
+        }()
         let budget = promptTokenBudget
         let cache = self.cache
         let planner = self.planner
         return try await host.withSession(request.id) { session -> [Float] in
+            // Framed for another model (a swap since the state was read): no scores.
+            if let actual = session.modelEntryID, actual != entry { throw CancellationError() }
             _ = cache.adopt(session)
             let counter = SessionTokenCounter(session: session)
             let framed = framer.frame(input, profile: profile, budget: budget, counter: counter)

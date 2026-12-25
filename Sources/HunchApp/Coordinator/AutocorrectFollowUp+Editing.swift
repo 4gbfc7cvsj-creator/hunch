@@ -13,11 +13,11 @@ extension AutocorrectFollowUp {
     /// Replaces `plan.word` (ending `plan.tail` before the caret) with `plan.replacement` and puts the
     /// caret back. True when done and seen in the field. Never types unless the check before passed.
     func replaceBehindCaret(_ plan: CatchUpPlan, fresh: TextContext, app: AppIdentity,
-                            policy: AppPolicy) async -> Bool {
+                            policy: AppPolicy, tone: FixPulse.Tone = .fixed) async -> Bool {
         let field = fresh.field
         switch await hooks.selectBehindCaret(field, plan.span, plan.word) {
         case .success(let caret):
-            return await finishAXReplacement(plan, caret: caret, fresh: fresh, app: app, policy: policy)
+            return await finishAXReplacement(plan, caret: caret, fresh: fresh, app: app, policy: policy, tone: tone)
         case .failure(.textDiffers):
             Self.log("catch-up: field text differs, nothing done")
             return false
@@ -39,11 +39,11 @@ extension AutocorrectFollowUp {
             Self.log("catch-up: too far back for arrow keys")
             return false
         }
-        return await keyboardReplacement(plan, fresh: fresh, app: app, policy: policy)
+        return await keyboardReplacement(plan, fresh: fresh, app: app, policy: policy, tone: tone)
     }
 
     private func finishAXReplacement(_ plan: CatchUpPlan, caret: Int, fresh: TextContext, app: AppIdentity,
-                                     policy: AppPolicy) async -> Bool {
+                                     policy: AppPolicy, tone: FixPulse.Tone) async -> Bool {
         let field = fresh.field
         guard hooks.isHoldingKeys() else {
             Self.log("catch-up: key hold ran out before typing")
@@ -51,6 +51,7 @@ extension AutocorrectFollowUp {
             _ = await hooks.placeCaret(field, caret, plan.span, 0, 0)
             return false
         }
+        typedAt = .now
         let outcome = await inserter.insert(plan.replacement, into: app, mode: policy.insertion,
                                             chunkSize: policy.injectionChunkSize ?? 16,
                                             workarounds: policy.insertionWorkarounds)
@@ -70,7 +71,7 @@ extension AutocorrectFollowUp {
         switch await hooks.placeCaret(field, location, plan.replacement + plan.tail,
                                       plan.replacement.utf16.count + plan.tailUTF16, plan.replacement.utf16.count) {
         case .success(let rect):
-            if let rect { hooks.flash(rect) } else { Self.log("highlight: no bounds after catch-up in \(app.bundleID)") }
+            if let rect { drawPulse([rect], tone: tone) } else { Self.log("highlight: no bounds after catch-up in \(app.bundleID)") }
             return true
         case .failure:
             // The host took the selection but not the caret move: walk back with the arrow keys.
@@ -82,14 +83,14 @@ extension AutocorrectFollowUp {
                 return false
             }
             await highlight(field: field, back: plan.replacement.utf16.count + plan.tailUTF16,
-                            length: plan.replacement.utf16.count, when: back)
+                            length: plan.replacement.utf16.count, tone: tone, when: back)
             return true
         }
     }
 
     /// Left over the tail, Shift+Left over the word, check, type the fix, Right over the tail, check.
     private func keyboardReplacement(_ plan: CatchUpPlan, fresh: TextContext, app: AppIdentity,
-                                     policy: AppPolicy) async -> Bool {
+                                     policy: AppPolicy, tone: FixPulse.Tone) async -> Bool {
         let field = fresh.field
         for _ in 0..<plan.tailCharacters where !hooks.pressKey(Self.leftArrow, false, app) {
             Self.log("catch-up: arrow key refused (secure input, or \(app.bundleID) not frontmost)")
@@ -108,6 +109,7 @@ extension AutocorrectFollowUp {
             await walkBack(plan, fresh: fresh, app: app)
             return false
         }
+        typedAt = .now
         let outcome = await inserter.insert(plan.replacement, into: app, mode: policy.insertion,
                                             chunkSize: policy.injectionChunkSize ?? 16,
                                             workarounds: policy.insertionWorkarounds)
@@ -129,7 +131,7 @@ extension AutocorrectFollowUp {
             return false
         }
         await highlight(field: field, back: plan.replacement.utf16.count + plan.tailUTF16,
-                        length: plan.replacement.utf16.count, when: back)
+                        length: plan.replacement.utf16.count, tone: tone, when: back)
         return true
     }
 
@@ -198,9 +200,10 @@ extension AutocorrectFollowUp {
     /// half changed (`TailReplaceRecovery`), so a word is never left deleted.
     func replaceTail(original: String, deleting count: Int, typing typed: String, expecting expected: String,
                      field: FieldID, app: AppIdentity, policy: AppPolicy, what: String) async -> TextContext? {
+        typedAt = .now
         let outcome = await inserter.replace(deletingBackward: count, with: typed, into: app, mode: policy.insertion,
                                              chunkSize: policy.injectionChunkSize ?? 16,
-                                             workarounds: policy.insertionWorkarounds)
+                                             workarounds: policy.insertionWorkarounds, pauses: false)
         if case .failed(let reason) = outcome {
             Self.log("\(what): typing refused (\(reason))")
             await putBack(original: original, deleted: String(original.suffix(count)), typed: typed,
@@ -212,23 +215,24 @@ extension AutocorrectFollowUp {
         }) {
             return shown
         }
-        // Not seen in time: one fresh read decides. The edit may have landed late (then the caller's
+        // Not seen in time: fresh reads decide. The edit may have landed late (then the caller's
         // undo and history still get it), or stopped partway (then the text goes back as it was), so
         // letters are never lost silently (2026-12-12 TextEdit burst).
         let deleted = String(original.suffix(count))
-        guard let now = await hooks.readNow(field), now.field == field, now.selectionLength == 0,
-              !now.hasMarkedText else {
+        guard let (now, outcome) = await settledOutcome(original: original, deleted: deleted, typed: typed,
+                                                        expected: expected, field: field) else {
             Self.log("\(what): not seen in the field, no read after")
             return nil
         }
-        switch TailReplaceRecovery.afterTimeout(original: original, deleted: deleted, typed: typed,
-                                                expected: expected, now: now.before) {
+        switch outcome {
         case .landed:
             Self.log("\(what): seen late in the field")
             return now
         case let .putBack(deleteCount, text):
             Self.log("\(what): not seen in the field, half done")
             await typeBack(deleteCount: deleteCount, text: text, app: app, policy: policy, what: what)
+            // The same reread would fail here the same way at every pause.
+            if what == "rewrite" { rewriteChecked = (field, original) }
             return nil
         case .leave:
             Self.log("\(what): not seen in the field")
@@ -236,20 +240,44 @@ extension AutocorrectFollowUp {
         }
     }
 
+    /// Where an edit that wasn't seen in time ended up. A half-done one counts only once the field stops
+    /// changing (`TailReplaceRecovery.Settling`): a slow host may still be typing it, and putting the old
+    /// text back then would leave both. Nil without a usable read.
+    private func settledOutcome(original: String, deleted: String, typed: String, expected: String,
+                                field: FieldID) async -> (read: TextContext, outcome: TailReplaceRecovery.Timeout)? {
+        let started = ContinuousClock.now
+        var settling = TailReplaceRecovery.Settling()
+        while true {
+            guard let now = await hooks.readNow(field), now.field == field, now.selectionLength == 0,
+                  !now.hasMarkedText else { return nil }
+            let outcome = TailReplaceRecovery.afterTimeout(original: original, deleted: deleted, typed: typed,
+                                                           expected: expected, now: now.before)
+            let elapsed = (ContinuousClock.now - started) / .seconds(1)
+            guard case .putBack = outcome else { return (now, outcome) }
+            if settling.isSettled(now.before, at: elapsed) { return (now, outcome) }
+            // Changing all this time: nothing is typed over it.
+            if elapsed > Self.recoveryLimit { return (now, .leave) }
+            try? await Task.sleep(for: Self.pollInterval)
+        }
+    }
+
+    /// Longest `settledOutcome` watches a field that keeps changing (keys are held at most 1.5 s in all), in seconds.
+    private static let recoveryLimit = 0.8
+
     /// After a refused edit: restores the text before the caret when the field shows it half changed.
     private func putBack(original: String, deleted: String, typed: String, field: FieldID, app: AppIdentity,
                          policy: AppPolicy, what: String) async {
         try? await Task.sleep(for: Self.pollInterval)
-        guard let now = await hooks.readNow(field), now.field == field, now.selectionLength == 0,
-              let fix = TailReplaceRecovery.restore(original: original, deleted: deleted, typed: typed, now: now.before)
-        else { return }
-        await typeBack(deleteCount: fix.deleteCount, text: fix.text, app: app, policy: policy, what: what)
+        let expected = String(original.dropLast(deleted.count)) + typed
+        guard case let (_, .putBack(deleteCount, text))? = await settledOutcome(
+            original: original, deleted: deleted, typed: typed, expected: expected, field: field) else { return }
+        await typeBack(deleteCount: deleteCount, text: text, app: app, policy: policy, what: what)
     }
 
     private func typeBack(deleteCount: Int, text: String, app: AppIdentity, policy: AppPolicy, what: String) async {
         let outcome = await inserter.replace(deletingBackward: deleteCount, with: text, into: app,
                                              mode: policy.insertion, chunkSize: policy.injectionChunkSize ?? 16,
-                                             workarounds: policy.insertionWorkarounds)
+                                             workarounds: policy.insertionWorkarounds, pauses: false)
         if case .failed(let reason) = outcome {
             Self.log("\(what): couldn't put the text back (\(reason))")
         } else {
@@ -266,15 +294,38 @@ extension AutocorrectFollowUp {
         return nil
     }
 
-    /// Flashes the changed word. Logs why not when the host gives no bounds for it (host name only).
-    func highlight(field: FieldID, back: Int, length: Int, when read: TextContext) async {
+    /// Pulses the line under the changed word. Logs why not when the host gives no bounds for it (host name only).
+    func highlight(field: FieldID, back: Int, length: Int, tone: FixPulse.Tone, when read: TextContext) async {
+        await highlight(field: field, spans: [(back, length)], tone: tone, when: read)
+    }
+
+    /// Pulses the line under each changed word (`back`: UTF-16 units from the caret to its start).
+    func highlight(field: FieldID, spans: [(back: Int, length: Int)], tone: FixPulse.Tone,
+                   when read: TextContext) async {
         guard read.selectionLength == 0 else { return }
-        switch await hooks.boundsBehindCaret(field, back, length) {
-        case .success(let rect):
-            hooks.flash(rect)
-        case .failure(let miss):
-            Self.log("highlight: none (\(miss.rawValue)) in \(read.app.bundleID)")
+        var rects: [CGRect] = []
+        for span in spans {
+            switch await hooks.boundsBehindCaret(field, span.back, span.length) {
+            case .success(let rect):
+                rects.append(rect)
+            case .failure(let miss):
+                Self.log("highlight: none (\(miss.rawValue)) in \(read.app.bundleID)")
+                // Keys are held meanwhile: a host that doesn't answer isn't asked again for each word.
+                if miss == .timedOut { return drawPulse(rects, tone: tone) }
+            }
         }
+        drawPulse(rects, tone: tone)
+    }
+
+    /// Draws the pulses and logs how long after the typing started they came (perf.log).
+    func drawPulse(_ rects: [CGRect], tone: FixPulse.Tone) {
+        guard !rects.isEmpty else { return }
+        hooks.pulse(rects, tone)
+        if let start = typedAt {
+            let ms = Int((ContinuousClock.now - start) / .milliseconds(1))
+            Self.log("pulse: \(rects.count) drawn \(ms) ms after typing")
+        }
+        typedAt = nil
     }
 
     func finish(field: FieldID) {

@@ -25,9 +25,8 @@ public final class MyAvatarStore {
     /// `fileURL` nil keeps everything in memory (tests).
     public init(fileURL: URL?) {
         self.fileURL = fileURL
-        guard let fileURL, let data = try? Data(contentsOf: fileURL),
-              let saved = try? JSONDecoder().decode([String: [MyAvatar]].self, from: data) else { return }
-        byApp = saved
+        guard let fileURL else { return }
+        byApp = SafeLoad.json(LenientDictionary<LenientArray<MyAvatar>>.self, at: fileURL)?.values.mapValues(\.values) ?? [:]
     }
 
     public func avatars(app: String, now: Date = Date()) -> [MyAvatar] {
@@ -85,6 +84,7 @@ public final class MyAvatarStore {
     /// Forgets every saved avatar.
     public func clear() {
         pending = [:]
+        if let fileURL { try? SafeLoad.removeCopies(of: fileURL) }
         guard !byApp.isEmpty else { return }
         byApp = [:]
         write()

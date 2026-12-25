@@ -44,6 +44,7 @@ enum SettingsPanesSnapshot {
             ("appearance", AnyView(AppearancePane(model: model))),
             ("shortcuts", AnyView(ShortcutsPane(model: model))),
             ("privacy", AnyView(PrivacyDataPane(model: model))),
+            ("troubleshooting", AnyView(TroubleshootingSheet())),
         ]
         for (name, view) in panes {
             for dark in [false, true] {

@@ -197,11 +197,14 @@ final class AppsModel {
         let edits = pendingTyped
         pendingTyped = [:]
         for (key, fields) in edits {
-            apply(key) { p in for (field, value) in fields { p[keyPath: field] = value } }
+            let saved = apply(key) { p in for (field, value) in fields { p[keyPath: field] = value } }
+            // Not saved (a full disk): kept, and written with the next change or when Settings closes.
+            if !saved { pendingTyped[key] = fields }
         }
     }
 
-    private func apply(_ key: PolicyKey, _ change: (inout AppPolicyPatch) -> Void) {
+    @discardableResult
+    private func apply(_ key: PolicyKey, _ change: (inout AppPolicyPatch) -> Void) -> Bool {
         var p = patch(key)
         change(&p)
         if case .category(let name) = key {
@@ -209,14 +212,19 @@ final class AppsModel {
             // a preset equal to its built-in settings is simply not saved.
             let saved = CategoryPresets.savedKey(named: name, in: patches) ?? .category(name: name)
             let isPresetValue = CategoryPresets.preset(named: name) == p
-            guard write(isPresetValue ? nil : p, for: saved) else { return }
+            guard write(isPresetValue ? nil : p, for: saved) else { return false }
         } else {
             let stored: AppPolicyPatch? = p == AppPolicyPatch() ? nil : p
-            guard write(stored, for: key) else { return }
+            guard write(stored, for: key) else { return false }
         }
         patches = store.userPatches
         onChange()
+        return true
     }
+
+    /// Counts resets: a box whose text was typed and reset within the save pause sees no change of the
+    /// saved value, and follows this instead.
+    private(set) var resets = 0
 
     /// Saves one place's or category's settings. A failure (a full disk, a policy file from a newer
     /// Hunch that this one may not overwrite) is shown rather than the control silently snapping back.
@@ -315,6 +323,7 @@ final class AppsModel {
     /// "−": forgets the place's settings and category and unlists it. What was learned there is kept.
     func remove(_ key: PolicyKey) {
         flushTyped()  // typed text first, so a late save can't undo this
+        pendingTyped[key] = nil
         write(nil, for: key)
         places.remove(key)
         if case .domain(let pattern) = key { siteIcons.forget(pattern: pattern) }
@@ -326,6 +335,8 @@ final class AppsModel {
     /// Resets behavior to built-in; the category (or explicit None) is kept (it isn't a behavior).
     func removeAll(_ key: PolicyKey) {
         flushTyped()  // typed text first, so a late save can't undo this
+        pendingTyped[key] = nil
+        defer { resets += 1 }
         if case .category(let name) = key {
             if isPreset(name) { restorePreset(name) } else { edit(key) { $0 = AppPolicyPatch() } }
             return
@@ -423,6 +434,8 @@ final class AppsModel {
 
     func restorePreset(_ name: String) {
         flushTyped()  // typed text first, so a late save can't undo this
+        pendingTyped[.category(name: name)] = nil
+        defer { resets += 1 }
         guard isPreset(name), let saved = CategoryPresets.savedKey(named: name, in: patches) else { return }
         write(nil, for: saved)
         patches = store.userPatches
@@ -467,15 +480,21 @@ final class AppsModel {
         flushTyped()  // typed text first, so a late save can't undo this
         guard !isPreset(old), let new = AppCategories.clean(new) else { return }
         guard AppCategories.same(old, new) || !categoryNames.contains(where: { AppCategories.same($0, new) }) else { return }
-        if let saved = CategoryPresets.savedKey(named: old, in: patches) {
-            let settings = patches[saved]
-            write(nil, for: saved)
-            write(settings, for: .category(name: new))
-            patches = store.userPatches
-        }
+        // The new category first, the old one last: a save that fails partway loses no settings.
+        let saved = CategoryPresets.savedKey(named: old, in: patches)
+        let renamed = PolicyKey.category(name: new)
+        if let saved, saved != renamed, !write(patches[saved], for: renamed) { return }
         for (key, p) in patches where key.isPlace && p.appCategory.map({ AppCategories.same($0, old) }) == true {
-            edit(key) { $0.appCategory = new }
+            var moved = p
+            moved.appCategory = new
+            guard write(moved, for: key) else {
+                patches = store.userPatches
+                onChange()
+                return
+            }
         }
+        if let saved, saved != renamed { write(nil, for: saved) }
+        patches = store.userPatches
         if case .category(let n)? = selection, AppCategories.same(n, old) { selection = .category(name: new) }
         onChange()
     }
@@ -589,12 +608,7 @@ struct AppsPane: View {
         Group {
             if sheetOnly { settingsSheet } else { pane }
         }
-        .alert("Hunch couldn\u{2019}t save the change",
-               isPresented: Binding(get: { model.saveError != nil }, set: { if !$0 { model.clearSaveError() } })) {
-            Button("OK") { model.clearSaveError() }
-        } message: {
-            Text(model.saveError ?? "")
-        }
+        .modifier(SaveErrorAlert(model: model, active: !sheetOnly && !gridSheetOpen))
     }
 
     private var pane: some View {
@@ -690,6 +704,8 @@ struct AppsPane: View {
             .padding(12)
         }
         .frame(width: Self.sheetSize(pane: paneSize).width, height: Self.sheetSize(pane: paneSize).height)
+        // While the sheet is up, only the sheet can show an alert.
+        .modifier(SaveErrorAlert(model: model, active: true))
         .sheet(item: $model.naming) { mode in namingSheet(mode) }
         .sheet(isPresented: Binding(get: { addingSite != nil }, set: { if !$0 { addingSite = nil } })) {
             addSiteSheet
@@ -1138,8 +1154,8 @@ private struct PatchEditor: View {
             case "suggestions", "searchFields", "suggestedReplies", "length", "dynamicLength", "start", "acceptWord",
                  "acceptAll", "midSentence", "emoticon", "emoji", "smartQuotes", "shell", "insertion",
                  "nonBreakingSpaces", "spaceAsKey", "backspaceAfterPaste": self = .suggestions
-            case "autocorrect", "autocorrectStrength", "fixAutomatically", "capitalization", "punctuation",
-                 "confused", "shorthand", "textReplacements": self = .autocorrect
+            case "autocorrect", "autocorrectStrength", "mistakeAction", "capitalization", "punctuation",
+                 "confused", "shorthand", "quotes", "textReplacements": self = .autocorrect
             case "writeShape": self = .writeForMe
             case "screenContext", "learning", "personalInfo", "instructions", "tone": self = .context
             case "macros", "macroKinds": self = .macros
@@ -1235,13 +1251,12 @@ private struct PatchEditor: View {
             // Autocorrect works with suggestions off, so it isn't greyed out with them.
             Section {
                 DisclosureGroup(isExpanded: openBinding(.autocorrect)) {
-                    tri("Suggest Corrections", \.autocorrectEnabled, autocorrectOffGenerally ? false : base?.autocorrect)
+                    tri("Autocorrect", \.autocorrectEnabled, autocorrectOffGenerally ? false : base?.autocorrect)
                     .searchAnchor("apps.autocorrect")
                     if !autocorrectOffGenerally {
-                        strengthRow(base)
+                        mistakeActionRow(base)
                             .disabled(autocorrectOff)
-                        tri("Apply Corrections Automatically", \.fixAutomaticallyAllowed, base?.fixAutomatically)
-                        .searchAnchor("apps.fixAutomatically")
+                        strengthRow(base)
                             .disabled(autocorrectOff)
                         tri("Auto-capitalization", \.autoCapitalizationAllowed, base?.autoCapitalization)
                         .searchAnchor("apps.capitalization")
@@ -1255,10 +1270,12 @@ private struct PatchEditor: View {
                         tri("Allow chat shorthand", \.leavesChatShorthand, base?.leavesChatShorthand)
                         .searchAnchor("apps.shorthand")
                             .disabled(autocorrectOff)
-                        tri("Fix quotes", \.fixesQuotes, base?.fixesQuotes)
-                        .searchAnchor("apps.quotes")
-                            .disabled(autocorrectOff)
-                        tri("Apply Text Replacements", \.appliesTextReplacements, base?.appliesTextReplacements)
+                        if mistakeAction(base) != .underline {
+                            tri("Fix quotes", \.fixesQuotes, base?.fixesQuotes)
+                            .searchAnchor("apps.quotes")
+                                .disabled(autocorrectOff)
+                        }
+                        tri("Apply text replacements", \.appliesTextReplacements, base?.appliesTextReplacements)
                         .searchAnchor("apps.textReplacements")
                             .disabled(autocorrectOff)
                     }
@@ -1266,8 +1283,9 @@ private struct PatchEditor: View {
                     DisclosureBarLabel("Autocorrect", isOpen: openBinding(.autocorrect))
                 }
             } footer: {
-                if !autocorrectOffGenerally, model.patch(key).autocorrectStrength != nil, !strongAllowed(base) {
-                    FooterText("Tips: \(AutocorrectCopy.strongNeedsAutomatic)")
+                if !autocorrectOffGenerally, model.patch(key).autocorrectStrength != nil,
+                   !mistakeAction(base).allowsStrong {
+                    FooterText("Tips: \(AutocorrectCopy.strongNeedsAction)")
                 }
             }
             if suggestionsOffGenerally {
@@ -1304,7 +1322,7 @@ private struct PatchEditor: View {
                     if !suggestionsOff, canvasSiteWithoutScreenContext {
                         FooterText(Self.canvasScreenContextWarning)
                     } else if !suggestionsOff, !model.generalSettings.screenContextEnabled {
-                        FooterText("\(SettingsLinks.md("Screen Awareness", "personalization.screenAwareness")) is off, so "
+                        FooterText("\(SettingsLinks.md("Screen awareness", "personalization.screenAwareness")) is off, so "
                                    + "screen context works only where Allow screen context is set to On.")
                     }
                 }
@@ -1332,15 +1350,19 @@ private struct PatchEditor: View {
     // MARK: Macros
 
     /// Macros here: the switch, then each kind's trigger and on/off (Settings → Macros → Category).
-    /// Works with suggestions off, so it never greys out with them.
+    /// Greyed out where Hunch is off for this place (`MacroGate`); the general Suggestions switch doesn't
+    /// matter here.
     @ViewBuilder private func macrosSection(_ base: InheritedPolicy?) -> some View {
         let general = model.generalSettings.macros
         let fromCategory = model.categoryPatch(for: key)
-        let on = model.patch(key).macrosEnabled ?? fromCategory?.macrosEnabled ?? base?.macros ?? general.enabled
+        let hunchOff = (model.patch(key).enabled ?? base?.hunchOn ?? fromCategory?.enabled) == false
+        let on = !hunchOff
+            && (model.patch(key).macrosEnabled ?? fromCategory?.macrosEnabled ?? base?.macros ?? general.enabled)
         Section {
             DisclosureGroup(isExpanded: openBinding(.macros)) {
                 tri("Macros", \.macrosEnabled, general.enabled ? base?.macros : false, allowOn: general.enabled)
                     .searchAnchor("apps.macros")
+                    .disabled(hunchOff)
                 if general.enabled {
                     // Indented under the switch: each kind is part of it.
                     ForEach(MacroKind.allCases) { kind in
@@ -1356,6 +1378,8 @@ private struct PatchEditor: View {
         } footer: {
             if !general.enabled {
                 FooterText("Macros are off in \(SettingsLinks.md("Macros", "macros.enabled")).")
+            } else if hunchOff {
+                FooterText("Suggestions are off here, so macros don\u{2019}t work here either.")
             } else if !on {
                 FooterText("Macros are off here, so the settings below don\u{2019}t apply.")
             } else if let note = macroClashNote(base: base, category: fromCategory, general: general) {
@@ -1510,7 +1534,7 @@ private struct PatchEditor: View {
         + "\(SettingsLinks.md("Suggestions", "suggestions.enabled")), "
         + "\(SettingsLinks.md("Autocorrect", "autocorrect")), Write for me, "
         + "\(SettingsLinks.md("dictation", "dictation.enabled")) cleanup and quick replies use only Hunch\u{2019}s "
-        + "own model on this Mac, and \(SettingsLinks.md("macros", "macros.enabled")) here (Ask a Model, model "
+        + "own model on this Mac, and \(SettingsLinks.md("macros", "macros.enabled")) here (Ask a model, model "
         + "commands) use only models on this Mac. Where no model is on this Mac, those features "
         + "don\u{2019}t work here."
 
@@ -1590,7 +1614,7 @@ private struct PatchEditor: View {
                     if let look = p.appearance {
                         OwnLookEditor(look: Binding(get: { model.patch(key).appearance ?? look },
                                                     set: { new in model.edit(key) { $0.appearance = new } }),
-                                      replay: $replay)
+                                      main: model.mainAppearance, replay: $replay)
                     }
                     if !isCategory {
                         DisclosureGroup(isExpanded: $advancedAppearanceOpen) {
@@ -1774,11 +1798,35 @@ private struct PatchEditor: View {
         }
     }
 
-    /// Apply Corrections Automatically as it comes out here: Strong needs it (its reread changes text itself).
-    private func strongAllowed(_ base: InheritedPolicy?) -> Bool {
-        let general = model.generalSettings
-        return general.autocorrectEnabled && general.autocorrectFixAutomatically
-            && (model.patch(key).fixAutomaticallyAllowed ?? base?.fixAutomatically ?? true)
+    /// "When Hunch finds a mistake" when left at Default here.
+    private func inheritedAction(_ base: InheritedPolicy?) -> AutocorrectAction {
+        base?.mistakeAction ?? model.categoryPatch(for: key)?.autocorrectAction
+            ?? model.generalSettings.autocorrectBaseAction
+    }
+
+    /// This place's own choice; one saved before the choice existed ("Apply corrections automatically" on or
+    /// off here) shows as what it does.
+    private func ownAction(_ base: InheritedPolicy?) -> AutocorrectAction? {
+        let patch = model.patch(key)
+        if let own = patch.autocorrectAction { return own }
+        let general = model.generalSettings.autocorrectBaseAction
+        return patch.fixAutomaticallyAllowed.map { !$0 && general == .fix ? .show : general }
+    }
+
+    /// "When Hunch finds a mistake" as it comes out here.
+    private func mistakeAction(_ base: InheritedPolicy?) -> AutocorrectAction { ownAction(base) ?? inheritedAction(base) }
+
+    private func mistakeActionRow(_ base: InheritedPolicy?) -> some View {
+        let layer = model.categoryPatch(for: key)
+        let fromCategory = layer?.autocorrectAction != nil || layer?.fixAutomaticallyAllowed != nil
+        return Picker(AutocorrectCopy.actionTitle, selection: Binding(
+            get: { ownAction(base) },
+            set: { v in model.edit(key) { $0.autocorrectAction = v; $0.fixAutomaticallyAllowed = nil } })) {
+            Text(defaultLabel(inheritedAction(base).title, from: fromCategory ? model.category(key) : nil))
+                .tag(AutocorrectAction?.none)
+            ForEach(AutocorrectAction.allCases, id: \.self) { Text($0.title).tag(AutocorrectAction?.some($0)) }
+        }
+        .searchAnchor("apps.mistakeAction")
     }
 
     /// Per-app Strength: a Custom toggle (off = Default: the category's, else the general one), and the same
@@ -1787,9 +1835,9 @@ private struct PatchEditor: View {
         let chosen = model.patch(key).autocorrectStrength
         let fromCategory = model.categoryPatch(for: key)?.autocorrectStrength
         let general = model.generalSettings
-        let automatic = strongAllowed(base)
+        let action = mistakeAction(base)
         let inherited = AutocorrectStrength.allowed(base?.strength ?? fromCategory ?? general.autocorrectStrength,
-                                                    automatic: automatic)
+                                                    action: action)
         Toggle(isOn: Binding(
             get: { chosen != nil },
             set: { on in model.edit(key) { $0.autocorrectStrength = on ? inherited : nil } })) {
@@ -1800,17 +1848,17 @@ private struct PatchEditor: View {
         }
         .searchAnchor("apps.autocorrectStrength")
         if let chosen {
-            let shown = AutocorrectStrength.allowed(chosen, automatic: automatic)
+            let shown = AutocorrectStrength.allowed(chosen, action: action)
             StopSlider(title: "Strength", detail: shown.summary,
                        count: AutocorrectStrength.allCases.count,
                        index: Binding(
                            get: { AutocorrectStrength.allCases.firstIndex(of: shown) ?? 1 },
                            set: { i in model.edit(key) {
                                $0.autocorrectStrength = AutocorrectStrength.allowed(AutocorrectStrength.allCases[i],
-                                                                                    automatic: automatic)
+                                                                                    action: action)
                            } }),
                        value: shown.title,
-                       maxIndex: AutocorrectStrength.maxIndex(automatic: automatic))
+                       maxIndex: AutocorrectStrength.maxIndex(action: action))
         }
     }
 
@@ -2161,9 +2209,10 @@ private struct WriteShapeRows: View {
 // MARK: - Own look
 
 /// An app's or category's own look: the effect, color and strength from Settings → Appearance,
-/// with a preview. The effect's fine-tuning comes along from where the look was copied.
+/// with a preview. The effect's sliders are the ones in Settings → Appearance (`withSliders`).
 private struct OwnLookEditor: View {
     @Binding var look: AppearanceSettings
+    let main: AppearanceSettings
     @Binding var replay: Int
 
     private var effects: [PopInAnimation] {
@@ -2173,7 +2222,7 @@ private struct OwnLookEditor: View {
     }
 
     var body: some View {
-        AppearancePreview(appearance: look, replay: replay)
+        AppearancePreview(appearance: look.withSliders(of: main), replay: replay)
             .onTapGesture { replay += 1 }
         Picker("Effect", selection: Binding(get: { look.animation }, set: { look.animation = $0; replay += 1 })) {
             ForEach(effects, id: \.self) { Text(AppearancePane.name($0)).tag($0) }
@@ -2213,6 +2262,22 @@ private struct OwnLookEditor: View {
             look.customColor = StoredColor(red: Double(ns.redComponent), green: Double(ns.greenComponent),
                                            blue: Double(ns.blueComponent))
         })
+    }
+}
+
+/// "Hunch couldn't save the change", from whichever window is in front (`active`).
+private struct SaveErrorAlert: ViewModifier {
+    let model: AppsModel
+    let active: Bool
+
+    func body(content: Content) -> some View {
+        content.alert("Hunch couldn\u{2019}t save the change",
+                      isPresented: Binding(get: { active && model.saveError != nil },
+                                           set: { if !$0, active { model.clearSaveError() } })) {
+            Button("OK") { model.clearSaveError() }
+        } message: {
+            Text(model.saveError ?? "")
+        }
     }
 }
 
@@ -2268,6 +2333,9 @@ private struct InstructionsRows: View {
                     // Restored or reset under us: show what is saved now, so the next keystroke can't save
                     // the old text back.
                     if let shown = InstructionsDraft.resync(draft: draft, own: new, inherited: inherited) { draft = shown }
+                }
+                .onChange(of: model.resets) { _, _ in
+                    if let shown = InstructionsDraft.resync(draft: draft, own: own, inherited: inherited) { draft = shown }
                 }
             if !inheritedText.isEmpty {
                 HStack(alignment: .firstTextBaseline) {

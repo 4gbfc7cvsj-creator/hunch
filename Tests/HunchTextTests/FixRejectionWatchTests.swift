@@ -197,3 +197,29 @@ struct FixRejectionWatchSpanTests {
     }
 }
 
+
+@Test func aRereadPuttingTheWordBackIsNotARejection() {
+    // Without the reread's note this read counts as a rejection: the word as typed is back.
+    var user = fixed()
+    #expect(user.update(field: 1, before: stem + "csv ") == "csv")
+
+    var w = fixed()
+    w.takenOverByReread(word: "csv", fix: "css")
+    #expect(w.update(field: 1, before: stem + "csv ") == nil)
+    #expect(w.update(field: 1, before: stem + "csv file") == nil)
+    #expect(w.leave() == nil)
+}
+
+@Test func aFixARereadReplacedIsNotKept() {
+    var w = fixed()
+    #expect(w.update(field: 1, before: stem + "css file") == nil)
+    w.takenOverByReread(word: "csv", fix: "css")
+    #expect(w.leave() == nil)
+    #expect(w.takeKept().isEmpty)
+}
+
+@Test func aRereadOfAnotherFixLeavesTheWatch() {
+    var w = fixed()
+    w.takenOverByReread(word: "teh", fix: "the")
+    #expect(w.isWatching)
+}

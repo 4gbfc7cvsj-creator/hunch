@@ -37,6 +37,7 @@ struct SuggestionsPane: View {
                             SettingLabel("Quick replies layout", info: GeneralPane.quickRepliesLayoutInfo)
                         }
                         .searchAnchor("suggestions.suggestedRepliesLayout")
+                        .dependentRow()
                     }
                     Toggle("Trailing space", isOn: model.bind(\.wordUnits.includeTrailingSpace))
                     .searchAnchor("suggestions.trailingSpace")
@@ -124,14 +125,17 @@ struct SuggestionsPane: View {
             Text("Dark").tag("dark")
         }
         .searchAnchor("suggestions.skinTone")
+        .dependentRow(enabled: model.settings.emoji.enabled)
         Toggle("Also offer yellow", isOn: model.bind(\.emoji.includeNeutral))
         .searchAnchor("suggestions.alsoYellow")
+        .dependentRow(enabled: model.settings.emoji.enabled)
         Picker("People", selection: model.bind(\.emoji.gender)) {
             Text("Gender-neutral").tag("neutral")
             Text("Female").tag("female")
             Text("Male").tag("male")
         }
         .searchAnchor("suggestions.emojiPeople")
+        .dependentRow(enabled: model.settings.emoji.enabled)
     }
 
     static let chatShorthandInfo = "In a chat Hunch reads as casual, suggestions use the shorthand you "
@@ -215,7 +219,7 @@ struct SuggestionsPane: View {
                     .frame(width: 80, alignment: .trailing)
             }
         } label: {
-            SettingLabel("Screen text amount", info: "How much on-screen text a suggestion can use, nearest to the cursor first. More helps when the whole window is one topic (an email, a document); less keeps busy chats from crowding out your own writing. Needs \(SettingsLinks.md("Screen Awareness", "personalization.screenAwareness")) on.")
+            SettingLabel("Screen text amount", info: "How much on-screen text a suggestion can use, nearest to the cursor first. More helps when the whole window is one topic (an email, a document); less keeps busy chats from crowding out your own writing. Needs \(SettingsLinks.md("Screen awareness", "personalization.screenAwareness")) on.")
         }
         .searchAnchor("suggestions.screenAmount")
         .disabled(!model.settings.screenContextEnabled)

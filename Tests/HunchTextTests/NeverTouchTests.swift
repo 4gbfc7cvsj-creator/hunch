@@ -251,6 +251,12 @@ struct NeverTouchPathTests {
         #expect(!NeverTouch.suggestionsWait(before: "the NASA"))
         #expect(!NeverTouch.suggestionsWait(before: "thanks @alex"))
         #expect(!NeverTouch.suggestionsWait(before: ""))
+        // Names and choices only look like code or a path.
+        for said in ["my iPhone", "push it to GitHub", "on YouTube.", "for macOS", "ask McKenna", "he/she/they", "red/green/bl"] {
+            #expect(!NeverTouch.suggestionsWait(before: "so " + said), "\(said)")
+        }
+        #expect(NeverTouch.suggestionsWait(before: "open src/main/app.swift"))
+        #expect(NeverTouch.suggestionsWait(before: "in /usr/local/bin"))
         // The field is only the token (an address bar, a file name box): left as it is.
         #expect(!NeverTouch.suggestionsWait(before: "example.com/docs"))
         #expect(!NeverTouch.suggestionsWait(before: "  https://example.com/do"))

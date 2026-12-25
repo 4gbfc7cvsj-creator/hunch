@@ -28,7 +28,10 @@ extension SuggestionCoordinator {
     func scheduleRewrite(_ context: TextContext, policy: AppPolicy) {
         rewriteTimer?.cancel()
         rewriteTimer = nil
-        guard let autocorrect, correctionMode(policy).rewritesAtPauses, autocorrect.fixesAutomatically(policy),
+        let allowed = rereadGate.allows(before: context.before, after: context.after, sameField: rereadField == context.field)
+        rereadField = context.field
+        guard allowed else { return }
+        guard let autocorrect, correctionMode(policy).rewritesAtPauses, autocorrect.looksBehindCaret(policy),
               AutocorrectFollowUp.catchUpSurface(context.metadata.surface), context.selectionLength == 0,
               !SpreadsheetFormula.isFormula(in: context),
               engine(policy) is any FieldRewriting,
@@ -42,7 +45,8 @@ extension SuggestionCoordinator {
         rewriteTimer = Task { @MainActor [weak self] in
             try? await Task.sleep(for: wait)
             guard !Task.isCancelled, let self, let latest = self.latestContext?.context,
-                  latest.field == context.field, latest.before == context.before else { return }
+                  latest.field == context.field, latest.before == context.before,
+                  self.autocorrect?.isOfferingFix != true else { return }
             self.startRewrite(latest, policy: policy, lastKey: lastKey)
         }
     }
@@ -55,7 +59,7 @@ extension SuggestionCoordinator {
         options.fixesCapitals = policy.autoCapitalizationAllowed && settings().autocorrectCapitalization
         options.fixesPunctuation = settings().fixPunctuation && policy.fixesPunctuation
         options.leavesShorthand = shorthandOutcome(policy: policy, field: context.field).leavesShorthand
-        options.leavesQuotes = !(policy.fixesQuotes ?? settings().autocorrectFixQuotes)
+        options.leavesQuotes = leavesQuotes(policy)
         // Names and terms on screen are never changed (the finder leaves them alone too).
         options.keptWords = screen?.screenWords(for: context.field, policy: policy,
                                                 windowTitle: titleForWords(context)).words ?? []
@@ -111,6 +115,12 @@ extension SuggestionCoordinator {
         handle(.context(context, geometry))
     }
 
+    /// Fix quotes off: words in quotes aren't changed. "Underline it" changes nothing by itself, so there
+    /// they are looked at like any other.
+    private func leavesQuotes(_ policy: AppPolicy) -> Bool {
+        policy.mistakeAction != .underline && !(policy.fixesQuotes ?? settings().autocorrectFixQuotes)
+    }
+
     /// The finder rebuilt only when the learned-word set changes (it indexes those words).
     /// The shorthand switch is per app (gated globally, and off in a formal conversation), so it is set on a
     /// copy for each call (the cache is shared).
@@ -131,7 +141,8 @@ extension SuggestionCoordinator {
         }
         finder.modelFree = !correctionMode(policy).usesModel
         finder.leavesShorthand = shorthandOutcome(policy: policy, field: field).leavesShorthand
-        finder.leavesQuotes = !(policy.fixesQuotes ?? settings().autocorrectFixQuotes)
+        finder.leavesQuotes = leavesQuotes(policy)
+        finder.flagsQuotes = policy.mistakeAction == .fix && settings().autocorrectUnderlinesUnsure
         finder.fixesCapitals = policy.autoCapitalizationAllowed && settings().autocorrectCapitalization
         finder.fixesConfusedWords = settings().autocorrectFixConfusedWords && policy.fixConfusedWordsAllowed
         finder.textReplacements = TextReplacements.system()
@@ -170,6 +181,11 @@ extension SuggestionCoordinator {
                                   bundleID: context.app.bundleID, urlHost: context.urlHost,
                                   windowTitle: titleForWords(context))
         autocorrect?.fixConfidence = { finder.confidence(typed: $0, fixed: $1) }
+        // Strong: an unsure fix waits for the reread (`scheduleRewrite`'s conditions), so a term isn't changed
+        // for a moment and nothing needs undoing.
+        let rereads = correctionMode(policy).rewritesAtPauses && policy.mistakeAction == .fix
+            && engine(policy) is any FieldRewriting && !SpreadsheetFormula.isFormula(in: context)
+        autocorrect?.waitsForReread = rereads ? { finder.waitsForReread(typed: $0, fixed: $1) } : nil
         func dismissed(_ word: String) -> Bool {
             dismissedCorrections?.field == context.field
                 && CorrectionGate.isDismissed(word, dismissed: dismissedCorrections?.words ?? [])
@@ -192,18 +208,20 @@ extension SuggestionCoordinator {
         // when no read came right after it (fast typing), and fixed behind the caret if need be. An
         // ambiguous word waits for the next one; then the model chooses (it replaces behind the
         // caret, so no caret geometry needed).
-        if let autocorrect, autocorrect.fixesAutomatically(policy),
+        if let autocorrect, autocorrect.looksBehindCaret(policy),
            AutocorrectFollowUp.catchUpSurface(context.metadata.surface) {
             guard !holdingAccept else { return false }
             let took = autocorrect.step(context, policy: policy, checkWords: wordsTyped, settledThrough: acceptedCount,
                                         finding: autoFixFinding(finder, field: context.field),
+                                        alternatives: { finder.alternatives(for: $0, head: $1, current: $2, limit: 2) },
                                         score: { [weak self] head, continuations in
                 await self?.scoreContinuations(context, head: head, continuations: continuations, policy: policy)
             })
             if took { send(.editBehindCaret) }
             return took
         }
-        guard wordsTyped else { return false }
+        // "Underline it" where text can't be followed (terminals, code): nothing is shown.
+        guard wordsTyped, policy.mistakeAction != .underline else { return false }
         guard let proposal = finder.proposal(before: context.before) else { return false }
         guard proposal.deleteCount <= context.before.count,
               !dismissed(proposal.misspelled),
@@ -230,10 +248,14 @@ extension SuggestionCoordinator {
         return true
     }
 
-    /// "Apply Corrections Automatically": what the finder makes of a word, leaving out words dismissed in the field.
+    /// What the finder makes of a word, leaving out words dismissed in the field.
     private func autoFixFinding(_ finder: CorrectionFinder, field: FieldID) -> (String) -> CorrectionFinding? {
         let dismissed = dismissedCorrections?.field == field ? (dismissedCorrections?.words ?? []) : []
-        return { stem in CorrectionGate.sparing(finder.finding(before: stem, deferAmbiguous: true), dismissed: dismissed) }
+        let waits = autocorrect?.waitsForReread
+        return { stem in
+            let found = CorrectionGate.sparing(finder.finding(before: stem, deferAmbiguous: true), dismissed: dismissed)
+            return waits.map { CorrectionGate.leavingForReread(found, waits: $0) } ?? found
+        }
     }
 
     /// Scores continuations of `head` on the suggestion model, framed like a suggestion for the same

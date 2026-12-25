@@ -31,6 +31,8 @@ public struct RequestEnvironment: Sendable {
     /// The tone of the conversation on screen (`ThreadTone`, read once per conversation), nil when there's
     /// no thread or no clear tone.
     public var threadTone: ThreadTone?
+    /// The field is part of an official form (`OfficialForm`).
+    public var officialForm = false
     /// Characters that fit from the caret to the right edge of the caret line (dynamic length's room),
     /// nil when the caret's place isn't known.
     public var roomCharacters: Int?
@@ -65,17 +67,20 @@ public enum SuggestionRequestBuilder {
     }
 
     /// The tone note for this request: the conversation's own tone when one is on screen, else the app's,
-    /// site's or category's tone. Nil when neither says anything (a picked style replaces both).
-    public static func toneNote(policy: AppPolicy, threadTone: ThreadTone?) -> String? {
+    /// site's or category's tone, else the note for an official form. Nil when none says anything (a picked
+    /// style replaces them all).
+    public static func toneNote(policy: AppPolicy, threadTone: ThreadTone?, officialForm: Bool = false) -> String? {
         if let threadTone { return threadTone.instruction }
         let tone = (policy.tone ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        return tone.isEmpty ? nil : tone
+        if tone.isEmpty { return officialForm ? OfficialForm.instruction : nil }
+        return tone
     }
 
     /// The app/site slot of the prompt: the tone note (unless a style is picked), then the place's notes,
     /// which only ever add.
-    public static func placeInstructions(policy: AppPolicy, threadTone: ThreadTone?, styled: Bool) -> String? {
-        let tone = styled ? nil : toneNote(policy: policy, threadTone: threadTone)
+    public static func placeInstructions(policy: AppPolicy, threadTone: ThreadTone?, officialForm: Bool = false,
+                                         styled: Bool) -> String? {
+        let tone = styled ? nil : toneNote(policy: policy, threadTone: threadTone, officialForm: officialForm)
         let notes = (policy.customInstructions ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         let parts = [tone, notes.isEmpty ? nil : notes].compactMap { $0 }
         return parts.isEmpty ? nil : parts.joined(separator: " ")
@@ -119,7 +124,8 @@ public enum SuggestionRequestBuilder {
             surface: policy.omitSurfaceContext ? .unknown : context.metadata.surface,
             // Writing habits (About me) always go; nothing replaces them.
             globalInstructions: instructions.isEmpty ? nil : instructions,
-            appInstructions: placeInstructions(policy: policy, threadTone: env.threadTone, styled: style != nil),
+            appInstructions: placeInstructions(policy: policy, threadTone: env.threadTone,
+                                               officialForm: env.officialForm, styled: style != nil),
             aboutWriter: settings.usePersonalInfo && policy.personalInfoAllowed
                 ? aboutWriter(aboutMe: settings.aboutMe, fullName: env.fullUserName, loginName: env.loginName) : nil,
             preferredLanguages: env.preferredLanguages,
@@ -138,6 +144,11 @@ public enum SuggestionRequestBuilder {
             fieldLabel: context.metadata.surface == .code ? nil : context.metadata.label ?? context.metadata.placeholder,
             quoteStyle: policy.smartQuotesEnabled ? .matchField : .straight)
         if let style { input.styleInstructions = style.instructions }
+        // Where the note for an official form goes, the text is also called a form entry (measured together).
+        if style == nil, env.officialForm, !policy.omitSurfaceContext,
+           toneNote(policy: policy, threadTone: env.threadTone, officialForm: true) == OfficialForm.instruction {
+            input.surface = .form
+        }
         input.writerName = env.fullUserName
         input.threadToneNote = style == nil ? env.threadTone?.instruction : nil
         let screenRange = HunchSettings.screenContextTokenRange

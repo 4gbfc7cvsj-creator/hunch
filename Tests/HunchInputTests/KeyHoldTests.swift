@@ -187,3 +187,44 @@ import Testing
     let heldIdle = idle.insert(order: o, event: "cmd-z")
     #expect(!heldIdle)
 }
+
+@Test func keysWaitForBothTheAcceptAndTheEdit() {
+    var q = KeyHoldQueue<String>()
+    q.begin(.accept, now: 0)
+    let held = q.userKey(",")
+    #expect(held)
+    // Autocorrect letting go of a hold it doesn't have changes nothing.
+    #expect(q.release(.edit, now: 1).isEmpty)
+    #expect(q.isHeld(by: .accept) && !q.isHeld(by: .edit))
+    q.begin(.edit, now: 2)
+    #expect(q.release(.accept, now: 3).isEmpty)   // the edit still needs them
+    #expect(q.isHeld(by: .edit))
+    #expect(q.release(.edit, now: 4).map(\.event) == [","])
+}
+
+@Test func anExpiredAcceptHoldLeavesTheEditsHold() {
+    var q = KeyHoldQueue<String>()
+    q.begin(.accept, now: 0, maxDuration: 100)
+    q.begin(.edit, now: 50, maxDuration: 200)
+    _ = q.userKey("a")
+    #expect(q.tick(now: 120).isEmpty)
+    #expect(!q.isHeld(by: .accept) && q.isHeld(by: .edit))
+    #expect(q.tick(now: 250).map(\.event) == ["a"])
+    #expect(!q.isHeld(by: .edit))
+}
+
+@Test func quickTabsAndACommaStayInTypingOrder() {
+    // Tab (accepted), then Tab and "," before its text is in.
+    var q = KeyHoldQueue<String>()
+    q.begin(.accept, now: 0)
+    _ = q.userKey("tab")
+    _ = q.userKey(",")
+    let out = q.release(.accept, now: 1)
+    #expect(out.map(\.event) == ["tab", ","])
+    // The replayed Tab accepts the next word: "," waits for that one too.
+    q.begin(.accept, now: 2)
+    #expect(q.replayPassed(order: out[0].order, now: 2).isEmpty)
+    let again = q.replayArrived(order: out[1].order, event: ",")
+    #expect(again)
+    #expect(q.release(.accept, now: 3).map(\.event) == [","])
+}

@@ -276,6 +276,7 @@ public final class JSONSettingsStore: SettingsStoring {
         file = migrateWriteSource(file)
         file = migrateLanguageModel(file)
         file = migrateAppearanceColor(file)
+        file = migrateAutocorrectAction(file)
         for (key, value) in file where key != versionKey {
             var candidate = merged
             candidate[key] = merge(defaults[key], value)
@@ -303,6 +304,14 @@ public final class JSONSettingsStore: SettingsStoring {
               (toggle["modifiers"] as? Int) == Int(KeyChord.optionShiftTab.modifiers) else { return bindings }
         var out = bindings
         out["toggleCurrentApp"] = NSNull()
+        return out
+    }
+
+    /// Files from before "When Hunch finds a mistake": "Apply corrections automatically" was a switch.
+    static func migrateAutocorrectAction(_ file: [String: Any]) -> [String: Any] {
+        guard file["autocorrectAction"] == nil, let automatic = file["autocorrectFixAutomatically"] as? Bool else { return file }
+        var out = file
+        out["autocorrectAction"] = (automatic ? AutocorrectAction.fix : .show).rawValue
         return out
     }
 

@@ -92,7 +92,9 @@ final class SuggestedRepliesController {
 
     func holdForVoice(_ who: String, _ on: Bool) {
         guard on else {
-            voiceHolds.remove(who)
+            // The last one let go: a fresh read of the box, so replies are offered again if it is empty (an
+            // unchanged field isn't reported by itself).
+            if voiceHolds.remove(who) != nil, voiceHolds.isEmpty { coordinator.requestFreshReadNow() }
             return
         }
         let first = voiceHolds.isEmpty
@@ -240,7 +242,7 @@ final class SuggestedRepliesController {
     /// A bubble already showing stays until the new replies replace it.
     /// `trigger` says why it asks, for the console.
     private func start(screenText: String? = nil, trigger: String) {
-        guard let target else { return }
+        guard let target, voiceHolds.isEmpty else { return }
         let field = target.context.field
         guard let writer = pickWriter(target.policy) else {
             Self.log("replies: no instruct model")
@@ -270,6 +272,8 @@ final class SuggestedRepliesController {
                 read = await self.screen?.freshExcerpt(for: field, policy: target.policy,
                                                        maxAge: Self.excerptMaxAge, timeout: Self.excerptTimeout)
             }
+            // Cancelled meanwhile (a key, a focus change, dictation started): no retry either.
+            guard !Task.isCancelled, self.generation == number else { return }
             guard let read, !read.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
                 Self.log("replies: no screen text")
                 if self.asking == id { self.asking = nil }
@@ -296,6 +300,16 @@ final class SuggestedRepliesController {
                 self.end("replaced", "closed: the newest message on screen is yours")
                 self.hideBubble()
                 Self.noteFate(id, .replies(summary: "no bubble", detail: "no bubble: the newest message on screen is yours"))
+                return
+            }
+            // The other side is still going (an AI's activity line, "is typing…"): wait. The watch asks again
+            // once the screen changes.
+            if ReplyGate.otherSideInProgress(text) {
+                Self.log("replies: the other side is still going, none offered")
+                self.asking = nil
+                self.end("replaced", "closed: the other side is still writing or working")
+                self.hideBubble()
+                Self.noteFate(id, .replies(summary: "no bubble", detail: "no bubble: the other side is still writing or working"))
                 return
             }
             let learned = await self.learning?.learnedReplies(context: target.context, screen: text)
@@ -342,19 +356,19 @@ final class SuggestedRepliesController {
             do {
                 // Ask first whether anything waits for a reply (`ReplyGate`, job 57), and with `ReplyKind` on (the
                 // default), in the same question what kind of message it is: its instructions join the prompt.
-                var kindChances: [ReplyKind: Double]?
-                if ReplyGate.enabled, ReplyKind.enabled, learnedReplies.isEmpty, let local = writer as? LocalWriter {
-                    kindChances = try await local.replyKindChances(screen: text)
-                    if let kindChances {
+                // The yes/no question decides whether anything waits (stricter, back in front since 2026-12-22, the
+                // user); only then the kind question picks instructions, and its "nothing" can still close it.
+                var gateChance: Double?
+                if ReplyGate.enabled, learnedReplies.isEmpty, let local = writer as? LocalWriter {
+                    gateChance = try await local.replyWaitingChance(screen: text)
+                    if ReplyKind.enabled, (gateChance ?? 1) >= ReplyGate.floor,
+                       let kindChances = try await local.replyKindChances(screen: text) {
                         request.replies?.kind = ReplyKind.sure(kindChances)
                         let shares = ReplyKind.allCases.map { "\($0.letter)\(Int(((kindChances[$0] ?? 0) * 100).rounded()))" }
                         Self.log("replies: kind \(request.replies?.kind?.rawValue ?? "unsure") (\(shares.joined(separator: " ")))")
+                        gateChance = min(gateChance ?? 1, ReplyKind.waitingChance(kindChances))
                     }
                 }
-                let gateChance: Double? = if let kindChances { ReplyKind.waitingChance(kindChances) }
-                    else if ReplyGate.enabled, learnedReplies.isEmpty, let local = writer as? LocalWriter {
-                        try await local.replyWaitingChance(screen: text)
-                    } else { nil }
                 if let chance = gateChance {
                     guard !Task.isCancelled, self.generation == number, self.target?.context.field == field else { return }
                     if chance < ReplyGate.floor {
@@ -378,8 +392,14 @@ final class SuggestedRepliesController {
                 // A weak last reply (the model nearly stopped before it, or was much less sure of it).
                 let (scored, dropped) = ReplyScoring.keep(parsed, scores: (writer as? LocalWriter)?.lastReplyScores ?? [])
                 // Never the model talking about its task, or a reply that repeats their message.
-                let mine = ReplyGuard.myNewestLine(text) + (self.screen?.sentMessages(for: now.context).suffix(1) ?? [])
-                let (modelReplies, guarded) = ReplyGuard.filter(scored, screen: text, mine: mine)
+                // The last message Hunch saw sent is the app's, maybe from another chat: only when it's on screen.
+                let onScreen = AXChatScreen.matchKey(text)
+                let sent = (self.screen?.sentMessages(for: now.context).suffix(1) ?? []).filter {
+                    onScreen.contains(AXChatScreen.matchKey($0))
+                }
+                let mine = ReplyGuard.myNewestLine(text) + sent
+                let (modelReplies, guarded) = ReplyGuard.filter(scored, screen: text, mine: mine,
+                                                                kind: request.replies?.kind)
                 if !guarded.isEmpty { Self.log("replies: \(guarded.count) dropped (task talk, or repeats a message)") }
                 let replies = SuggestedReplies.merge(learned: learnedReplies, model: modelReplies)
                 let total = SuggestionCoordinator.ms(since: started)
@@ -555,6 +575,7 @@ final class SuggestedRepliesController {
         reset()
         let policy = target.policy, app = target.context.app
         let inserter = self.inserter
+        coordinator.keylessText.noteOwnInsert()  // a click is no key press
         Self.log("replies: inserting #\(index + 1) len=\(text.count)")
         Task {
             let outcome = await inserter.insert(text, into: app, mode: policy.insertion,
@@ -636,7 +657,7 @@ final class SuggestedRepliesController {
     /// Why replies can't show with these settings, for Settings; nil when they can.
     func blockedReason(_ s: HunchSettings) -> String? {
         if !s.screenContextEnabled {
-            return "Screen Awareness is off, so quick replies show only in apps and sites whose screen context is set to "
+            return "Screen awareness is off, so quick replies show only in apps and sites whose screen context is set to "
                 + "On (Apps & Sites): they need to see the message you're replying to."
         }
         if s.useWritingModel {

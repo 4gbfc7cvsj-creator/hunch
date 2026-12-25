@@ -288,14 +288,60 @@ public enum JointChoice {
         /// A close call to offer to catch-up, when nothing was fixed: word and pick.
         public var offer: (word: String, pick: String, span: String)?
         public var choices: [TypoChoice]
+        /// The words found wrong but not put in, in text order: close calls, words in quotes with Fix
+        /// quotes off, and every fix when nothing is applied. Their tails are the text as typed.
+        public var open: [OpenFix] = []
 
         public static func == (a: Resolution, b: Resolution) -> Bool {
-            a.fix == b.fix && a.choices == b.choices && a.offer?.word == b.offer?.word
+            a.fix == b.fix && a.choices == b.choices && a.open == b.open && a.offer?.word == b.offer?.word
                 && a.offer?.pick == b.offer?.pick && a.offer?.span == b.offer?.span
         }
     }
 
-    public static func resolve(_ trigger: StretchTrigger, combos: [Combo], scores: [Float]?) -> Resolution {
+    /// `applies` false ("Underline it"): nothing is put in, every pick is left open.
+    public static func resolve(_ trigger: StretchTrigger, combos: [Combo], scores: [Float]?,
+                               applies: Bool = true) -> Resolution {
+        var made = resolveFixes(trigger, combos: combos, scores: scores, applies: applies)
+        for (s, choice) in made.choices.enumerated() {
+            let slot = trigger.slots[s], pick: String
+            var sure = false
+            switch choice {
+            case .keep: continue
+            case .fix(let p):
+                if applies, !slot.quoted { continue }
+                pick = p
+                sure = true
+            case .unsure(let p):
+                if slot.spelledRight { continue }
+                pick = p
+            }
+            // A confused word's other candidates are only its rivals, not guesses at a slip.
+            let others = slot.confusable ? [] : guesses(slot, s, combos: combos, scores: scores)
+            // The likeliest one gets a little more room, so a word with only that guess keeps its line.
+            let first = sure ? [pick] : FixHistory<Int>.near([pick], to: slot.misspelled, slack: 1)
+            let offered = first + FixHistory<Int>.near(others.filter { $0 != pick }, to: slot.misspelled)
+            guard !offered.isEmpty else { continue }
+            made.open.append(OpenFix(word: slot.misspelled, guesses: offered.map(slot.cased), tail: trigger.after(slot: s)))
+        }
+        return made
+    }
+
+    /// A slot's candidates, likeliest first: by the model's scores, else by slip cost.
+    static func guesses(_ slot: AmbiguousTypo, _ s: Int, combos: [Combo], scores: [Float]?) -> [String] {
+        guard let scores, scores.count == combos.count else {
+            return rankedOptions(slot).filter { $0 > 0 }.map { slot.candidates[$0 - 1] }
+        }
+        let costs = candidateCosts(slot)
+        var best = [Float](repeating: -.infinity, count: slot.candidates.count + 1)
+        for (k, combo) in combos.enumerated() where scores[k].isFinite && combo[s] > 0 {
+            best[combo[s]] = max(best[combo[s]], scores[k] - slipWeight * costs[combo[s] - 1])
+        }
+        return (1..<best.count).filter { best[$0].isFinite }.sorted { best[$0] != best[$1] ? best[$0] > best[$1] : $0 < $1 }
+            .map { slot.candidates[$0 - 1] }
+    }
+
+    private static func resolveFixes(_ trigger: StretchTrigger, combos: [Combo], scores: [Float]?,
+                                     applies: Bool) -> Resolution {
         let choices: [TypoChoice]
         if let scores {
             choices = decide(trigger.slots, combos: combos, scores: scores)
@@ -308,7 +354,7 @@ public enum JointChoice {
         }
         // The edit covers the first through the last fixed slot.
         let picks: [String?] = zip(trigger.slots, choices).map { slot, c in
-            if case .fix(let p) = c { slot.cased(p) } else { nil }
+            if applies, !slot.quoted, case .fix(let p) = c { slot.cased(p) } else { nil }
         }
         if let first = picks.firstIndex(where: { $0 != nil }), let last = picks.lastIndex(where: { $0 != nil }) {
             var word = "", replacement = ""

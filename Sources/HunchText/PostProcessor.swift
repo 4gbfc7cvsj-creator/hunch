@@ -1,3 +1,4 @@
+import Foundation
 // Turns a raw decoded candidate into display text, or a reason to show nothing. Pure.
 import HunchCore
 import Synchronization
@@ -48,6 +49,15 @@ public struct DefaultPostProcessor: SuggestionPostProcessing {
     /// Eval A/B: false checks the completion alone for copied runs (the old guard), which lets a copy
     /// through a few words per suggestion. 0 or less for `screenCopyRun` turns the screen guard off.
     public var copyGuardCountsTypedWords = true
+    /// Fewest characters worth showing (surrounding spaces don't count); a shorter suggestion is `.tooShort`.
+    /// Typing the last letters is quicker than reading and pressing the accept key: in the live log only 8 of
+    /// 405 suggestions of up to three characters were taken (2026-12-21,
+    /// `docs/features/sentence-start-results-20261221.md`). Prose only, and never Chinese or Japanese, where a
+    /// character is a syllable or a word. 1 shows everything. Partials go through the same check, so a short
+    /// start waits for its next word instead of flashing.
+    public var minCharacters = 1
+    /// The app's value for `minCharacters`.
+    public static let appMinCharacters = 4
 
     public init(minMeanLogProb: Float? = nil, classifier: any AIVoiceClassifying = DefaultAIVoiceClassifier(),
                 spellChecker: (any SpellChecking)? = nil, spellLanguages: [String] = [],
@@ -229,8 +239,14 @@ public struct DefaultPostProcessor: SuggestionPostProcessing {
         let clamped = TextMeasure.clamp(text, maxWords: context.maxWords)
         if trace != nil, clamped.count < text.count { trace?.cuts.append(.wordLimit(context.maxWords)) }
         guard clamped.contains(where: { !$0.isWhitespace }) else { return .suppress(.empty) }
+        if Self.isTooShort(clamped, minimum: minCharacters) { return .suppress(.tooShort) }
         // Curly or straight quotes, as the field already uses (always straight when smart quotes are off).
         return .show(QuoteStyle.match(clamped, before: context.before, preference: context.quoteStyle))
+    }
+
+    static func isTooShort(_ text: String, minimum: Int) -> Bool {
+        guard !text.contains(where: TextMeasure.isCJK) else { return false }
+        return text.trimmingCharacters(in: .whitespacesAndNewlines).count < minimum
     }
 
     /// Speaker labels the screen text uses ("Me:", "Them:", a sender's name): a completion that goes on

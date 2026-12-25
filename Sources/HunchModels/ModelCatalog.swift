@@ -106,6 +106,9 @@ public enum ModelCatalog {
         // The pick for 16–23 GB Macs: E4B slowed a 16 GB MacBook Air down (2026-12-09), so E4B is
         // recommended from 24 GB. Nothing bigger beat E4B on suggestions (2026-11-04 bake-offs:
         // Qwen3 8B, Gemma 4 12B and others tied or lost), so E4B is the pick for every larger Mac too.
+        // 12B was tested with the wrong chat format then; with its own prompt it does better than E4B but is slower
+        // (docs/features/gemma-12b-results-20261223.md). Not recommended yet (user, 2026-12-23): its speed on faster
+        // Macs with 32 GB or more is unknown.
         CatalogModel(displayName: "Gemma 4 E2B Instruct", repo: "mradermacher/gemma-4-E2B-it-i1-GGUF",
                      fileName: "gemma-4-E2B-it.i1-Q4_K_M.gguf",
                      sha256: "8b732c669bf021855a7e6eecf704462170b26cc0aac0f973d8482ae4f98acce4",

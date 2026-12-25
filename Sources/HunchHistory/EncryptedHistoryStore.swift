@@ -1,11 +1,14 @@
 import CryptoKit
 import Foundation
+import HunchCore
 import Security
 
 /// Why a key could not be returned.
 public enum KeyProviderError: Error, Equatable, Sendable {
     /// No key exists (never created, or deleted). Distinct from a failure to read an existing key.
     case notFound
+    /// A key exists but is damaged: it will never open the file.
+    case damaged
 }
 
 /// Supplies the 256-bit key that encrypts the history file.
@@ -98,16 +101,26 @@ public enum HistoryLoadState: Sendable, Equatable {
     case loaded
     /// Read fine, but written by an older build without authenticated data; the next save upgrades it.
     case loadedLegacyFormat
+    /// Read, but without some damaged records. Keep a copy before the next save (`keepCopy`).
+    case loadedPartly
     /// A file exists but is corrupt, or cannot be decrypted because the key is gone or does not
-    /// match. It can never be read again, so starting empty and overwriting it is fine.
+    /// match. It can't be read by this build, so the session starts empty; a copy is
+    /// kept before the next save when the key is still there (`keepCopy`).
     case discardedUnreadable
     /// The key could not be read (Keychain locked or erroring). The file may be perfectly good, so
     /// the session starts empty and read-only: nothing may overwrite the file.
     case readOnlyKeyUnavailable
+    /// The key is damaged. Read-only too, in case the user can bring it back from a copy.
+    case readOnlyKeyDamaged
     /// The file exists but the OS refused to read it. Same read-only treatment.
     case readOnlyFileUnreadable
 
-    public var isReadOnly: Bool { self == .readOnlyKeyUnavailable || self == .readOnlyFileUnreadable }
+    public var isReadOnly: Bool {
+        switch self {
+        case .readOnlyKeyUnavailable, .readOnlyKeyDamaged, .readOnlyFileUnreadable: true
+        case .noFile, .loaded, .loadedLegacyFormat, .loadedPartly, .discardedUnreadable: false
+        }
+    }
 }
 
 /// Persists a `VocabularyModel` as one AES-GCM encrypted file (mode 0600, atomic replace). The
@@ -155,6 +168,8 @@ public struct EncryptedHistoryStore: Sendable {
             key = try keys.loadKey()
         } catch KeyProviderError.notFound {
             return (empty, .discardedUnreadable)
+        } catch KeyProviderError.damaged {
+            return (empty, .readOnlyKeyDamaged)
         } catch {
             return (empty, .readOnlyKeyUnavailable)
         }
@@ -167,10 +182,18 @@ public struct EncryptedHistoryStore: Sendable {
             plain = try? AES.GCM.open(box, using: key)
             legacy = plain != nil
         }
-        guard let bytes = plain, let model = try? JSONDecoder().decode(VocabularyModel.self, from: bytes) else {
-            return (empty, .discardedUnreadable)
-        }
+        guard let bytes = plain else { return (empty, .discardedUnreadable) }
+        let (decoded, skipped) = SafeLoad.decode(VocabularyModel.self, from: bytes)
+        guard let model = decoded else { return (empty, .discardedUnreadable) }
+        if skipped > 0 { return (model, .loadedPartly) }
         return (model, legacy ? .loadedLegacyFormat : .loaded)
+    }
+
+    /// Copies the file, still encrypted, next to itself before a save replaces what couldn't be read.
+    /// Without its key nothing could ever open it, so then there is nothing to keep.
+    func keepCopy() {
+        do { _ = try keys.loadKey() } catch KeyProviderError.notFound { return } catch {}
+        if let blob = try? Data(contentsOf: url) { SafeLoad.keepCopy(of: blob, from: url) }
     }
 
     /// Writes the model. A key that fails to load for any reason other than "not found" aborts the
@@ -207,7 +230,7 @@ public struct EncryptedHistoryStore: Sendable {
         }
     }
 
-    /// Removes the file, any leftover `.history-*.tmp` files beside it, and the key. Attempts
+    /// Removes the file, copies kept of it, any leftover `.history-*.tmp` files beside it, and the key. Attempts
     /// every step and rethrows the first error.
     public func deleteAll() throws {
         let fm = FileManager.default
@@ -218,6 +241,7 @@ public struct EncryptedHistoryStore: Sendable {
         attempt {
             if fm.fileExists(atPath: url.path) { try fm.removeItem(at: url) }
         }
+        attempt { try SafeLoad.removeCopies(of: url) }
         attempt {
             let dir = url.deletingLastPathComponent()
             guard fm.fileExists(atPath: dir.path) else { return }

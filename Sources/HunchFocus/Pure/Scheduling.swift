@@ -51,6 +51,26 @@ public struct HangBackoff: Sendable, Equatable {
     public mutating func recordSuccess() { consecutive = 0 }
 }
 
+/// Whether a field is kept when its app doesn't say in time which element has focus.
+enum SlowAnswer {
+    /// Timeouts in a row before the field counts as lost (about 1.5 s of cooldowns).
+    static let maxKept = 2
+
+    static func keepsField(timedOut: Bool, sameApp: Bool, consecutiveTimeouts: Int) -> Bool {
+        timedOut && sameApp && consecutiveTimeouts < maxKept
+    }
+}
+
+/// Whether the site found for a field is remembered for as long as the field keeps focus.
+enum WebHostMemory {
+    /// An app that never answers the walk is not a browser with a site to find: give up after this many.
+    static let maxRetries = 3
+
+    static func remembers(host: String?, timedOut: Bool, earlierTimeouts: Int, isBrowser: Bool) -> Bool {
+        host != nil || !timedOut || (!isBrowser && earlierTimeouts >= maxRetries)
+    }
+}
+
 extension Duration {
     var seconds: Double {
         let c = components

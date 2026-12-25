@@ -15,6 +15,9 @@ enum EffectsGridSnapshot {
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         let cases: [(String, PopInAnimation, CGSize, [Double])] = [
             ("neon", .neon, pane, [0.55, 0.9, 1.6, 3.5]),
+            ("ember", .ember, pane, [0.4, 0.8]),
+            ("autumn", .autumn, pane, [0.6, 1.1]),
+            ("cyberpunk", .cyberpunk, pane, [0.15, 0.3, 0.45, 2.5, 4.95]),
             ("narrow", .paws, CGSize(width: 460, height: 760), [1.15, 3.5]),
             ("custom", .custom, CGSize(width: 680, height: 1100), [3.5]),
         ]

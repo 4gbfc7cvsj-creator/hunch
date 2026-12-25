@@ -32,7 +32,7 @@ import Testing
     @Test func listsTheFilesWrittenWhateverTheSwitches() {
         let s = settings(learning: false, dictation: false, fixes: false)
         let text = PrivacySummary.kept(settings: s).joined()
-        #expect(text.contains("Settings \u{2192} Apps"))
+        #expect(text.contains("listed in [Apps & Sites](hunch-settings://go/apps)"))
         #expect(text.contains("sizes and positions"))
         #expect(!text.contains("Debug logging"))
     }
@@ -145,8 +145,8 @@ import Testing
         s.directPrompts = [PromptModel(name: "Ask Claude", prefix: "$\\", source: .endpoint(openAI)),
                            PromptModel(name: "Local", prefix: "$$", source: .local)]
         s.providers = [ProviderAccount(kind: .openAI, baseURL: openAI.baseURL)]
-        #expect(labels(s).contains("Ask a Model \u{2192} Ask Claude"))
-        #expect(!labels(s).contains("Ask a Model \u{2192} Local"))
+        #expect(labels(s).contains("Ask a model \u{2192} Ask Claude"))
+        #expect(!labels(s).contains("Ask a model \u{2192} Local"))
         #expect(labels(s).contains("API keys"))
     }
 

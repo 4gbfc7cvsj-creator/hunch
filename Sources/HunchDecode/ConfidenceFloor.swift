@@ -24,6 +24,9 @@ public enum ConfidenceFloor {
         return !last.isWhitespace
     }
 
+    /// Whether `text` has Chinese, Japanese or Korean characters.
+    public static func hasCJK(_ text: some StringProtocol) -> Bool { text.unicodeScalars.contains(where: TextRules.isCJK) }
+
     /// nil when the suggestion passes. `firstLogProb` is the first visible token's log-prob.
     public static func check(text: String, mean: Float, firstLogProb: Float?, midWord: Bool,
                              config: DecodeConfig) -> Failure? {

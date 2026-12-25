@@ -79,6 +79,8 @@ final class LlamaRuntime {
         cparams.kv_unified = true // one shared buffer: seq_cp is a metadata copy
         cparams.no_perf = true
         cparams.embeddings = false
+        LlamaTuning.apply(to: &cparams)
+        PromptDebugLog.note(LlamaTuning.describe(cparams), file: "perf.log")
 
         guard var ctx = llama_init_from_model(model, cparams) else {
             llama_model_free(model)

@@ -61,6 +61,9 @@ final class DictationController {
         (start?.purpose.inserts ?? false) || insertsRunning > 0
     }
 
+    /// Recording, working on the words, or putting them in.
+    var isBusy: Bool { start != nil || pipeline != nil || recorder.isRecording || insertsRunning > 0 }
+
     /// What dictation needs from Write for me for voice instructions.
     struct VoiceHooks {
         /// The panel is showing / Write for me is opening or inserting.
@@ -166,6 +169,12 @@ final class DictationController {
     /// phrase being spoken is number `phraseCount`.
     private var phraseCount = 0
     private var phraseWords: [Int: String] = [:]
+    /// The language Whisper heard in each phrase, and the one most of them are in (one short phrase is
+    /// easily misheard).
+    private var phraseLanguages: [Int: String] = [:]
+    private var spokenLanguage: String? {
+        Dictionary(grouping: phraseLanguages.values, by: { $0 }).max { ($0.value.count, $1.key) < ($1.value.count, $0.key) }?.key
+    }
     private var roughWords: [Int: String] = [:]
     /// The live words: drawn like a suggestion right after the caret while they fit on its line, then
     /// in Hunch's own box above the text box for the rest of the run (the field is left alone until
@@ -183,6 +192,41 @@ final class DictationController {
     /// Regular dictation's ridge along the field's box (the pill stays for where the box isn't found).
     private let glow = ConversationGlow()
     private var glowFollow: Task<Void, Never>?
+    /// Where each phrase starts in the recording (samples), for the final pass of chunked cleanup; and
+    /// where the last phrase was cut.
+    private var phraseStarts: [Int: Int] = [:]
+    private var lastCut = 0
+    /// How long the user paused after each phrase (seconds), known once the next one starts; a phrase
+    /// cut for length has none. Only for perf.log's pause line.
+    private var phrasePauses: [Int: Double] = [:]
+    /// The phrase last cut at a pause, and when that pause began.
+    private var pauseAfter: (phrase: Int, since: Double)?
+    /// How far before a phrase's first speech its audio starts (Silero answers in windows).
+    static let phraseLeadSamples = 3_200
+
+    // Chunked cleanup (docs/features/dictation-live-words.md): with live words and cleanup on, finished
+    // sentences are cleaned up two at a time while the user talks (`DictationChunks`).
+    private var chunking = false
+    private var chunks = DictationChunkLedger()
+    /// The chunk at the cleanup model (one at a time).
+    private var chunkTask: Task<Void, Never>?
+    /// This run's cleanup inputs, worked out once at the start (`cleanupPlan`); also the phrase passes'
+    /// names hint.
+    private var livePlan: CleanupPlan?
+    private var livePlanTask: Task<Void, Never>?
+    /// The next draw crossfades: a chunk just settled.
+    private var settleFade = false
+    /// The user stopped and the final pass runs: the box sweeps from the last settled chunk on.
+    private var finalPass = false
+    /// The user stopped and only the words after the last settled chunk are cleaned (tail-only end):
+    /// only they sweep.
+    private var tailOnlyStop = false
+    /// When the user stopped, and where the time went from there (one perf.log line per dictation).
+    private var stoppedAt: ContinuousClock.Instant?
+    private var finishTiming: DictationFinishTiming?
+    /// Phrase Whisper time while the current chunk is at the model (GPU contention, perf.log).
+    private var chunkPhraseWhisperMs = 0
+
     /// A pause this long ends a phrase; a phrase this long is cut at its next dip.
     static let phrasePause = 0.4
     static let phraseMaxSamples = 6 * 16_000
@@ -193,7 +237,11 @@ final class DictationController {
     var conversationActivity: ((ConversationActivity) -> Void)?
 
     /// Voice conversation shows recording and transcribing as its own line, not this pill.
-    func setConversationIndicator(_ on: Bool) { pill.quietProgress = on }
+    func setConversationIndicator(_ on: Bool) {
+        conversing = on
+        pill.quietProgress = on
+    }
+    private var conversing = false
 
     /// Dictated text being watched for the user's fixes, and the fixes seen so far.
     private struct Watch {
@@ -495,6 +543,12 @@ final class DictationController {
                 AppIdentity(bundleID: $0, pid: front.processIdentifier, localizedName: front.localizedName)
             }
         }
+        // Every run starts with no chunks: `process` reads them, also in a run without live words.
+        endChunking()
+        phraseStarts = [:]
+        lastCut = 0
+        phrasePauses = [:]
+        pauseAfter = nil
         start = Start(context: latest?.context, app: app, geometry: latest?.geometry, at: .now, model: model,
                       windowTitle: keepNothing ? nil : latest.flatMap { Self.windowTitle(pid: $0.context.app.pid) },
                       keepNothing: keepNothing, run: runs.next(), purpose: purpose)
@@ -515,13 +569,19 @@ final class DictationController {
             }
         } catch {
             trigger.reset()
+            dropPreview()
             start = nil
             coordinator.replies?.holdForVoice("dictation", false)
+            coordinator.requestFreshReadNow()
             pill.show(.message("Couldn't start the microphone", isProblem: true))
             pill.hide(after: 3)
             return
         }
-        if previewOpen { startRough(app: app) }
+        if previewOpen {
+            startRough(app: app)
+            chunking = purpose == .dictate && settings().dictation.cleanupEnabled
+            startLivePlan()
+        }
         // The model loads while the user speaks.
         whisper.preload(model)
         // So does the start of the clean-up prompt.
@@ -574,10 +634,12 @@ final class DictationController {
 
     /// A newer focus read than the one dictation started with, for another field: with `follow` (the
     /// look just after the press) the recording now belongs to that field, with its own privacy; either
-    /// way a field where dictation is off stops it.
+    /// way a field where dictation is off stops it. A password or card field is never read, so there the
+    /// newest read is a block, not a field.
     private func recheckStart(run: Int, follow: Bool = true) {
-        guard var current = start, current.run == run, current.purpose == .dictate, recorder.isRecording,
-              let latest = coordinator.latestContext, latest.context.field != current.context?.field else { return }
+        guard var current = start, current.run == run, current.purpose == .dictate, recorder.isRecording else { return }
+        let latest = coordinator.latestContext
+        if let latest, latest.context.field == current.context?.field { return }
         let privacy = coordinator.dictationPrivacy(frontmostBundleID: NSWorkspace.shared.frontmostApplication?.bundleIdentifier)
         if privacy == .refuse {
             logShortcut("stopped: the focus moved to a field where dictation is off")
@@ -587,13 +649,14 @@ final class DictationController {
             pill.hide(after: 2.5)
             return
         }
-        guard follow else { return }
+        guard follow, let latest else { return }
         current.context = latest.context
         current.geometry = latest.geometry
         current.app = latest.context.app
         current.keepNothing = privacy == .keepNothing
         current.windowTitle = current.keepNothing ? nil : Self.windowTitle(pid: latest.context.app.pid)
         start = current
+        if previewOpen { startLivePlan() }
         logShortcut("followed the focus to a new field")
     }
 
@@ -612,19 +675,15 @@ final class DictationController {
         whisper.cancel()
         writer?.cancelWrites()
         writer = nil
+        endChunking()
         let wasInstruction = start.map { $0.purpose != .dictate } ?? false
         let wasConversation = if case .conversation = start?.purpose { true } else { false }
         endGlow()
-        if previewOpen || liveBox.isVisible || liveGhostShown {
-            Task { [weak self] in
-                await self?.closePreview()
-                self?.removePreview()
-            }
-        }
+        dropPreview()
         start = nil
         escape?.unregister()
-        // Autocorrect and suggestions come back (`holdsField`) with a fresh read.
-        coordinator.requestContextNow()
+        // Autocorrect and suggestions come back (`holdsField`) with a fresh read, also of an unchanged field.
+        coordinator.requestFreshReadNow()
         if wasConversation || quiet {
             pill.hide()
             endConversationTurn(quiet ? .nothing : .cancelled)
@@ -637,6 +696,11 @@ final class DictationController {
     private func finish() {
         limitTask?.cancel()
         trigger.reset()
+        stoppedAt = .now
+        finishTiming = DictationFinishTiming(stop: now(), fadeSeconds: Self.previewFade)
+        // A read of the field taken from now on is fresh enough to paste with (`freshRead`): ask now, so
+        // one is usually in by the time the text is ready.
+        coordinator.requestContextNow()
         // One last look at the field before anything is transcribed; a field with dictation off stops here.
         if let run = start?.run {
             recheckStart(run: run, follow: false)
@@ -646,11 +710,12 @@ final class DictationController {
         guard let start else { return }
         let seconds = Double(samples.count) / WhisperTranscriber.sampleRate
         guard seconds >= Self.minimumSeconds else {
+            dropPreview()
             self.start = nil
             escape?.unregister()
             pill.hide()
             endGlow()
-            coordinator.requestContextNow()
+            coordinator.requestFreshReadNow()
             endConversationTurn(.nothing)
             return
         }
@@ -665,7 +730,8 @@ final class DictationController {
             self.start = nil
             self.escape?.unregister()
             self.endGlow()
-            self.coordinator.requestContextNow()
+            self.logFinish(dictated: start.purpose == .dictate)
+            self.coordinator.requestFreshReadNow()
             self.endConversationTurn(self.conversationResult)
         }
     }
@@ -676,114 +742,237 @@ final class DictationController {
         let settings = settings()
         let dictation = settings.dictation
         let sources = Self.contextSources(keepNothing: start.keepNothing)
+        // Chunked cleanup: a chunk still at the model is dropped; its sentences go to the final pass.
+        if let task = chunkTask {
+            task.cancel()
+            await task.value
+            // Cancelled meanwhile: everything below may already be the next run's.
+            guard !Task.isCancelled else { return }
+            chunkTask = nil
+        }
+        chunks.drop()
+        // This run's chunks as they stand now: what the final pass works from.
+        let ledger = chunks
+        // Each phrase's pause and whether it ended a sentence, to compare with how the user speaks.
+        if phraseCount > 0 {
+            SuggestionCoordinator.perf("dictation pauses "
+                + DictationChunks.pauseReport(phrases: phraseWords, pauses: phrasePauses, count: phraseCount))
+        }
+        livePlanTask?.cancel()
         // Live words: wait for the last phrase, then the ghost or box stays up, its text pulsing, until
         // the cleaned text is in the field under it (or nothing goes in: then it just goes).
         await closePreview()
-        defer { removePreview() }
+        guard !Task.isCancelled else { return }
+        await hearLastWords(samples)
+        guard !Task.isCancelled else { return }
+        finishTiming?.mark(.heard, at: now())
+        defer {
+            finalPass = false
+            tailOnlyStop = false
+            removePreview()
+        }
+        // Light and Standard with settled chunks: no full final pass, only the words after the last chunk
+        // are cleaned (`DictationChunkLedger.tailPlan`). Thorough and Polished keep the full final pass.
+        let tailPlan = start.purpose == .dictate && chunking && dictation.cleanupEnabled
+            && DictationChunkLedger.endsWithTailOnly(dictation.preset)
+            ? ledger.tailPlan(phrases: phraseWords, phraseCount: phraseCount) : nil
+        // Settled chunks: only the last one and what came after it are left (`DictationChunkLedger.finalPlan`).
+        var early = chunking && !ledger.settled.isEmpty ? ledger.finalPlan(phrases: phraseWords) : nil
+        // No phrase start to transcribe from (never expected): the whole recording, nothing kept.
+        if let final = early, final.redoFrom > 0, final.redoFrom < phraseCount,
+           audioStart(ofPhrase: final.redoFrom, in: samples) == nil {
+            early = DictationChunkLedger.FinalPlan(kept: [], redoFrom: 0)
+        }
+        if early != nil, tailPlan == nil {
+            finalPass = true
+            drawPreview()
+        }
+        tailOnlyStop = tailPlan != nil
         pulsePreview()
         var log = DictationLog(seconds: seconds, model: start.model.lastPathComponent, toggles: sources,
                                preset: dictation.cleanupEnabled ? dictation.preset.rawValue : "off")
         // Dictation log: with debug logging on, and never where Hunch keeps nothing.
         let keepLog = settings.debugLogging && !start.keepNothing
-        let (reference, policy, placeShape) = cleanupPlace(start)
-        let chat = await chatPlan(start, shape: placeShape, reference: reference, policy: policy, settings: settings)
+        // The plan the chunks were cleaned with, so the final prompt matches theirs (and the cache).
+        let plan: CleanupPlan
+        if let live = livePlan, live.run == start.run {
+            plan = live
+        } else {
+            plan = await cleanupPlan(start, settings: settings)
+        }
+        let policy = plan.policy, chat = plan.chat
         let shape = chat.shape
-        let traditional = sources.languages && Self.prefersTraditional()
-        let spellings = askModelSpellings(start: start, policy: policy, settings: settings)
-            + (sources.learnedWords
-               ? await learnedSpellings(for: start.context, learned: settings.learning.enabled) : [])
+        let traditional = plan.traditional
+        let spellings = plan.spellings
 
-        // Speech to text.
-        let sttStart = ContinuousClock.now
-        let transcript: Transcript
-        do {
-            transcript = try await whisper.transcribe(samples, model: start.model,
-                                                      prompt: DictationFramer.whisperPrompt(spellings: spellings,
-                                                                                            traditionalChinese: traditional))
-        } catch {
+        var text: String
+        var isRaw: Bool
+        let fullRaw: String
+        let tailEnd: (text: String, isRaw: Bool, fullRaw: String)?
+        if let tailPlan {
+            tailEnd = await tailOnlyEnd(tailPlan, ledger: ledger, samples: samples, start: start, plan: plan,
+                                        settings: settings, log: &log)
             guard !Task.isCancelled else { return }
-            // A conversation turn that failed is not "nothing said": the pre-send pause would send.
-            if case .conversation = start.purpose { conversationResult = .failed }
-            pill.show(.message("Couldn't transcribe: \(Self.describe(error))", isProblem: true))
-            pill.hide(after: 4)
-            return
+        } else {
+            tailEnd = nil
         }
-        guard !Task.isCancelled else { return }
-        log.whisperMs = Self.ms(since: sttStart)
-        log.language = transcript.language
-        var raw = DictationText.scrubTranscript(transcript.text)
-        if traditional { raw = HanScript.traditional(raw) }
-        raw = DictationText.applyFixes(fixes.fixes, to: raw).text
-        if case .instruction(let target) = start.purpose {
-            await deliverInstruction(raw, target: target)
-            return
-        }
-        if case .conversation(let phase) = start.purpose {
-            if let command = ConversationCommand.parse(raw, phase: phase) {
-                conversationResult = .command(command)
-                pill.hide()
+        if let tailEnd {
+            (text, isRaw, fullRaw) = tailEnd
+        } else {
+            if tailPlan != nil, early != nil {
+                // The tail-only end couldn't hear the last words: the full final pass after all.
+                finalPass = true
+                tailOnlyStop = false
+                drawPreview()
+                pulsePreview()
+            }
+            // Speech to text: the whole recording, or with settled chunks only from the last one's first
+            // phrase on (mapped by phrase number to the audio, never by searching the text). A phrase that
+            // chunk starts inside of isn't heard again: the rest of its text is in the plan (`heard`).
+            let sttStart = ContinuousClock.now
+            let audio: ArraySlice<Float>
+            if let early, early.redoFrom > 0 {
+                audio = audioStart(ofPhrase: early.redoFrom, in: samples).map { samples[$0...] } ?? []
+            } else {
+                audio = samples[...]
+            }
+            if early != nil { log.chunksEarly = ledger.settled.count }
+            var heardText = ""
+            do {
+                if !audio.isEmpty || early == nil {
+                    let transcript = try await whisper.transcribe(Array(audio), model: start.model,
+                                                                  prompt: plan.whisperPrompt)
+                    heardText = transcript.text
+                    log.language = transcript.language
+                }
+            } catch {
+                guard !Task.isCancelled else { return }
+                // With settled chunks, the phrases' own Whisper texts stand in for the end (the last words
+                // after the last pause may be missing; nothing settled is lost).
+                if let early {
+                    let tail = heardPhrases().dropFirst(early.redoFrom)  // `early.heard` goes in front below
+                    heardText = LiveWords.joined(Array(tail))
+                    SuggestionCoordinator.perf("dictation final pass: Whisper failed (\(Self.describe(error))), "
+                        + "using the phrases' text")
+                } else {
+                    // A conversation turn that failed is not "nothing said": the pre-send pause would send.
+                    if case .conversation = start.purpose { conversationResult = .failed }
+                    pill.show(.message("Couldn't transcribe: \(Self.describe(error))", isProblem: true))
+                    pill.hide(after: 4)
+                    return
+                }
+            }
+            guard !Task.isCancelled else { return }
+            log.whisperMs = Self.ms(since: sttStart)
+            var raw = DictationText.scrubTranscript(heardText)
+            if let early, !early.heard.isEmpty {
+                raw = LiveWords.joined([DictationText.droppingFillers(early.heard, language: spokenLanguage), DictationText.isEmptySpeech(raw) ? "" : raw])
+            }
+            if traditional { raw = HanScript.traditional(raw) }
+            raw = DictationText.applyFixes(fixes.fixes, to: raw).text
+            // With settled chunks: the text kept as it is, and the whole raw transcript (log, chat style).
+            let kept = early?.kept ?? []
+            fullRaw = kept.isEmpty ? raw
+                : DictationChunks.join(ledger.settled.dropLast().map(\.raw) + [raw])
+            if case .instruction(let target) = start.purpose {
+                await deliverInstruction(raw, target: target)
                 return
             }
-            if phase != .answering {
-                conversationResult = raw.isEmpty || DictationText.isEmptySpeech(raw) ? .nothing : .words(raw)
-                pill.hide()
-                return
+            if case .conversation(let phase) = start.purpose {
+                if let command = ConversationCommand.parse(raw, phase: phase) {
+                    conversationResult = .command(command)
+                    pill.hide()
+                    return
+                }
+                if phase != .answering {
+                    conversationResult = raw.isEmpty || DictationText.isEmptySpeech(raw) ? .nothing : .words(raw)
+                    pill.hide()
+                    return
+                }
             }
-        }
-        log.raw = raw
-        guard !raw.isEmpty, !DictationText.isEmptySpeech(raw) else {
-            pill.show(.message("Didn't catch that", isProblem: false))
-            pill.hide(after: 2)
-            log.outcome = "nothing heard"
-            if keepLog { log.write() }
-            return
-        }
-        lastRaw = raw
-
-        // Voice macros: a keyword at the start ("calculate …", an Ask model's name) runs the macro instead.
-        if start.purpose == .dictate, let match = voiceMacro(raw, start: start, policy: policy, settings: settings) {
-            log.outcome = "voice macro (\(match.kind.rawValue))"
-            let handled = await runVoiceMacro(match, start: start, policy: policy)
-            if handled {
+            log.raw = fullRaw
+            if early != nil, raw.isEmpty || DictationText.isEmptySpeech(raw) {
+                // Nothing heard at the end (Whisper gave nothing back): the settled text, last chunk too.
+                raw = ledger.settled.last?.raw ?? ""
+            }
+            guard !raw.isEmpty, !DictationText.isEmptySpeech(raw) else {
+                pill.show(.message("Didn't catch that", isProblem: false))
+                pill.hide(after: 2)
+                log.outcome = "nothing heard"
                 if keepLog { log.write() }
                 return
             }
-            log.outcome = ""
-        }
+            lastRaw = fullRaw
 
-        // Cleanup.
-        var text = raw
-        var isRaw = true
-        if dictation.cleanupEnabled {
-            pill.show(.working("Cleaning up…"))
-            let context = cleanupContext(start: start, reference: reference, spellings: spellings,
-                                         traditional: traditional, settings: settings, policy: policy)
-            log.contextTokens = Self.contextTokens(context)
-            let cleanupStart = ContinuousClock.now
-            let result = await cleanUp(raw, preset: dictation.preset, shape: shape, chatStyle: chat.style,
-                                       context: context, policy: policy, settings: settings, run: start.run)
-            guard !Task.isCancelled else { return }
-            log.cleanupMs = Self.ms(since: cleanupStart)
-            switch result {
-            case .cleaned(let cleaned, let via):
-                text = traditional ? HanScript.traditional(cleaned) : cleaned
-                isRaw = false
-                log.outcome = "cleaned (\(via))"
-            case .fellBack(let why):
-                log.outcome = "raw: \(why)"
+            // Voice macros: a keyword at the start ("calculate …", an Ask model's name) runs the macro instead.
+            // (Chunks are only made when the start is no macro.)
+            if start.purpose == .dictate, early == nil, let match = voiceMacro(raw, start: start, policy: policy, settings: settings) {
+                log.outcome = "voice macro (\(match.kind.rawValue))"
+                let handled = await runVoiceMacro(match, start: start, policy: policy)
+                if handled {
+                    if keepLog { log.write() }
+                    return
+                }
+                log.outcome = ""
             }
-        } else {
-            log.outcome = "raw: cleanup off"
+
+            // Cleanup.
+            text = raw
+            isRaw = true
+            if dictation.cleanupEnabled {
+                pill.show(.working("Cleaning up…"))
+                var context = plan.context
+                context.settledText = DictationChunks.readOnly(kept)
+                log.contextTokens = Self.contextTokens(context)
+                let cleanupStart = ContinuousClock.now
+                let result = await cleanUp(raw, preset: dictation.preset, shape: shape, chatStyle: chat.style,
+                                           context: context, policy: policy, settings: settings, run: start.run)
+                guard !Task.isCancelled else { return }
+                log.cleanupMs = Self.ms(since: cleanupStart)
+                switch result {
+                case .cleaned(let cleaned, let via):
+                    text = traditional ? HanScript.traditional(cleaned) : cleaned
+                    if early != nil { text = DictationText.keepingBreaks(text, raw: raw) }
+                    isRaw = false
+                    log.outcome = "cleaned (\(via))"
+                case .fellBack(let why):
+                    log.outcome = "raw: \(why)"
+                    // Settled chunks: the last one keeps its cleaned text, followed by what was heard after
+                    // it (`textAfterChunks`), instead of all of it raw.
+                    if let early, early.kept.count == ledger.settled.count - 1, let cleanedLast = ledger.settled.last?.cleaned,
+                       var tail = await textAfterChunks(ledger, samples: samples, start: start, plan: plan) {
+                        guard !Task.isCancelled else { return }
+                        if traditional { tail = HanScript.traditional(tail) }
+                        tail = DictationText.applyFixes(fixes.fixes, to: tail).text
+                        text = DictationChunks.join([cleanedLast, tail], keepsEdges: true)
+                        isRaw = false
+                        log.outcome += " (last chunk kept cleaned)"
+                    }
+                }
+            } else {
+                log.outcome = "raw: cleanup off"
+            }
+            if let early {
+                // The settled chunks, then the final pass's text in place of the last one's.
+                log.finalWords = DictationChunks.wordCount(raw)
+                log.finalMs = Self.ms(since: sttStart)
+                SuggestionCoordinator.perf("dictation final pass mode=full chunksEarly=\(ledger.settled.count) "
+                    + "kept=\(early.kept.count) words=\(log.finalWords ?? 0) whisperMs=\(log.whisperMs ?? 0) "
+                    + "cleanupMs=\(log.cleanupMs ?? 0) totalMs=\(log.finalMs ?? 0) \(log.outcome)")
+                text = DictationChunks.join(kept + [text])
+                if !kept.isEmpty { isRaw = false }
+            }
         }
         // The cleanup may have "fixed" a learned word back, or kept chat-style capitals.
         text = DictationText.applyFixes(fixes.fixes, to: text).text
         if shape == .message {
-            text = DictationText.chatStyle(text, transcript: raw, style: chat.style)
+            text = DictationText.chatStyle(text, transcript: fullRaw, style: chat.style)
             text = DictationText.chatShorthand(text, profile: chat.shorthand)
         }
         log.shape = shape.rawValue
         log.cleaned = text
         lastText = text
+        finishTiming?.mark(.clean, at: now())
 
         // Insert.
         lastInserted = nil
@@ -818,6 +1007,126 @@ final class DictationController {
         } else {
             pill.hide()
         }
+    }
+
+    /// Speech after the last cut that the detector hadn't judged yet at the stop, or judged too quiet
+    /// (a short last word): one more look at the end of the recording, with a lower bar, so the last
+    /// phrase isn't taken for silence (`audioStart`).
+    private func hearLastWords(_ samples: [Float]) async {
+        guard phraseCount > 0, !phraseSpoke, let detector = speechDetector else { return }
+        let from = max(lastCut, samples.count - Self.lastWordsSamples)
+        guard samples.count - from >= SpeechDetector.window else { return }
+        detector.reset()
+        guard let probability = await detector.probability(of: Array(samples[from...])),
+              !Task.isCancelled, probability >= Self.lastWordsThreshold else { return }
+        phraseStart = from
+        phraseSpoke = true
+    }
+
+    /// How much of the end of the recording `hearLastWords` looks at (3 s), and how sure it has to be.
+    static let lastWordsSamples = 3 * 16_000
+    static let lastWordsThreshold: Float = 0.3
+
+    /// Where phrase `phrase`'s audio starts in the recording; for the phrase after the last cut one, the
+    /// speech since that cut. nil when there is none.
+    private func audioStart(ofPhrase phrase: Int, in samples: [Float]) -> Int? {
+        let from = phrase < phraseCount ? phraseStarts[phrase]
+            : phraseSpoke ? max(lastCut, phraseStart - Self.phraseLeadSamples) : nil
+        return from.flatMap { $0 < samples.count ? $0 : nil }
+    }
+
+    /// The words after the last settled chunk, as heard: the rest of the phrase it split, then Whisper on
+    /// the audio of the phrases after that. nil when there are none, or Whisper fails.
+    private func textAfterChunks(_ ledger: DictationChunkLedger, samples: [Float], start: Start,
+                                 plan: CleanupPlan) async -> String? {
+        let rest = ledger.afterSettled(phrases: phraseWords)
+        var parts = [rest.heard]
+        if let from = audioStart(ofPhrase: rest.phrase, in: samples) {
+            guard let heard = try? await whisper.transcribe(Array(samples[from...]), model: start.model,
+                                                            prompt: plan.whisperPrompt) else { return nil }
+            let words = DictationText.scrubTranscript(heard.text)
+            if !DictationText.isEmptySpeech(words) { parts.append(words) }
+        }
+        let text = LiveWords.joined(parts)
+        return text.isEmpty || DictationText.isEmptySpeech(text) ? nil : text
+    }
+
+    /// The tail-only end of a chunked dictation (Light and Standard, `DictationChunkLedger.endsWithTailOnly`):
+    /// every settled chunk stays as cleaned; the words after the last one (the phrases' own Whisper texts,
+    /// plus Whisper on just the audio no phrase text covers yet: a phrase still at Whisper at the stop,
+    /// and the speech after the last cut) lose their fillers and are cleaned with the settled text as
+    /// read-only context. nil when Whisper fails on those last words: the full final pass runs instead.
+    private func tailOnlyEnd(_ tail: DictationChunkLedger.TailPlan, ledger: DictationChunkLedger,
+                             samples: [Float], start: Start, plan: CleanupPlan, settings: HunchSettings,
+                             log: inout DictationLog) async -> (text: String, isRaw: Bool, fullRaw: String)? {
+        let dictation = settings.dictation
+        let began = ContinuousClock.now
+        log.chunksEarly = ledger.settled.count
+        // The audio no phrase text covers: from the first phrase missing its text, or the speech since
+        // the last cut (none when nothing was said after it).
+        var heard = tail.heard
+        if let from = audioStart(ofPhrase: tail.transcribeFrom, in: samples) {
+            do {
+                let transcript = try await whisper.transcribe(Array(samples[from...]), model: start.model,
+                                                              prompt: plan.whisperPrompt)
+                guard !Task.isCancelled else { return nil }
+                log.language = transcript.language
+                heard.append(DictationText.applyFixes(fixes.fixes, to: DictationText.scrubTranscript(transcript.text)).text)
+            } catch {
+                SuggestionCoordinator.perf("dictation final pass mode=tailOnly: Whisper failed "
+                    + "(\(Self.describe(error))), running the full pass")
+                return nil
+            }
+        } else if !tail.onlyUncutLeft {
+            return nil  // no audio start for the missing phrase (never expected)
+        }
+        log.whisperMs = Self.ms(since: began)
+        var tailRaw = LiveWords.joined(heard)
+        if plan.traditional { tailRaw = HanScript.traditional(tailRaw) }
+        let fullRaw = DictationChunks.join(ledger.settled.map(\.raw) + [tailRaw])
+        log.raw = fullRaw
+        lastRaw = fullRaw
+        let tailStripped = DictationText.droppingFillers(tailRaw, language: spokenLanguage)
+        // "Actually no, make that Tuesday" about a sentence already settled: the last chunks are cleaned again
+        // with the tail, from Whisper's text.
+        var kept = tail.kept
+        var stripped = tailStripped
+        let back = ledger.reachingBack(tail: [tailRaw])
+        if let back {
+            kept = back.kept
+            stripped = DictationText.droppingFillers(DictationChunks.join(back.heard), language: spokenLanguage)
+        }
+        var cleanedTail = ""
+        if stripped.isEmpty || DictationText.isEmptySpeech(stripped) || DictationText.isOnlyLayout(stripped) {
+            log.outcome = "cleaned (chunks only)"
+        } else {
+            pill.show(.working("Cleaning up…"))
+            var context = plan.context
+            context.settledText = DictationChunks.readOnly(kept)
+            log.contextTokens = Self.contextTokens(context)
+            let cleanupStart = ContinuousClock.now
+            let result = await cleanUp(stripped, preset: dictation.preset, shape: plan.chat.shape,
+                                       chatStyle: plan.chat.style, context: context, policy: plan.policy,
+                                       settings: settings, run: start.run)
+            guard !Task.isCancelled else { return nil }
+            log.cleanupMs = Self.ms(since: cleanupStart)
+            switch result {
+            case .cleaned(let cleaned, let via):
+                cleanedTail = DictationText.keepingBreaks(plan.traditional ? HanScript.traditional(cleaned) : cleaned,
+                                                          raw: stripped)
+                log.outcome = "cleaned (\(via))"
+            case .fellBack(let why):
+                kept = tail.kept
+                cleanedTail = tailStripped
+                log.outcome = "cleaned chunks, tail as heard: \(why)"
+            }
+        }
+        log.finalWords = DictationChunks.wordCount(tailRaw)
+        log.finalMs = Self.ms(since: began)
+        SuggestionCoordinator.perf("dictation final pass mode=tailOnly chunksEarly=\(ledger.settled.count) redone=\(ledger.settled.count - kept.count) "
+            + "words=\(log.finalWords ?? 0) whisperMs=\(log.whisperMs ?? 0) cleanupMs=\(log.cleanupMs ?? 0) "
+            + "totalMs=\(log.finalMs ?? 0) \(log.outcome)")
+        return (DictationChunks.join(kept + [cleanedTail]), false, fullRaw)
     }
 
     // MARK: Conversation (experimental)
@@ -886,8 +1195,106 @@ final class DictationController {
         previewOpen = open
         phraseCount = 0
         phraseWords = [:]
+        phraseLanguages = [:]
         roughWords = [:]
         lastTurnShowedWords = false
+        phraseStarts = [:]
+        lastCut = 0
+        phrasePauses = [:]
+        pauseAfter = nil
+        endChunking()
+    }
+
+    /// Chunked cleanup stops for this run: a chunk at the model is cancelled (`cancel`, a new run).
+    private func endChunking() {
+        chunkTask?.cancel()
+        chunkTask = nil
+        livePlanTask?.cancel()
+        livePlanTask = nil
+        livePlan = nil
+        chunking = false
+        chunks = DictationChunkLedger()
+        settleFade = false
+        finalPass = false
+    }
+
+    /// Works out this run's cleanup inputs once (`livePlan`): the phrase passes' names hint and the
+    /// chunks' cleanup context.
+    private func startLivePlan() {
+        guard let started = start else { return }
+        livePlanTask?.cancel()
+        livePlanTask = Task { [weak self] in
+            guard let self else { return }
+            let plan = await self.cleanupPlan(started, settings: self.settings())
+            guard !Task.isCancelled, self.runs.isCurrent(started.run), self.start?.run == started.run else { return }
+            self.livePlan = plan
+            self.startChunkIfReady()
+        }
+    }
+
+    /// The Whisper texts of the phrases heard so far, in order (Whisper works through them in order).
+    private func heardPhrases() -> [String] {
+        var out: [String] = []
+        while let text = phraseWords[out.count] { out.append(text) }
+        return out
+    }
+
+    /// Sends the next finished sentences to the cleanup model, when there are enough and none are
+    /// there already (`DictationChunkLedger.take`).
+    private func startChunkIfReady() {
+        guard chunking, previewOpen, chunkTask == nil, recorder.isRecording, let start, start.purpose == .dictate,
+              let plan = livePlan, plan.run == start.run else { return }
+        guard let chunk = chunks.take(phrases: heardPhrases()) else { return }
+        // A voice macro ("calculate …", an Ask model's name) needs the whole dictation: no chunks.
+        if chunks.settled.isEmpty,
+           voiceMacro(chunk.raw, start: start, policy: plan.policy, settings: settings()) != nil {
+            chunks.drop()
+            chunking = false
+            return
+        }
+        chunkPhraseWhisperMs = 0
+        renderPreview()
+        chunkTask = Task { [weak self] in await self?.cleanChunk(chunk, plan: plan, start: start) }
+    }
+
+    /// Cleans one chunk with the read-only end of the settled text before it; settles it, or leaves its
+    /// sentences for the next chunk or the final pass when the cleanup fails or drifts.
+    private func cleanChunk(_ chunk: DictationChunkLedger.Chunk, plan: CleanupPlan, start: Start) async {
+        let settings = settings()
+        var context = plan.context
+        context.settledText = DictationChunks.readOnly(chunks.settledTexts)
+        let began = ContinuousClock.now
+        // Phrase Whisper writes fillers as finished-looking bits the model leaves in: take them out first.
+        let stripped = DictationText.droppingFillers(chunk.raw, language: spokenLanguage)
+        let result = await cleanUp(stripped.isEmpty ? chunk.raw : stripped, preset: settings.dictation.preset,
+                                   shape: plan.chat.shape, chatStyle: plan.chat.style, context: context,
+                                   policy: plan.policy, settings: settings, run: start.run)
+        // Stopped or cancelled meanwhile: `process` or `endChunking` took the chunk back.
+        guard !Task.isCancelled, runs.isCurrent(start.run), chunks.inFlight == chunk else { return }
+        let words = DictationChunks.wordCount(chunk.raw)
+        var line = "dictation chunk \(chunks.settled.count + 1) words=\(words) "
+            + "sentences=\(DictationChunks.sentenceCount(chunk.raw)) cleanupMs=\(Self.ms(since: began)) "
+            + "phraseWhisperMsMeanwhile=\(chunkPhraseWhisperMs)"
+        let settled: Bool
+        switch result {
+        case .cleaned(let cleaned, let via):
+            // "New paragraph" at the chunk's edge: the break the cleanup made there was trimmed off.
+            chunks.settle(DictationText.keepingBreaks(plan.traditional ? HanScript.traditional(cleaned) : cleaned,
+                                                      raw: stripped))
+            settleFade = true
+            settled = true
+            line += " settled via=\(via)"
+        case .fellBack(let why):
+            chunks.fail()
+            settled = false
+            line += " kept as heard: \(why)"
+        }
+        SuggestionCoordinator.perf(line)
+        chunkTask = nil
+        renderPreview()
+        // A failed chunk waits for another sentence (`take`; `notePhrase` asks again), so it goes back with
+        // more text instead of the same text right away, which would likely fail the same way.
+        if settled { startChunkIfReady() }
     }
 
     /// Apple's rough words for this run, when the switch is on and it may run on this Mac.
@@ -967,6 +1374,11 @@ final class DictationController {
         guard previewOpen, recorder.isRecording, let start, start.app != nil else { return }
         let t = now()
         if probability >= 0.5 {
+            // Speech again: the pause after the last phrase is over.
+            if let pause = pauseAfter {
+                phrasePauses[pause.phrase] = t - pause.since
+                pauseAfter = nil
+            }
             phraseSpoke = true
             phraseQuietSince = nil
             return
@@ -979,7 +1391,14 @@ final class DictationController {
         phraseQuietSince = quiet
         let long = detectorIndex - phraseStart >= Self.phraseMaxSamples
         guard t - quiet >= Self.phrasePause || long else { return }
-        let samples = Array(recorder.samples(from: phraseStart).prefix(detectorIndex - phraseStart))
+        // From a little before the first speech: Silero answers late, and the first sound would be cut off.
+        let from = max(lastCut, phraseStart - Self.phraseLeadSamples)
+        let samples = Array(recorder.samples(from: from).prefix(detectorIndex - from))
+        phraseStarts[phraseCount] = from
+        lastCut = detectorIndex
+        // Cut for length mid-speech: no pause to time.
+        let paused = t - quiet >= Self.phrasePause
+        pauseAfter = paused ? (phraseCount, quiet) : nil
         phraseStart = detectorIndex
         phraseSpoke = false
         phraseQuietSince = nil
@@ -988,32 +1407,46 @@ final class DictationController {
         phraseCount += 1
         if rough.isRunning { rough.begin(phrase: phraseCount) }
         let previous = previewChain
+        let turn = detectorTurn  // a phrase left from a cancelled run says nothing in the next one
         previewChain = Task { @MainActor [weak self] in
             await previous?.value
-            guard let self, self.previewOpen,
-                  let heard = try? await self.whisper.transcribe(samples, model: model, prompt: nil) else { return }
-            let words = DictationText.applyFixes(self.fixes.fixes, to: DictationText.scrubTranscript(heard.text)).text
+            guard let self, self.previewOpen, self.detectorTurn == turn else { return }
+            // The same names hint as the final pass (worked out once at the start).
+            let began = ContinuousClock.now
+            guard let heard = try? await self.whisper.transcribe(samples, model: model,
+                                                                 prompt: self.livePlan?.whisperPrompt) else { return }
+            guard self.previewOpen, self.detectorTurn == turn else { return }
+            if self.chunkTask != nil { self.chunkPhraseWhisperMs += Self.ms(since: began) }
+            let words = DictationText.applyFixes(self.fixes.fixes, to: DictationText.scrubTranscript(heard.text, keepsPhantoms: true)).text
                 .trimmingCharacters(in: .whitespacesAndNewlines)
-            guard self.previewOpen else { return }
+            self.phraseLanguages[index] = heard.language
             self.phraseWords[index] = words.isEmpty || DictationText.isEmptySpeech(words) ? "" : words
             self.renderPreview()
+            self.startChunkIfReady()
         }
     }
 
-    /// Shows the live words (`LiveWords.preview`) where the newest read of the field puts them: after
+    /// Shows the live words (`LiveWords.chunked`) where the newest read of the field puts them: after
     /// the caret while they fit on its line, else (and from then on, this run) in the box above the
     /// text box, after the field's text.
     private func renderPreview() {
         guard previewOpen else { return }
-        let preview = LiveWords.preview(speaking: phraseCount, whisper: phraseWords, rough: roughWords)
-        guard !preview.isEmpty else { return }
+        drawPreview()
+    }
+
+    /// `renderPreview` without the check that live words are still coming in (the final pass's look).
+    private func drawPreview() {
+        let parts = LiveWords.chunked(speaking: phraseCount, whisper: phraseWords, rough: roughWords,
+                                      ledger: chunks, final: finalPass)
+        guard !parts.isEmpty else { return }
+        let crossfade = settleFade
+        settleFade = false
         // A read of another field (focus moved) doesn't count; the field doesn't change while dictating.
         let latest = coordinator.latestContext.flatMap { latest in
             let sameField = start?.context.map { $0.field == latest.context.field } ?? true
             return sameField ? latest : nil
         }
-        if !liveInBox, let latest,
-           showLiveGhost(LiveWords.joined([preview.heard, preview.rough]), latest: latest) {
+        if !liveInBox, let latest, showLiveGhost(parts.all, latest: latest) {
             lastTurnShowedWords = true
             return
         }
@@ -1024,7 +1457,9 @@ final class DictationController {
         }
         guard let geometry = latest?.geometry ?? start?.geometry else { return }
         let typed = latest?.context.before ?? start?.context?.before ?? ""
-        liveBox.show(typed: typed, heard: preview.heard, rough: preview.rough, geometry: geometry)
+        liveBox.show(LiveWordsBubble.Content(typed: typed, settled: parts.settled, redo: parts.redo,
+                                             cleaning: parts.cleaning, heard: parts.heard, rough: parts.rough),
+                     geometry: geometry, crossfade: crossfade)
         lastTurnShowedWords = true
     }
 
@@ -1056,8 +1491,20 @@ final class DictationController {
     private func closePreview() async {
         previewOpen = false
         rough.stop()
-        await previewChain?.value
+        let chain = previewChain
         previewChain = nil
+        await chain?.value
+    }
+
+    /// The run is over with nothing to insert: the live words go now, and phrases still at Whisper are
+    /// dropped (`detectorTurn`), so nothing of it reaches the next run.
+    private func dropPreview() {
+        previewOpen = false
+        rough.stop()
+        previewChain?.cancel()
+        previewChain = nil
+        detectorTurn += 1
+        removePreview()
     }
 
     /// Takes the live words down, ghost and box, at once (a box already fading finishes its fade).
@@ -1073,12 +1520,17 @@ final class DictationController {
     /// sweeping through them (`ProcessingSweep`), a steady dim with Reduce Motion.
     private func pulsePreview() {
         let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
-        if liveBox.isVisible { liveBox.pulse(reduceMotion: reduceMotion) }
+        // With settled chunks, only what is cleaned again sweeps: the words after the last chunk
+        // (tail-only end), or the last chunk on (full final pass); settled lines stay solid.
+        let span = LiveWordsBubble.PulseSpan.atStop(settledChunks: finalPass || tailOnlyStop,
+                                                    tailOnly: tailOnlyStop && !finalPass)
+        if liveBox.isVisible { liveBox.pulse(reduceMotion: reduceMotion, span: span) }
         if liveGhostShown { liveGhost.setPulse(true, reduceMotion: reduceMotion) }
     }
 
     /// The cleaned text is in the field under the live words: they fade out over it. Once only.
     private func fadeOutPreview() {
+        if liveBox.isVisible || liveGhostShown { finishTiming?.mark(.fade, at: now()) }
         if liveBox.isVisible { liveBox.fadeOut(duration: Self.previewFade) }
         if liveGhostShown {
             liveGhost.fadeOut(duration: Self.previewFade)
@@ -1123,7 +1575,7 @@ final class DictationController {
         glowFollow = nil
         guard glow.state != nil else { return }
         glow.hide()
-        pill.quietProgress = false
+        pill.quietProgress = conversing
     }
 
     private func endConversationTurn(_ result: ConversationHeard) {
@@ -1141,10 +1593,9 @@ final class DictationController {
     /// macro kinds and triggers, Ask models usable here (on-Mac only where the app is local only), and
     /// none where Hunch is off or keeps nothing.
     private func voiceMacro(_ raw: String, start: Start, policy: AppPolicy, settings: HunchSettings) -> MacroMatch? {
-        guard start.purpose == .dictate, !start.keepNothing, policy.enabled else { return nil }
+        guard start.purpose == .dictate, !start.keepNothing, MacroGate.allows(settings: settings, policy: policy)
+        else { return nil }
         var macros = settings.macros.effective(kinds: policy.macroKinds, triggers: policy.macroTriggers)
-        macros.enabled = macros.enabled && (policy.macrosEnabled ?? true)
-        guard macros.enabled else { return nil }
         // Local only: no lookup goes online (the same as typing; map links are built here).
         if LocalOnly.isOn(policy) {
             macros.currencyAllowed = false
@@ -1197,13 +1648,41 @@ final class DictationController {
 
     /// Ask models' names for speech-to-text to spell right (voice macros), where Ask works by voice here.
     private func askModelSpellings(start: Start, policy: AppPolicy, settings: HunchSettings) -> [String] {
-        guard start.purpose == .dictate, !start.keepNothing, policy.enabled, settings.macros.enabled,
-              policy.macrosEnabled ?? true,
+        guard start.purpose == .dictate, !start.keepNothing, MacroGate.allows(settings: settings, policy: policy),
               MacroSettings.isUsableTrigger(settings.macros.effective(kinds: policy.macroKinds,
                                                                       triggers: policy.macroTriggers).trigger(for: .ask))
         else { return [] }
         return PromptModel.usable(settings.directPrompts, localOnly: LocalOnly.isOn(policy))
             .map(\.command).filter { !$0.isEmpty }
+    }
+
+    /// What a run's cleanup works with, as `process` and the chunks both use it: the place, the chat
+    /// plan, spellings (also speech to text's names hint) and the cleanup's context.
+    private struct CleanupPlan {
+        var run: Int
+        var policy: AppPolicy
+        var chat: ChatPlan
+        var traditional: Bool
+        var spellings: [String]
+        var context: DictationContext
+        var whisperPrompt: String?
+    }
+
+    private func cleanupPlan(_ start: Start, settings: HunchSettings) async -> CleanupPlan {
+        let sources = Self.contextSources(keepNothing: start.keepNothing)
+        let (reference, policy, placeShape) = cleanupPlace(start)
+        let chat = await chatPlan(start, shape: placeShape, reference: reference, policy: policy, settings: settings)
+        let traditional = sources.languages && Self.prefersTraditional()
+        let spellings = askModelSpellings(start: start, policy: policy, settings: settings)
+            + (sources.learnedWords
+               ? await learnedSpellings(for: start.context, learned: settings.learning.enabled) : [])
+        let context = cleanupContext(start: start, reference: reference, spellings: spellings,
+                                     traditional: traditional, settings: settings, policy: policy)
+        return CleanupPlan(run: start.run, policy: policy, chat: chat, traditional: traditional,
+                           spellings: spellings, context: context,
+                           whisperPrompt: DictationFramer.whisperPrompt(
+                               spellings: spellings, names: context.titleNames + context.screenNames,
+                               traditionalChinese: traditional))
     }
 
     private enum CleanupResult {
@@ -1270,17 +1749,14 @@ final class DictationController {
         let settings = settings()
         let dictation = settings.dictation
         guard dictation.cleanupEnabled, start.purpose == .dictate else { return }
-        let (reference, policy, placeShape) = cleanupPlace(start)
-        let chat = await chatPlan(start, shape: placeShape, reference: reference, policy: policy, settings: settings)
-        let sources = Self.contextSources(keepNothing: start.keepNothing)
-        let traditional = sources.languages && Self.prefersTraditional()
-        let spellings = sources.learnedWords
-            ? await learnedSpellings(for: start.context, learned: settings.learning.enabled) : []
+        // The same plan as the chunks and the final pass (`cleanupPlan`), so their prompts start alike.
+        let plan = await cleanupPlan(start, settings: settings)
+        let chat = plan.chat
         guard !Task.isCancelled, runs.isCurrent(start.run),
-              let (writer, _, viaEndpoint) = pickWriter(useEndpoint: LocalOnly.endpointAllowed(policy), settings: settings),
+              let (writer, _, viaEndpoint) = pickWriter(useEndpoint: LocalOnly.endpointAllowed(plan.policy),
+                                                        settings: settings),
               !viaEndpoint, let prefiller = writer as? any WritePrefilling else { return }
-        let context = cleanupContext(start: start, reference: reference, spellings: spellings,
-                                     traditional: traditional, settings: settings, policy: policy)
+        let context = plan.context
         // The transcript isn't known yet; the prompt before it doesn't depend on it.
         let cleanup = DictationCleanup(transcript: " ", preset: dictation.preset, context: context,
                                        shape: chat.shape, chatStyle: chat.style)
@@ -1326,7 +1802,10 @@ final class DictationController {
                     return .fellBack("timed out")
                 }
                 if viaEndpoint { router.noteSuccess(use) }
-                switch DictationText.check(reply, transcript: raw, textBefore: context.textBefore) {
+                // The field's text and the dictation's settled text are both context it must not copy.
+                let reference = [context.textBefore, context.settledText].compactMap { $0 }
+                switch DictationText.check(reply, transcript: raw,
+                                           textBefore: reference.isEmpty ? nil : reference.joined(separator: " ")) {
                 case .accept(let text): return .cleaned(text, via: viaEndpoint ? "endpoint" : "local")
                 case .reject(let why): return .fellBack("rejected \(why.rawValue)")
                 }
@@ -1492,11 +1971,20 @@ final class DictationController {
                         names: Set<String> = [], learn: DictationLearning, effect: Bool = true,
                         landed: (() -> Void)? = nil) async -> Bool {
         insertsRunning += 1
-        defer { insertsRunning -= 1 }
+        defer {
+            insertsRunning -= 1
+            // Cancelled while it was going in: `cancel`'s read came while the field was still held.
+            if self.start == nil, insertsRunning == 0 { coordinator.requestFreshReadNow() }
+        }
         guard let origin = start.context else {
             return await insertBlind(text, start: start)
         }
-        guard let latest = await freshRead(of: origin.field) else {
+        let readAsked = ContinuousClock.now
+        let read = await freshRead(of: origin.field, since: stoppedAt)
+        finishTiming?.mark(.read, at: self.now())
+        finishTiming?.readWaitMs = Self.ms(since: readAsked)
+        finishTiming?.readWasFresh = read.wasFresh
+        guard let latest = read.latest else {
             SuggestionCoordinator.perf("dictation insert: no read of the field, text on the clipboard")
             putOnClipboard(text)
             return false
@@ -1518,13 +2006,14 @@ final class DictationController {
         let mode: InsertionMode = policy.insertion == .pasteMatchStyle ? .pasteMatchStyle : .paste
         let outcome = await inserter.insertHoldingClipboard(fitted, into: now.app, mode: mode,
                                                             chunkSize: policy.injectionChunkSize ?? 16,
-                                                            workarounds: policy.insertionWorkarounds)
+                                                            workarounds: policy.insertionWorkarounds, holder: .dictation)
         if case .failed = outcome {
             if isCurrent() { effects.hideAll() }
-            inserter.releaseClipboard(restore: true)
+            inserter.releaseClipboard(restore: true, holder: .dictation)
             putOnClipboard(text)
             return false
         }
+        finishTiming?.mark(.paste, at: self.now())
         lastInserted = WriteForMeController.Dictated(text: fitted, field: now.field)
         // The ghost goes as the pasted text shows below; a host slow to report it gets a moment.
         if isCurrent() { effects.hideAll(after: Self.effectAfterPaste) }
@@ -1545,10 +2034,11 @@ final class DictationController {
             if ContinuousClock.now - pasted >= Self.previewAfterPaste { land() }
             if let latest = coordinator.latestContext?.context, latest.capturedAt >= pasted,
                WriteRange.showsDraft(fitted, before: latest.before) {
+                finishTiming?.mark(.seen, at: self.now())
                 land()
                 // The pasted text is in the field under the settled effect: take the effect down.
                 effects.hideAll()
-                inserter.releaseClipboard(restore: true)
+                inserter.releaseClipboard(restore: true, holder: .dictation)
                 if isDraft { learning?.noteDraftInserted(field: latest.field, draft: fitted) }
                 if learn.rules {
                     beginWatch(Watch(field: latest.field, inserted: fitted, chat: chat,
@@ -1562,33 +2052,51 @@ final class DictationController {
         }
         // Not seen (or no longer waited for): it may have gone in anyway; keep it on the clipboard to be safe.
         if isCurrent() { effects.hideAll() }
-        inserter.releaseClipboard(restore: false)
+        inserter.releaseClipboard(restore: false, holder: .dictation)
         return true
     }
 
-    /// A read of `field` taken after now, waiting up to `freshReadLimit` for one. A busy host can leave
-    /// Accessibility unanswered for a moment, and the focus read then reports no field: that is waited
-    /// out, not taken as the focus having moved (it once put a long dictation on the clipboard). Nil
-    /// when the newest read is of another field, or none came in time.
-    private func freshRead(of field: FieldID) async -> (context: TextContext, geometry: CaretGeometry)? {
+    /// A read of `field` taken after now (or after `since`: the stop, when the dictation's own paste is
+    /// all that changes the field from then on), waiting up to `freshReadLimit` for one. A read since
+    /// `since` that is already in is taken at once (`wasFresh`); otherwise one is asked for. A busy host
+    /// can leave Accessibility unanswered for a moment, and the focus read then reports no field: that
+    /// is waited out, not taken as the focus having moved (it once put a long dictation on the
+    /// clipboard). Nil when the newest read is of another field, or none came in time.
+    private func freshRead(of field: FieldID, since: ContinuousClock.Instant? = nil) async
+        -> (latest: (context: TextContext, geometry: CaretGeometry)?, wasFresh: Bool) {
         let asked = ContinuousClock.now
+        let floor = min(since ?? asked, asked)
         let deadline = asked + Self.freshReadLimit
-        coordinator.requestContextNow()
+        func ofField(_ latest: (context: TextContext, geometry: CaretGeometry)) -> (context: TextContext, geometry: CaretGeometry)? {
+            latest.context.field.pid == field.pid && latest.context.field.elementHash == field.elementHash ? latest : nil
+        }
+        if since != nil, let latest = coordinator.latestContext, latest.context.capturedAt >= floor {
+            return (ofField(latest), true)
+        }
+        coordinator.requestFreshReadNow()
         try? await Task.sleep(for: .milliseconds(60))
         while true {
-            if let latest = coordinator.latestContext, latest.context.capturedAt >= asked {
-                let same = latest.context.field.pid == field.pid
-                    && latest.context.field.elementHash == field.elementHash
-                return same ? latest : nil
+            if let latest = coordinator.latestContext, latest.context.capturedAt >= floor {
+                return (ofField(latest), false)
             }
             guard ContinuousClock.now < deadline, !Task.isCancelled else { break }
-            coordinator.requestContextNow()
+            coordinator.requestFreshReadNow()
             try? await Task.sleep(for: .milliseconds(100))
         }
         // No fresh read: the last one still counts when it is of this field (as before the wait).
-        guard let latest = coordinator.latestContext, latest.context.field.pid == field.pid,
-              latest.context.field.elementHash == field.elementHash else { return nil }
-        return latest
+        guard let latest = coordinator.latestContext else { return (nil, false) }
+        return (ofField(latest), false)
+    }
+
+    /// The dictation's finish timing line (perf.log), once per stop.
+    private func logFinish(dictated: Bool) {
+        defer {
+            finishTiming = nil
+            stoppedAt = nil
+        }
+        guard dictated, var timing = finishTiming else { return }
+        timing.mark(.done, at: now())
+        SuggestionCoordinator.perf(timing.line)
     }
 
     /// Longest the insert waits for a read of the field (`freshRead`): longer than the focus reader's
@@ -1880,6 +2388,11 @@ struct DictationLog {
     var outcome = ""
     var inserted = false
     var shape: String?
+    /// Chunked cleanup: chunks cleaned while the user talked, and the final pass's size and time
+    /// (Whisper and cleanup of the last chunk and the rest).
+    var chunksEarly: Int?
+    var finalWords: Int?
+    var finalMs: Int?
 
     static var fileURL: URL { SavedLogKind.dictations.fileURL }
 
@@ -1894,7 +2407,8 @@ struct DictationLog {
             "model": model, "preset": preset, "context": on, "whisperMs": value(whisperMs),
             "cleanupMs": value(cleanupMs), "contextTokens": value(contextTokens), "language": value(language),
             "raw": value(raw), "cleaned": value(cleaned), "outcome": outcome, "inserted": inserted,
-            "shape": value(shape),
+            "shape": value(shape), "chunksEarly": value(chunksEarly), "finalWords": value(finalWords),
+            "finalMs": value(finalMs),
         ]
         guard let data = try? JSONSerialization.data(withJSONObject: object, options: [.sortedKeys, .withoutEscapingSlashes])
         else { return }

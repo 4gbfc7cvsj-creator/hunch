@@ -21,6 +21,19 @@ import HunchCore
         #expect(SettingsSearch.jumpTarget("dictation.cleanupOn", settings: s) == "dictation.cleanupOn")
     }
 
+    @Test func aRowHiddenByASecondSwitchGoesToThatSwitch() {
+        var s = HunchSettings()
+        s.conversation.enabled = false
+        #expect(SettingsSearch.jumpTarget("dictation.conversationSendDelay", settings: s) == "dictation.conversation")
+        s.conversation.enabled = true
+        s.conversation.confirmBeforeSend = true
+        #expect(SettingsSearch.jumpTarget("dictation.conversationSendDelay", settings: s) == "dictation.conversationConfirm")
+        s.conversation.confirmBeforeSend = false
+        #expect(SettingsSearch.jumpTarget("dictation.conversationSendDelay", settings: s) == "dictation.conversationSendDelay")
+        s.conversation.summarize = false
+        #expect(SettingsSearch.jumpTarget("dictation.conversationSummarizeAfter", settings: s) == "dictation.conversationSummarize")
+    }
+
     @Test func movedAnchorsStillLand() {
         // Rows that left General (2026-12-02) and Screen text amount keep working in older links.
         var s = HunchSettings()

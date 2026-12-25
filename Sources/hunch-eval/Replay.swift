@@ -57,6 +57,10 @@ struct ReplayProfile: Codable, Sendable {
     var learnedAsOf: Bool?
     /// Personalize slider (0–3) for `learnedAsOf`; default 1.5, as Settings.
     var learnedStrength: Float?
+    /// With `learnedAsOf`: writing samples come only from saved sentences with less than this share of
+    /// accepted suggestion text (`StyleEcho.share`; 0.001: none at all). Learned words and phrases keep
+    /// every sentence. Nil: every sentence, as the app.
+    var styleEchoBelow: Double?
 }
 
 /// Adds the learned context a profile asks for (`learnedAsOf`) to a request.
@@ -70,6 +74,7 @@ func applyLearned(_ request: inout CompletionRequest, profile: ReplayProfile, ca
 func prepareLearned(_ profiles: [ReplayProfile], cases: [ReplayCase]) async throws {
     guard let p = profiles.first(where: { $0.learnedAsOf == true }) else { return }
     let asOf = try LearnedAsOf.load(strength: p.learnedStrength ?? 1.5)
+    if let bar = p.styleEchoBelow { try asOf.leaveOutEchoes(below: bar) }
     try await asOf.prepare(cases)
 }
 
@@ -537,7 +542,7 @@ func runReplayCommand(_ args: [String]) async -> Int32 {
             return ExitCode.usage
         }
         guard let feed = SummaryFeed(rawValue: parsed.value("--summary-feed") ?? "only") else {
-            printErr("replay: --summary-feed is only or lines")
+            printErr("replay: --summary-feed is only, lines or full")
             return ExitCode.usage
         }
         evalSummaryFeed = feed
@@ -653,7 +658,7 @@ private func replayModel(entry: ModelEntry, cases: [ReplayCase], profiles: [Repl
     let name = entry.url.lastPathComponent
     for path in Set((profiles + [probeProfile].compactMap { $0 }).compactMap(\.persona)) { _ = try await Persona.load(path) }
     try await prepareLearned(profiles + [probeProfile].compactMap { $0 }, cases: cases)
-    let host = LlamaModelHost(profileDetector: DefaultModelProfileDetector())
+    let host = LlamaModelHost(profileDetector: EvalProfileDetector())
     await host.load(entry, options: evalRuntimeOptions)
     guard case .ready = await host.state() else { throw EvalError("load failed for \(name): \(await host.state())") }
     // The app's prompt budget: the context minus room for the suggestion.
@@ -661,7 +666,7 @@ private func replayModel(entry: ModelEntry, cases: [ReplayCase], profiles: [Repl
     let engine = LocalCompletionEngine(host: host, search: { recorder },
                                        postProcessor: makeEvalPostProcessor(typoCheck: true),
                                        framerOverride: options.framer,
-                                       promptTokenBudget: RuntimeOptions.defaultContextTokens - RuntimeOptions.decodeHeadroom,
+                                       promptTokenBudget: evalContextTokens - RuntimeOptions.decodeHeadroom,
                                        resultCacheCapacity: 32)
     // As the app (the shared builder): the length setting's word range and the confidence settings.
     let decode = replayDecode(options.confidence)
@@ -831,8 +836,16 @@ func replayRequest(_ replayCase: ReplayCase, profile: ReplayProfile, before: Str
         preferredLanguages: InputLanguage.promptLanguages(inputSource: replayKeyboardLanguage(replayCase),
                                                           preferred: profile.languages),
         preferredHanScript: profile.preferredHan.flatMap(HanVariant.init(rawValue:)))
-    var request = SuggestionRequestBuilder.make(id: id, context: context, policy: AppPolicy(), settings: settings,
-                                                environment: environment)
+    var env = environment
+    // `HUNCH_EVAL_POLICIES`: the app's own tone and notes for the place, and the thread's tone.
+    let policy = EvalPolicies.shared?.policy(for: replayCase) ?? AppPolicy()
+    if EvalPolicies.shared != nil {
+        var tones = ThreadToneCache()
+        env.threadTone = tones.reading(key: replayCase.id, screen: env.screenContext, surface: replayCase.surface,
+                                       writerName: NSFullUserName(), draft: before).tone
+    }
+    var request = SuggestionRequestBuilder.make(id: id, context: context, policy: policy, settings: settings,
+                                                environment: env)
     request.input.styleExamples = style
     // The run's decode (the same builder's, plus its confidence options).
     request.decode = decode

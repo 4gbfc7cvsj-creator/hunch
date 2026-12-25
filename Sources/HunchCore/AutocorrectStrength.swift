@@ -1,5 +1,36 @@
 import Foundation
 
+/// "When Hunch finds a mistake" (Settings → Autocorrect; apps, sites and categories can override it).
+/// `docs/features/autocorrect-underline.md`.
+public enum AutocorrectAction: String, Codable, Sendable, CaseIterable, Equatable {
+    /// A dotted line under what Hunch would change; nothing changes until a guess is picked.
+    case underline
+    /// The word struck through with the fix after it; Tab applies it.
+    case show
+    /// Sure fixes go in as the word is finished; the ones it isn't sure about can get a dotted line.
+    case fix
+
+    /// Strong rereads whole sentences in the background: with "Show the fix" there is no place to show
+    /// what it found.
+    public var allowsStrong: Bool { self != .show }
+
+    public var title: String {
+        switch self {
+        case .underline: "Underline it"
+        case .show: "Show the fix"
+        case .fix: "Fix it for me"
+        }
+    }
+
+    public var summary: String {
+        switch self {
+        case .underline: "A dotted line marks what Hunch would change. Nothing changes until you click the word and pick a fix."
+        case .show: "The word is struck through with the fix after it, and Tab applies it."
+        case .fix: "Hunch fixes the word as soon as you finish it, and marks it with a solid line you can click to change it."
+        }
+    }
+}
+
 /// How far autocorrect goes: which kinds of fix it tries, and how sure it must be. A global setting
 /// (Settings → Autocorrect) that apps, sites and categories can override.
 public enum AutocorrectStrength: String, Codable, Sendable, CaseIterable, Equatable {
@@ -14,15 +45,15 @@ public enum AutocorrectStrength: String, Codable, Sendable, CaseIterable, Equata
     /// writer's wording.
     case strong
 
-    /// The strength that can take effect: Strong's reread changes text by itself, so without Apply
-    /// Corrections Automatically Strong acts (and is shown) as Balanced.
-    public static func allowed(_ strength: AutocorrectStrength, automatic: Bool) -> AutocorrectStrength {
-        !automatic && strength == .strong ? .balanced : strength
+    /// The strength that can take effect: with "Show the fix", Strong acts (and is shown) as Balanced
+    /// (`AutocorrectAction.allowsStrong`).
+    public static func allowed(_ strength: AutocorrectStrength, action: AutocorrectAction) -> AutocorrectStrength {
+        !action.allowsStrong && strength == .strong ? .balanced : strength
     }
 
     /// The highest slider stop that may be picked.
-    public static func maxIndex(automatic: Bool) -> Int {
-        allCases.firstIndex(of: automatic ? .strong : .balanced) ?? allCases.count - 1
+    public static func maxIndex(action: AutocorrectAction) -> Int {
+        allCases.firstIndex(of: action.allowsStrong ? .strong : .balanced) ?? allCases.count - 1
     }
 
     public var title: String {
